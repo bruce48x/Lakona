@@ -37,8 +37,8 @@ public sealed class ClusterProtocolTests
     }
 
     [Fact]
-    public void Protocol_identifier_marks_endpoint_encoded_notifications()
+    public void Protocol_identifier_marks_actor_execution_failure_support()
     {
-        Assert.Equal("lakona.cluster.v7", ClusterProtocol.Identifier);
+        Assert.Equal("lakona.cluster.v8", ClusterProtocol.Identifier);
     }
 }

@@ -56,7 +56,7 @@ public sealed class RpcClusterActorTransportTests
             Invocation(owner: null),
             TestContext.Current.CancellationToken);
 
-        AssertStale(result, factory);
+        AssertStale(result, factory, RemoteActorStatus.RouteNotFound);
     }
 
     [Fact]
@@ -72,7 +72,7 @@ public sealed class RpcClusterActorTransportTests
             Invocation(owner, includeActivation: false),
             TestContext.Current.CancellationToken);
 
-        AssertStale(result, factory);
+        AssertStale(result, factory, RemoteActorStatus.RouteNotFound);
     }
 
     [Fact]
@@ -167,11 +167,12 @@ public sealed class RpcClusterActorTransportTests
 
     private static void AssertStale(
         RemoteActorInvocationResult result,
-        RejectingClientFactory factory)
+        RejectingClientFactory factory,
+        RemoteActorStatus expectedStatus = RemoteActorStatus.NodeUnavailable)
     {
-        Assert.Equal(RemoteActorStatus.NodeUnavailable, result.Status);
+        Assert.Equal(expectedStatus, result.Status);
         Assert.Equal(RemoteActorRetrySafety.DefinitelyNotExecuted, result.RetrySafety);
-        Assert.Contains("NodeUnavailable", result.Message, StringComparison.Ordinal);
+        Assert.Contains(expectedStatus.ToString(), result.Message, StringComparison.Ordinal);
         Assert.Equal(0, factory.Calls);
     }
 

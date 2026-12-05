@@ -12,5 +12,6 @@ public enum RemoteActorStatus
     NodeUnavailable,
     SerializationFailed,
     DeserializationFailed,
-    Cancelled
+    Cancelled,
+    ExecutionFailed
 }

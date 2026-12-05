@@ -150,7 +150,7 @@ internal sealed class HotfixActorClusterHandler
             ClusterDiagnostics.RecordActorRequestProofFailure(proofFailure);
             ClusterActorWireCodec.WriteReply(
                 response,
-                RemoteActorStatus.NodeUnavailable,
+                RemoteActorStatus.RouteNotFound,
                 "Remote Actor target or activation is stale.",
                 RemoteActorRetrySafety.DefinitelyNotExecuted);
             return;
@@ -235,7 +235,7 @@ internal sealed class HotfixActorClusterHandler
             }
             catch
             {
-                ClusterActorWireCodec.WriteReply(response, RemoteActorStatus.NodeUnavailable);
+                ClusterActorWireCodec.WriteReply(response, RemoteActorStatus.ExecutionFailed);
                 return;
             }
             finally
@@ -299,7 +299,7 @@ internal sealed class HotfixActorClusterHandler
             {
                 ClusterActorWireCodec.WriteReply(
                     response,
-                    RemoteActorStatus.NodeUnavailable,
+                    RemoteActorStatus.ExecutionFailed,
                     exception.Message);
                 return;
             }
@@ -388,7 +388,7 @@ internal sealed class HotfixActorClusterHandler
             ActorTellResult.ActorNotFound => RemoteActorStatus.RouteNotFound,
             ActorTellResult.MailboxFull => RemoteActorStatus.Backpressure,
             ActorTellResult.ActorUnavailable => RemoteActorStatus.HandlerUnavailable,
-            _ => RemoteActorStatus.NodeUnavailable
+            _ => RemoteActorStatus.ExecutionFailed
         };
     }
 
@@ -399,8 +399,9 @@ internal sealed class HotfixActorClusterHandler
             ActorCallStatus.ActorNotFound => RemoteActorStatus.RouteNotFound,
             ActorCallStatus.Backpressure => RemoteActorStatus.Backpressure,
             ActorCallStatus.Timeout => RemoteActorStatus.Timeout,
+            ActorCallStatus.NodeUnavailable => RemoteActorStatus.NodeUnavailable,
             ActorCallStatus.Expired => RemoteActorStatus.Expired,
-            _ => RemoteActorStatus.NodeUnavailable
+            _ => RemoteActorStatus.ExecutionFailed
         };
     }
 

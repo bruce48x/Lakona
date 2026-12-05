@@ -20,7 +20,7 @@ public sealed partial class CounterBehavior
         CounterActor self,
         AddCounterRequest request)
     {
-        self.Value += request.Delta;
+        self.Value = checked(self.Value + request.Delta);
         return new ValueTask<CounterReply>(new CounterReply { Value = self.Value, Snapshot = self.Snapshot });
     }
 

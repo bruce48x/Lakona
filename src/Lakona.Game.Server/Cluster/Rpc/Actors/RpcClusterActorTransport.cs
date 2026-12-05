@@ -95,6 +95,7 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
         }
 
         var requestStarted = false;
+        var failureStatus = RemoteActorStatus.NodeUnavailable;
         try
         {
             var client = await clientFactory
@@ -119,16 +120,19 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
                             throw new OperationCanceledException(lifetime.Token);
                         }
 
-                        requestStarted = true;
+                        failureStatus = RemoteActorStatus.SerializationFailed;
                         ClusterActorWireCodec.WriteRequest(
                             writer,
                             invocation,
                             resolution.Location,
                             timeToLive);
+                        requestStarted = true;
+                        failureStatus = RemoteActorStatus.NodeUnavailable;
                     },
                     rpcMethodId == ClusterProtocol.Methods.ActorAsk ? "ClusterActor.Ask" : "ClusterActor.Tell",
                     lifetime.Token)
                 .ConfigureAwait(false);
+            failureStatus = RemoteActorStatus.DeserializationFailed;
             var reply = ClusterActorWireCodec.DecodeReply(response.Memory);
             return reply.Status == RemoteActorStatus.Replied
                 ? RemoteActorInvocationResult.Replied(invocation.DeserializeReply(reply.Body))
@@ -138,6 +142,11 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
                         reply.Status,
                         reply.Message ?? "Remote Actor call failed.",
                         reply.RetrySafety);
+        }
+        catch (Exception exception) when (failureStatus is RemoteActorStatus.SerializationFailed or RemoteActorStatus.DeserializationFailed)
+        {
+            return RemoteActorInvocationResult.Failed(failureStatus, exception.Message,
+                requestStarted ? RemoteActorRetrySafety.Indeterminate : RemoteActorRetrySafety.DefinitelyNotExecuted);
         }
         catch (OperationCanceledException exception)
         {
@@ -152,11 +161,16 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
         catch (RpcException exception)
         {
             return RemoteActorInvocationResult.Failed(
-                RemoteActorStatus.NodeUnavailable,
+                exception.Status switch
+                {
+                    RpcStatus.Overloaded => RemoteActorStatus.Backpressure,
+                    RpcStatus.NotFound => RemoteActorStatus.HandlerUnavailable,
+                    _ => RemoteActorStatus.ExecutionFailed
+                },
                 exception.Message);
         }
         catch (Exception exception) when (
-            exception is IOException or InvalidOperationException)
+            exception is IOException or System.Net.Sockets.SocketException or InvalidOperationException)
         {
             return RemoteActorInvocationResult.Failed(
                 RemoteActorStatus.NodeUnavailable,
@@ -173,8 +187,9 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
         var route = ClusterActorRouteKeys.ForActor(invocation.ActorId.Value);
         var snapshot = membership.Current;
         if (invocation.OwnerReference is not { } owner
-            || invocation.ActivationId is null
-            || snapshot.Cluster != owner.Cluster
+            || invocation.ActivationId is null)
+            return (null, RemoteActorStatus.RouteNotFound);
+        if (snapshot.Cluster != owner.Cluster
             || !snapshot.TryGetMember(owner, out var target)
             || target is null
             || target.State != ClusterMemberState.Active)

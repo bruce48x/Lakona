@@ -10,6 +10,7 @@ public sealed class RemoteActorCallTests
     [InlineData(RemoteActorStatus.RouteNotFound, typeof(ActorNotFoundException), ActorCallStatus.ActorNotFound)]
     [InlineData(RemoteActorStatus.HandlerUnavailable, typeof(ActorNotFoundException), ActorCallStatus.ActorNotFound)]
     [InlineData(RemoteActorStatus.NodeUnavailable, typeof(NodeUnavailableException), ActorCallStatus.NodeUnavailable)]
+    [InlineData(RemoteActorStatus.ExecutionFailed, typeof(ActorCallException), ActorCallStatus.Failed)]
     [InlineData(RemoteActorStatus.Timeout, typeof(ActorCallTimeoutException), ActorCallStatus.Timeout)]
     [InlineData(RemoteActorStatus.Backpressure, typeof(ActorBackpressureException), ActorCallStatus.Backpressure)]
     [InlineData(RemoteActorStatus.Expired, typeof(ActorCallException), ActorCallStatus.Expired)]

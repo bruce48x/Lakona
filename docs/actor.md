@@ -731,7 +731,11 @@ catch (ActorCallException ex)
 
 Statuses distinguish missing or expired routes, timeout, backpressure,
 unavailable Behavior, unavailable node, serialization failure,
-deserialization failure, and cancellation. Transport exceptions are translated
+deserialization failure, execution failure, and cancellation. If a remote
+Behavior throws an unexpected exception during a call, the wire status is
+`ExecutionFailed` and the caller receives `ActorCallException` with
+`Status == ActorCallStatus.Failed`. An unreachable target node produces
+`NodeUnavailableException`. Transport exceptions are translated
 at the Actor boundary so application code does not catch private cluster-RPC
 exceptions.
 

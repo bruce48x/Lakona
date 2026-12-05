@@ -95,6 +95,11 @@ retried automatically. A stale exact route may be resolved and retried once
 only when the receiver or local Membership check proves that the Actor method
 did not enter its mailbox.
 
+A remote Actor method that throws an unexpected exception replies with
+`ExecutionFailed`. The caller receives an `ActorCallException` with status
+`Failed`. An unreachable target node produces `NodeUnavailableException`.
+A rejected stale target proof returns `RouteNotFound` before mailbox admission.
+
 An accepted resultless tell also transfers ownership to the remote Actor
 mailbox, so the work outlives the caller's RPC wait. Business cancellation is
 an explicit domain operation rather than a transport signal.
@@ -467,7 +472,7 @@ guarantee during scheduler starvation or process suspension.
 Node-to-node RPC is framework-owned TCP plus MemoryPack. It is separate from
 client-facing endpoints and serializers.
 
-The protocol identifier is `lakona.cluster.v7`. Peers negotiate this
+The protocol identifier is `lakona.cluster.v8`. Peers negotiate this
 identifier before decoding cluster payloads. Notification publishers can query
 the session owner for its committed serializer profile. Relayed notification
 commands carry that profile and the final endpoint-encoded business payload.

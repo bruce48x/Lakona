@@ -388,7 +388,7 @@ public sealed partial class HotfixActorClusterHandlerTests
             location);
         var reply = ClusterActorWireCodec.DecodeReply(response.Memory);
 
-        Assert.Equal(RemoteActorStatus.NodeUnavailable, reply.Status);
+        Assert.Equal(RemoteActorStatus.RouteNotFound, reply.Status);
         Assert.Equal(RemoteActorRetrySafety.DefinitelyNotExecuted, reply.RetrySafety);
         Assert.Null(runtime.LastActorType);
         Assert.Contains("activation", metrics.Reasons);
@@ -442,7 +442,7 @@ public sealed partial class HotfixActorClusterHandlerTests
             TestContext.Current.CancellationToken);
         var reply = ClusterActorWireCodec.DecodeReply(response.Memory);
 
-        Assert.Equal(RemoteActorStatus.NodeUnavailable, reply.Status);
+        Assert.Equal(RemoteActorStatus.RouteNotFound, reply.Status);
         Assert.Equal("Remote Actor target or activation is stale.", reply.Message);
         Assert.Equal(RemoteActorRetrySafety.DefinitelyNotExecuted, reply.RetrySafety);
         Assert.Contains(expectedReason, metrics.Reasons);
@@ -526,7 +526,7 @@ public sealed partial class HotfixActorClusterHandlerTests
             TestContext.Current.CancellationToken);
         var reply = ClusterActorWireCodec.DecodeReply(response.Memory);
 
-        Assert.Equal(RemoteActorStatus.NodeUnavailable, reply.Status);
+        Assert.Equal(RemoteActorStatus.RouteNotFound, reply.Status);
         Assert.Equal(RemoteActorRetrySafety.DefinitelyNotExecuted, reply.RetrySafety);
         Assert.Contains(expectedReason, metrics.Reasons);
         Assert.Null(runtime.LastActorType);
@@ -699,7 +699,7 @@ public sealed partial class HotfixActorClusterHandlerTests
         using var response = await call;
         var reply = ClusterActorWireCodec.DecodeReply(response.Memory);
 
-        Assert.Equal(RemoteActorStatus.NodeUnavailable, reply.Status);
+        Assert.Equal(RemoteActorStatus.RouteNotFound, reply.Status);
         Assert.Equal(RemoteActorRetrySafety.DefinitelyNotExecuted, reply.RetrySafety);
         Assert.Contains("node_incarnation", metrics.Reasons);
         Assert.Null(runtime.LastActorType);
@@ -893,7 +893,8 @@ public sealed partial class HotfixActorClusterHandlerTests
             TestContext.Current.CancellationToken);
         var reply = ClusterActorWireCodec.DecodeReply(response.Memory);
 
-        Assert.Equal(RemoteActorStatus.NodeUnavailable, reply.Status);
+        Assert.Equal(RemoteActorStatus.ExecutionFailed, reply.Status);
+        Assert.Equal(RemoteActorRetrySafety.Indeterminate, reply.RetrySafety);
         Assert.True(reply.Body.IsEmpty);
         Assert.True(await gate.CloseAndDrainAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
     }

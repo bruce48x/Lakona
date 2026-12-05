@@ -12,7 +12,7 @@ namespace Lakona.Game.Testing.Tests;
 public sealed class ActorClusterNetworkTests
 {
     [Fact]
-    public async Task PartitionFailsAnActorCallAndHealRestoresTheSameRoute()
+    public async Task ExecutionFailureAndNetworkPartitionProduceDistinctCallerExceptions()
     {
         await using var cluster = CreateCluster();
         await cluster.StartAsync(TestContext.Current.CancellationToken);
@@ -27,13 +27,19 @@ public sealed class ActorClusterNetworkTests
             1,
             TestContext.Current.CancellationToken)).Value);
 
+        var executionFailure = await Assert.ThrowsAsync<ActorCallException>(async () =>
+            await CounterCalls.AddAsync(actors, id, int.MaxValue, TestContext.Current.CancellationToken));
+        Assert.Equal(ActorCallStatus.Failed, executionFailure.Status);
+
         cluster.Network.Partition("data-1", "battle-1");
-        await Assert.ThrowsAsync<NodeUnavailableException>(async () =>
+        var unreachable = await Assert.ThrowsAsync<NodeUnavailableException>(async () =>
             await CounterCalls.AddAsync(
                 actors,
                 id,
                 10,
                 TestContext.Current.CancellationToken));
+
+        Assert.Equal(ActorCallStatus.NodeUnavailable, unreachable.Status);
 
         cluster.Network.Heal("data-1", "battle-1");
         Assert.Equal(3, (await CounterCalls.AddAsync(
