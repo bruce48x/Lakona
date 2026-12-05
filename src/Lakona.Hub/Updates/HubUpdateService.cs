@@ -317,6 +317,11 @@ internal static class LinuxPackageFormat
             return "rpm";
         }
 
+        if (identifiers.Contains("arch", StringComparer.Ordinal))
+        {
+            return "arch";
+        }
+
         if (fileExists("/usr/bin/dpkg"))
         {
             return "deb";
@@ -327,8 +332,13 @@ internal static class LinuxPackageFormat
             return "rpm";
         }
 
+        if (fileExists("/usr/bin/pacman"))
+        {
+            return "arch";
+        }
+
         throw new PlatformNotSupportedException(
-            "Lakona Hub updates require a Debian-family or RPM-family Linux distribution.");
+            "Lakona Hub updates require a Debian, RPM, or Arch Linux distribution family.");
     }
 
     private static bool IsDebianFamily(string value) => value is
@@ -630,6 +640,9 @@ internal static class LinuxPackageInstaller
                 ("/usr/bin/dnf", new[] { "install", "--assumeyes" }),
                 ("/usr/bin/yum", new[] { "install", "--assumeyes" }),
                 ("/usr/bin/zypper", new[] { "--non-interactive", "install" })),
+            ".zst" when packagePath.EndsWith(".pkg.tar.zst", StringComparison.Ordinal) => FindPackageManager(
+                HostFileExists,
+                ("/usr/bin/pacman", new[] { "-U", "--noconfirm" })),
             _ => throw new InvalidDataException(
                 $"Unsupported Linux Hub update package: {Path.GetFileName(packagePath)}.")
         };

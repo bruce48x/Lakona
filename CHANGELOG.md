@@ -4,6 +4,12 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
+## 2026-12-06 — Arch Linux Hub packages
+
+**Key releases:** `Lakona.Hub 0.18.29`.
+
+- Lakona Hub ships a native x64 package for Arch Linux and derivatives such as Omarchy. Users can install it with pacman and update from Hub.
+
 ## 2026-12-05 — Remote Actor failure reporting
 
 **Key releases:** `Lakona.Game.Server 0.54.19`.

@@ -247,13 +247,30 @@ jobs:
       - name: Install pinned nFPM
         run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0
 
-      - name: Build DEB and RPM packages
+      - name: Build DEB, RPM and Arch Linux packages
         shell: pwsh
         run: >-
           ./scripts/hub/New-HubLinuxPackages.ps1
           -Version '${{ needs.validate.outputs.version }}'
           -PublishRoot artifacts/publish/hub-linux-x64
           -OutputRoot artifacts/publish/hub-linux-packages
+
+      - name: Smoke test the installed Arch Linux package
+        timeout-minutes: 10
+        shell: bash
+        env:
+          HUB_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          package="lakona-hub-$HUB_VERSION-linux-x64.pkg.tar.zst"
+          docker run --rm \
+            --volume "$PWD/artifacts/publish/hub-linux-packages:/packages:ro" \
+            archlinux:base bash -euc '
+              pacman -Syu --noconfirm --needed xorg-server-xvfb xorg-xauth ttf-dejavu
+              pacman -U --noconfirm "$1"
+              useradd --create-home hub-smoke
+              runuser -u hub-smoke -- xvfb-run --auto-servernum /usr/bin/lakona-hub --aot-smoke-test
+            ' bash "/packages/$package"
 
       - name: Upload Linux packages
         uses: actions/upload-artifact@v7

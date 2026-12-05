@@ -5,14 +5,13 @@ version: ${HUB_VERSION}
 release: 1
 section: devel
 priority: optional
-maintainer: Lakona Contributors <bruce48x@users.noreply.github.com>
+maintainer: &maintainer Lakona Contributors <bruce48x@users.noreply.github.com>
 description: Lakona project creation and local development hub
 vendor: Lakona
 homepage: https://github.com/bruce48x/Lakona
 license: MIT
-scripts:
-  postinstall: scripts/hub/linux/update-desktop-caches.sh
-  postremove: scripts/hub/linux/update-desktop-caches.sh
+archlinux:
+  packager: *maintainer
 contents:
   - src: ${HUB_PUBLISH_ROOT}/
     dst: /usr/lib/lakona-hub
@@ -41,8 +40,16 @@ contents:
   - src: /usr/lib/lakona-hub/Lakona.Hub
     dst: /usr/bin/lakona-hub
     type: symlink
+  - src: LICENSE
+    dst: /usr/share/licenses/lakona-hub/LICENSE
+    packager: archlinux
+    file_info:
+      mode: 0644
 overrides:
   deb:
+    scripts: &desktop_cache_scripts
+      postinstall: scripts/hub/linux/update-desktop-caches.sh
+      postremove: scripts/hub/linux/update-desktop-caches.sh
     depends:
       - libc6
       - libgcc-s1
@@ -56,6 +63,7 @@ overrides:
       - libfontconfig1
       - xdg-utils
   rpm:
+    scripts: *desktop_cache_scripts
     depends:
       - glibc
       - libgcc
@@ -68,3 +76,21 @@ overrides:
       - libSM
       - fontconfig
       - xdg-utils
+  archlinux:
+    depends:
+      - glibc
+      - gcc-libs
+      - zlib
+      - openssl
+      - icu
+      - libx11
+      - libxcursor
+      - libxext
+      - libxi
+      - libxrandr
+      - libice
+      - libsm
+      - fontconfig
+      - hicolor-icon-theme
+      - xdg-utils
+      - polkit

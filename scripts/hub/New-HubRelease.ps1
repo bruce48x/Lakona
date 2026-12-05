@@ -53,6 +53,13 @@ $packages = @(
         SourceName = "lakona-hub-$Version-linux-x64.rpm"
         PackageRoot = '/usr/lib/lakona-hub'
         ExecutablePath = 'Lakona.Hub'
+    },
+    @{
+        Platform = 'linux-x64-arch'
+        ArtifactRoot = 'hub-linux-packages'
+        SourceName = "lakona-hub-$Version-linux-x64.pkg.tar.zst"
+        PackageRoot = '/usr/lib/lakona-hub'
+        ExecutablePath = 'Lakona.Hub'
     }
 )
 

@@ -1,5 +1,6 @@
 using Xunit;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Lakona.Hub.Tests;
@@ -166,20 +167,26 @@ public sealed class HubReleaseWorkflowSourceTests
                 Path.Combine(output, "lakona-hub-manifest.json"),
                 TestContext.Current.CancellationToken));
             var platforms = manifest.RootElement.GetProperty("platforms");
-            Assert.Equal(5, platforms.EnumerateObject().Count());
+            Assert.Equal(6, platforms.EnumerateObject().Count());
             Assert.EndsWith("-user.zip", platforms.GetProperty("win-x64-user").GetProperty("full").GetProperty("assetName").GetString(), StringComparison.Ordinal);
             Assert.True(File.Exists(Path.Combine(output, "Lakona.Hub.Setup.exe")));
             Assert.False(platforms.TryGetProperty("win-x64", out _));
             Assert.Empty(Directory.GetFiles(output, "*.msi"));
             foreach (var platform in platforms.EnumerateObject())
             {
-                Assert.True(File.Exists(Path.Combine(output, platform.Value.GetProperty("full").GetProperty("assetName").GetString()!)));
+                var full = platform.Value.GetProperty("full");
+                var package = await File.ReadAllBytesAsync(
+                    Path.Combine(output, full.GetProperty("assetName").GetString()!),
+                    TestContext.Current.CancellationToken);
+                Assert.Equal(package.LongLength, full.GetProperty("size").GetInt64());
+                Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(package)), full.GetProperty("sha256").GetString());
                 Assert.Empty(platform.Value.GetProperty("deltas").EnumerateArray());
             }
             Assert.EndsWith(".dmg", platforms.GetProperty("osx-x64").GetProperty("full").GetProperty("assetName").GetString(), StringComparison.Ordinal);
             Assert.EndsWith(".dmg", platforms.GetProperty("osx-arm64").GetProperty("full").GetProperty("assetName").GetString(), StringComparison.Ordinal);
             Assert.Contains("linux", platforms.GetProperty("linux-x64-deb").GetProperty("full").GetProperty("assetName").GetString(), StringComparison.Ordinal);
             Assert.Contains("linux", platforms.GetProperty("linux-x64-rpm").GetProperty("full").GetProperty("assetName").GetString(), StringComparison.Ordinal);
+            Assert.Equal("lakona-hub-1.1.0-linux-x64.pkg.tar.zst", platforms.GetProperty("linux-x64-arch").GetProperty("full").GetProperty("assetName").GetString());
         }
         finally
         {
@@ -210,6 +217,7 @@ public sealed class HubReleaseWorkflowSourceTests
         Directory.CreateDirectory(linux);
         File.WriteAllText(Path.Combine(linux, $"lakona-hub-{version}-linux-x64.deb"), $"deb-{version}");
         File.WriteAllText(Path.Combine(linux, $"lakona-hub-{version}-linux-x64.rpm"), $"rpm-{version}");
+        File.WriteAllText(Path.Combine(linux, $"lakona-hub-{version}-linux-x64.pkg.tar.zst"), $"arch-{version}");
     }
 
     private static async Task RunPackagerAsync(

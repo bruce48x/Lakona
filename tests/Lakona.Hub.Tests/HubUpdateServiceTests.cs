@@ -26,7 +26,7 @@ public sealed class HubUpdateServiceTests
         await workflow.StartAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(1, detectionCount);
-        Assert.Contains("Debian-family or RPM-family", workflow.StatusText, StringComparison.Ordinal);
+        Assert.Contains("Debian, RPM, or Arch Linux", workflow.StatusText, StringComparison.Ordinal);
         Assert.True(workflow.CanExecute);
         Assert.Null(workflow.Capture());
 
@@ -51,36 +51,43 @@ public sealed class HubUpdateServiceTests
         Assert.Equal("hub-full.msi", update.Asset.AssetName);
     }
 
-    [Fact]
-    public async Task CheckAsync_FallsBackToFullPackageWithoutMatchingDelta()
+    [Theory]
+    [InlineData("linux-x64-deb", "hub-full.deb")]
+    [InlineData("linux-x64-arch", "hub-full.pkg.tar.zst")]
+    public async Task CheckAsync_FallsBackToFullPackageWithoutMatchingDelta(string platform, string assetName)
     {
-        using var fixture = new UpdateFeedFixture("1.1.0", "linux-x64-deb", "1.3.0", deltaFrom: "1.1.0");
+        using var fixture = new UpdateFeedFixture("1.1.0", platform, "1.3.0", deltaFrom: "1.1.0");
         var service = fixture.CreateService();
 
         var update = await service.CheckAsync(TestContext.Current.CancellationToken);
 
         Assert.NotNull(update);
-        Assert.Equal("hub-full.deb", update.Asset.AssetName);
+        Assert.Equal(assetName, update.Asset.AssetName);
     }
 
     [Theory]
     [InlineData("ID=ubuntu\nID_LIKE=debian", "deb")]
     [InlineData("ID=rocky\nID_LIKE=\"rhel centos fedora\"", "rpm")]
     [InlineData("ID=opensuse-tumbleweed\nID_LIKE=\"opensuse suse\"", "rpm")]
+    [InlineData("ID=arch", "arch")]
+    [InlineData("ID=omarchy\nID_LIKE=arch", "arch")]
     public void LinuxPackageFormat_DetectsDistributionFamily(string osRelease, string expected)
     {
         Assert.Equal(expected, LinuxPackageFormat.Detect(osRelease, _ => false));
     }
 
-    [Fact]
-    public void LinuxPackageFormat_FallsBackToInstalledPackageManager()
+    [Theory]
+    [InlineData("/usr/bin/dpkg", "deb")]
+    [InlineData("/usr/bin/pacman", "arch")]
+    public void LinuxPackageFormat_FallsBackToInstalledPackageManager(string packageManager, string expected)
     {
-        Assert.Equal("deb", LinuxPackageFormat.Detect("ID=unknown", path => path.EndsWith("dpkg", StringComparison.Ordinal)));
+        Assert.Equal(expected, LinuxPackageFormat.Detect("ID=unknown", path => path == packageManager));
     }
 
     [Theory]
     [InlineData("ID=fedora", "rpm")]
     [InlineData("ID=ubuntu\nID_LIKE=debian", "deb")]
+    [InlineData("ID=omarchy\nID_LIKE=arch", "arch")]
     public void LinuxPackageFormat_FlatpakUsesHostInsteadOfRuntime(string hostRelease, string expected)
     {
         var files = new Dictionary<string, string>
@@ -121,11 +128,12 @@ public sealed class HubUpdateServiceTests
         Assert.Equal("deb", LinuxPackageFormat.Current(files.ContainsKey, path => files[path]));
     }
 
-    [Fact]
-    public async Task PrepareAndLaunchAsync_OpensVerifiedSystemPackageWithoutReplacingInstallation()
+    [Theory]
+    [InlineData("linux-x64-deb", "lakona-hub-2.0.0-linux-x64.deb")]
+    [InlineData("linux-x64-arch", "lakona-hub-2.0.0-linux-x64.pkg.tar.zst")]
+    public async Task PrepareAndLaunchAsync_OpensVerifiedSystemPackageWithoutReplacingInstallation(string platform, string assetName)
     {
         var package = Encoding.UTF8.GetBytes("native package");
-        const string assetName = "lakona-hub-2.0.0-linux-x64.deb";
         const string tag = "hub-v2.0.0";
         var asset = new HubReleaseAsset(
             assetName,
@@ -137,9 +145,8 @@ public sealed class HubUpdateServiceTests
         using var client = new HttpClient(new ByteArrayHandler(url, package));
         try
         {
-            var service = new HubUpdateService(client, "1.0.0", "linux-x64-deb", root, launcher);
-            var update = new HubAvailableUpdate(
-                "2.0.0", "linux-x64-deb", tag, asset);
+            var service = new HubUpdateService(client, "1.0.0", platform, root, launcher);
+            var update = new HubAvailableUpdate("2.0.0", platform, tag, asset);
             var progress = new RecordingProgress<HubUpdateProgress>();
 
             var result = await service.PrepareAndLaunchAsync(
@@ -166,14 +173,17 @@ public sealed class HubUpdateServiceTests
         }
     }
 
-    [Fact]
-    public void LinuxPackageInstaller_UsesAptGetThroughPolicyKitForDebPackage()
+    [Theory]
+    [InlineData("deb", "/usr/bin/apt-get", "install", "--yes")]
+    [InlineData("pkg.tar.zst", "/usr/bin/pacman", "-U", "--noconfirm")]
+    public void LinuxPackageInstaller_UsesNativePackageManagerThroughPolicyKit(
+        string extension, string manager, string operation, string confirmation)
     {
-        var packagePath = Path.Combine(Path.GetTempPath(), "lakona hub.deb");
+        var packagePath = Path.Combine(Path.GetTempPath(), "lakona hub." + extension);
         var existingPaths = new HashSet<string>(StringComparer.Ordinal)
         {
             "/usr/bin/pkexec",
-            "/usr/bin/apt-get"
+            manager
         };
 
         var startInfo = LinuxPackageInstaller.CreateStartInfo(packagePath, existingPaths.Contains);
@@ -181,7 +191,7 @@ public sealed class HubUpdateServiceTests
         Assert.Equal("/usr/bin/pkexec", startInfo.FileName);
         Assert.False(startInfo.UseShellExecute);
         Assert.Equal(
-            ["/usr/bin/apt-get", "install", "--yes", Path.GetFullPath(packagePath)],
+            [manager, operation, confirmation, Path.GetFullPath(packagePath)],
             startInfo.ArgumentList);
     }
 
@@ -224,9 +234,11 @@ public sealed class HubUpdateServiceTests
     }
 
     [Theory]
-    [InlineData("rpm", "/usr/bin/dnf5", "--assumeyes")]
-    [InlineData("deb", "/usr/bin/apt-get", "--yes")]
-    public void LinuxPackageInstaller_FlatpakRunsHostPolicyKitAndPackageManager(string extension, string manager, string yes)
+    [InlineData("rpm", "/usr/bin/dnf5", "install", "--assumeyes")]
+    [InlineData("deb", "/usr/bin/apt-get", "install", "--yes")]
+    [InlineData("pkg.tar.zst", "/usr/bin/pacman", "-U", "--noconfirm")]
+    public void LinuxPackageInstaller_FlatpakRunsHostPolicyKitAndPackageManager(
+        string extension, string manager, string operation, string confirmation)
     {
         var packagePath = Path.Combine(Path.GetTempPath(), "lakona hub." + extension);
         var paths = new HashSet<string>
@@ -238,7 +250,7 @@ public sealed class HubUpdateServiceTests
         Assert.Equal("/usr/bin/flatpak-spawn", startInfo.FileName);
         Assert.False(startInfo.UseShellExecute);
         Assert.Equal(new[] { "--host", "--directory=" + Path.GetDirectoryName(packagePath),
-            "/usr/bin/pkexec", manager, "install", yes, packagePath }, startInfo.ArgumentList);
+            "/usr/bin/pkexec", manager, operation, confirmation, packagePath }, startInfo.ArgumentList);
     }
 
     [Fact]
@@ -502,6 +514,11 @@ public sealed class HubUpdateServiceTests
             if (platform.StartsWith("osx-", StringComparison.Ordinal))
             {
                 return "hub-full.dmg";
+            }
+
+            if (platform.EndsWith("-arch", StringComparison.Ordinal))
+            {
+                return "hub-full.pkg.tar.zst";
             }
 
             return platform.EndsWith("-deb", StringComparison.Ordinal) ? "hub-full.deb" : "hub-full.rpm";

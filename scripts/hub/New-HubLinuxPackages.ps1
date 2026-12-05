@@ -36,7 +36,8 @@ $config = Join-Path $PSScriptRoot 'linux/nfpm.yaml'
 
 $targets = @(
     @{ Packager = 'deb'; Name = "lakona-hub-$Version-linux-x64.deb" },
-    @{ Packager = 'rpm'; Name = "lakona-hub-$Version-linux-x64.rpm" }
+    @{ Packager = 'rpm'; Name = "lakona-hub-$Version-linux-x64.rpm" },
+    @{ Packager = 'archlinux'; Name = "lakona-hub-$Version-linux-x64.pkg.tar.zst" }
 )
 foreach ($target in $targets) {
     $path = Join-Path $outputDirectory $target.Name

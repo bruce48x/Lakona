@@ -24,10 +24,9 @@ and they do not add files to a Lakona project.
 
 The desktop adapter uses Avalonia on .NET 10 and release builds use NativeAOT.
 Hub itself is self-contained, while project packaging uses a compatible .NET 10
-SDK. Windows uses a per-user EXE setup, macOS uses DMG, and Linux uses native DEB and RPM
-packages. Release artifacts contain only the Hub application so routine Hub
-updates do not repeatedly transfer an SDK. Their version lifecycles remain
-distinct:
+SDK. Windows uses a per-user EXE setup, macOS uses DMG, and Linux uses native
+DEB, RPM, and Arch packages. Routine Hub updates transfer only the Hub
+application. Hub and its managed SDK have independent version lifecycles:
 
 - the Hub application updater updates Hub
 - the SDK manager installs and switches verified SDK versions
@@ -414,11 +413,12 @@ covering the three desktop operating-system families. Every artifact is a
 self-contained NativeAOT Hub application and does not include the .NET SDK.
 NativeAOT publishing runs on a matching Windows, Linux, or macOS runner; cross-
 operating-system publishing is not a supported release path. Linux support is
-limited to glibc-based Debian and RPM distribution families on x64.
+limited to glibc-based Debian, RPM, and Arch distribution families on x64.
 
 Each Release contains `Lakona.Hub.Setup.exe` and a `win-x64-user.zip` update
-payload for Windows, x64 and arm64 DMGs for macOS, one x64 DEB, one x64 RPM,
-and `lakona-hub-manifest.json`. Linux asset names include `linux-x64`.
+payload for Windows, x64 and arm64 DMGs for macOS, x64 DEB, RPM, and
+`.pkg.tar.zst` packages for Linux, and `lakona-hub-manifest.json`. Linux asset
+names include `linux-x64`.
 New MSI packages are no longer built or published. Existing MSI users download
 the EXE once to migrate; their older built-in MSI updater cannot install it.
 
@@ -427,6 +427,12 @@ opens the verified DMG for installation. Linux invokes the distribution package
 manager through PolicyKit, waits for its result, and keeps ownership under
 `/usr/lib/lakona-hub`; successful installation restarts Hub. Platform-managed
 application files are never replaced by the Windows user updater.
+
+On Arch Linux and derivatives such as Omarchy, download the `.pkg.tar.zst`
+asset and install it with `sudo pacman -U`, passing the downloaded file.
+Hub detects the Arch package family and uses `pacman -U` for in-app updates.
+Release CI installs the package with pacman in an Arch Linux container and
+runs the installed executable's NativeAOT smoke test.
 
 Hub automatically checks for updates when the main window opens and whenever
 the user returns to it after it was deactivated, but a successful check remains
