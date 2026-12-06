@@ -5,10 +5,12 @@ namespace Lakona.Hub.Updates;
 
 internal static class HubPackageDownloader
 {
+    internal const long MaximumPackageSize = 2L * 1024 * 1024 * 1024;
+
     public static async Task DownloadAsync(HttpClient client, string url, string destination, HubReleaseAsset asset,
         IProgress<HubUpdateProgress>? progress, CancellationToken cancellationToken)
     {
-        if (asset.Size is < 1 or > 2L * 1024 * 1024 * 1024) throw new InvalidDataException("The update package size is invalid.");
+        if (asset.Size is < 1 or > MaximumPackageSize) throw new InvalidDataException("The update package size is invalid.");
         var partial = destination + ".part";
         var validator = destination + ".resume";
         for (var attempt = 0; ; attempt++)

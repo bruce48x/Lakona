@@ -471,7 +471,10 @@ unchanged.
 Installer downloads stream directly to the staged package and report actual
 received bytes against the manifest size. The update dialog shows a determinate
 progress bar with percentage and transferred size while downloading, followed
-by explicit verification and installer-launch states.
+by explicit verification and installer-launch states. Retrying an installation
+reuses the staged package after verifying it again against the manifest. Linux
+installer failures include the package manager's diagnostic, such as a pacman
+database lock while another system update is running.
 
 Release assets and manifests are retrieved over authenticated HTTPS from the
 GitHub API and GitHub Releases. Repository release permissions are restricted

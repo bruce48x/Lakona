@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Lakona.Hub.Installation;
 
@@ -181,7 +182,7 @@ internal sealed class HubUpdateService : IHubUpdateService
         var updateDirectory = Path.Combine(updateRoot, update.Version, update.Platform);
         Directory.CreateDirectory(updateDirectory);
         if (!SafeSegment(update.Asset.AssetName) ||
-            update.Asset.Sha256.Length != 64 || update.Asset.Size < 1)
+            update.Asset.Sha256.Length != 64 || update.Asset.Size is < 1 or > HubPackageDownloader.MaximumPackageSize)
         {
             throw new InvalidDataException("The update asset metadata is invalid.");
         }
@@ -189,10 +190,12 @@ internal sealed class HubUpdateService : IHubUpdateService
         var archivePath = Path.Combine(updateDirectory, Path.GetFileName(update.Asset.AssetName));
         var assetUrl = $"https://github.com/{Repository}/releases/download/{Uri.EscapeDataString(update.Tag)}/{Uri.EscapeDataString(update.Asset.AssetName)}";
 
-        await HubPackageDownloader.DownloadAsync(httpClient, assetUrl, archivePath, update.Asset, progress, cancellationToken);
-
-        progress?.Report(new HubUpdateProgress(HubUpdateStage.Verifying, update.Asset.Size, update.Asset.Size));
-        await VerifyAssetAsync(archivePath, update.Asset, cancellationToken);
+        if (!await TryVerifyCachedAssetAsync(archivePath, update.Asset, progress, cancellationToken))
+        {
+            await HubPackageDownloader.DownloadAsync(httpClient, assetUrl, archivePath, update.Asset, progress, cancellationToken);
+            progress?.Report(new HubUpdateProgress(HubUpdateStage.Verifying, update.Asset.Size, update.Asset.Size));
+            await VerifyAssetAsync(archivePath, update.Asset, cancellationToken);
+        }
 
         if (update.Platform == "win-x64-user")
         {
@@ -210,6 +213,29 @@ internal sealed class HubUpdateService : IHubUpdateService
         }
 
         return await systemPackageLauncher.OpenAsync(archivePath, cancellationToken);
+    }
+
+    private static async Task<bool> TryVerifyCachedAssetAsync(
+        string path,
+        HubReleaseAsset asset,
+        IProgress<HubUpdateProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        progress?.Report(new HubUpdateProgress(HubUpdateStage.Verifying, asset.Size, asset.Size));
+        try
+        {
+            await VerifyAssetAsync(path, asset, cancellationToken);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
     }
 
     private static async Task VerifyAssetAsync(
@@ -369,7 +395,6 @@ internal sealed class HubSystemPackageLauncher : IHubSystemPackageLauncher
 
     public async Task<HubUpdateLaunchResult> OpenAsync(string packagePath, CancellationToken cancellationToken)
     {
-        ProcessStartInfo startInfo;
         if (OperatingSystem.IsWindows())
         {
             windowsUpdateHandoff.Start(packagePath);
@@ -378,41 +403,28 @@ internal sealed class HubSystemPackageLauncher : IHubSystemPackageLauncher
 
         if (OperatingSystem.IsMacOS())
         {
-            startInfo = new ProcessStartInfo("open")
+            var startInfo = new ProcessStartInfo("open")
             {
                 UseShellExecute = false,
                 WorkingDirectory = Path.GetDirectoryName(packagePath) ?? Environment.CurrentDirectory
             };
             startInfo.ArgumentList.Add(packagePath);
+            using var process = Process.Start(startInfo)
+                ?? throw new InvalidOperationException("Could not open the system package installer.");
+            return HubUpdateLaunchResult.InstallerOpened;
         }
-        else if (OperatingSystem.IsLinux())
-        {
-            startInfo = LinuxPackageInstaller.CreateStartInfo(packagePath, File.Exists, File.Exists("/.flatpak-info"));
-        }
-        else
+
+        if (!OperatingSystem.IsLinux())
         {
             throw new PlatformNotSupportedException("System package installation is supported only on Windows, macOS, and Linux.");
         }
 
-        using var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException("Could not open the system package installer.");
-        if (!OperatingSystem.IsLinux())
-        {
-            return HubUpdateLaunchResult.InstallerOpened;
-        }
-
-        await process.WaitForExitAsync(cancellationToken);
-        if (process.ExitCode != 0)
-        {
-            var detail = process.ExitCode == 126
-                ? " System authorization was canceled."
-                : string.Empty;
-            throw new InvalidOperationException(
-                $"The Linux package installer exited with code {process.ExitCode}.{detail}");
-        }
+        var isFlatpak = File.Exists("/.flatpak-info");
+        var installer = LinuxPackageInstaller.CreateStartInfo(packagePath, File.Exists, isFlatpak);
+        await LinuxPackageInstaller.InstallAsync(installer, cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
-        using var installedHub = Process.Start(LinuxPackageInstaller.CreateInstalledHubStartInfo(File.Exists("/.flatpak-info")))
+        using var installedHub = Process.Start(LinuxPackageInstaller.CreateInstalledHubStartInfo(isFlatpak))
             ?? throw new InvalidOperationException("The updated Lakona Hub could not be started.");
         return HubUpdateLaunchResult.ApplicationRestartInitiated;
     }
@@ -612,6 +624,34 @@ internal sealed class SystemHubUpdateProcess(Process process) : IHubUpdateProces
 internal static class LinuxPackageInstaller
 {
     private const string InstalledHubPath = "/usr/bin/lakona-hub";
+    private const int MaximumInstallerErrorLength = 640;
+
+    internal static async Task InstallAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        startInfo.RedirectStandardError = true;
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Could not open the system package installer.");
+
+        // Drain the pipe even when the diagnostic shown in the dialog has reached its limit.
+        var error = new StringBuilder(MaximumInstallerErrorLength);
+        var buffer = new char[1024];
+        int read;
+        while ((read = await process.StandardError.ReadAsync(buffer.AsMemory(), cancellationToken)) > 0)
+        {
+            error.Append(buffer, 0, Math.Min(read, MaximumInstallerErrorLength - error.Length));
+        }
+
+        await process.WaitForExitAsync(cancellationToken);
+        if (process.ExitCode != 0)
+        {
+            var detail = process.ExitCode == 126
+                ? "System authorization was canceled."
+                : error.ToString().Trim();
+            var message = $"The Linux package installer exited with code {process.ExitCode}.";
+            throw new InvalidOperationException(detail.Length == 0 ? message : $"{message}\n{detail}");
+        }
+    }
 
     internal static ProcessStartInfo CreateStartInfo(string packagePath, Func<string, bool> fileExists, bool isFlatpak = false)
     {

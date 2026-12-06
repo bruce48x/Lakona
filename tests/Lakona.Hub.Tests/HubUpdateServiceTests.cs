@@ -10,6 +10,8 @@ namespace Lakona.Hub.Tests;
 
 public sealed class HubUpdateServiceTests
 {
+    public static bool IsLinux => OperatingSystem.IsLinux();
+
     [Fact]
     public async Task UnsupportedLinuxRuntimeReportsUpdateFailureWithoutPreventingStartup()
     {
@@ -171,6 +173,60 @@ public sealed class HubUpdateServiceTests
                 Directory.Delete(root, recursive: true);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task PrepareAndLaunchAsync_ReusesOnlyVerifiedCachedPackage(bool corruptCache, int expectedDownloads)
+    {
+        const string platform = "linux-x64-arch";
+        const string filename = "lakona-hub-2.0.0-linux-x64.pkg.tar.zst";
+        const string tag = "hub-v2.0.0";
+        var package = Encoding.UTF8.GetBytes("verified package");
+        var update = new HubAvailableUpdate("2.0.0", platform, tag,
+            new HubReleaseAsset(filename, Convert.ToHexStringLower(SHA256.HashData(package)), package.Length));
+        var handler = new ByteArrayHandler($"https://github.com/bruce48x/Lakona/releases/download/{tag}/{filename}", package);
+        using var client = new HttpClient(handler);
+        var root = Directory.CreateTempSubdirectory("lakona-hub-cached-update-");
+        var cancellationToken = TestContext.Current.CancellationToken;
+        try
+        {
+            var directory = root.CreateSubdirectory(Path.Combine(update.Version, update.Platform));
+            var path = Path.Combine(directory.FullName, filename);
+            var cached = (byte[])package.Clone();
+            if (corruptCache)
+            {
+                cached[0] ^= 1;
+            }
+            await File.WriteAllBytesAsync(path, cached, cancellationToken);
+            var launcher = new RecordingPackageLauncher();
+            var service = new HubUpdateService(client, "1.0.0", platform, root.FullName, launcher);
+
+            await service.PrepareAndLaunchAsync(update, cancellationToken: cancellationToken);
+
+            Assert.Equal(expectedDownloads, handler.RequestCount);
+            Assert.Equal(path, launcher.PackagePath);
+            Assert.Equal(package, await File.ReadAllBytesAsync(path, cancellationToken));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory(Skip = "Requires a Linux shell process.", SkipUnless = nameof(IsLinux))]
+    [InlineData(1, "failed to init transaction (unable to lock database)")]
+    [InlineData(126, "System authorization was canceled.")]
+    public async Task LinuxPackageInstaller_ReportsTheReasonInstallationFailed(int exitCode, string expected)
+    {
+        var startInfo = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add("printf '%s\\n' 'error: failed to init transaction (unable to lock database)' >&2; exit \"$1\"");
+        startInfo.ArgumentList.Add("installer");
+        startInfo.ArgumentList.Add(exitCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            LinuxPackageInstaller.InstallAsync(startInfo, TestContext.Current.CancellationToken));
+
+        Assert.Contains(expected, exception.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -552,10 +608,15 @@ public sealed class HubUpdateServiceTests
 
     private sealed class ByteArrayHandler(string url, byte[] content) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(request.RequestUri?.AbsoluteUri == url
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            return Task.FromResult(request.RequestUri?.AbsoluteUri == url
                 ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(content) }
                 : new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
     }
 
     private sealed class RecordingPackageLauncher : IHubSystemPackageLauncher
