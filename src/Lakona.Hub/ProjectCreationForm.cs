@@ -178,8 +178,6 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
 
     public string ClientVersionHint => Text.ClientVersionHint(HasClientVersion);
 
-    public string NuGetForUnityHint => Text.NuGetForUnityHint(UsesNuGetForUnity);
-
     public string TransportHint => Text.TransportHint(SelectedTransport.Id);
 
     public string SerializerHint => Text.SerializerHint(SelectedSerializer.Id);
@@ -449,7 +447,6 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
         OnPropertyChanged(nameof(HasClientVersion));
         OnPropertyChanged(nameof(UsesNuGetForUnity));
         OnPropertyChanged(nameof(ClientVersionHint));
-        OnPropertyChanged(nameof(NuGetForUnityHint));
         OnPropertyChanged(nameof(TransportHint));
         OnPropertyChanged(nameof(SerializerHint));
         OnPropertyChanged(nameof(MembershipProviderHint));

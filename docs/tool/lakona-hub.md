@@ -616,11 +616,11 @@ testing, clean-VM coverage, Authenticode trust, or absence of security prompts.
 
 ## Guided Project Creation
 
-The creation experience is one page rather than a multi-step wizard. It shows
-project name, output location, client and engine version, transport, serializer,
-NuGetForUnity source, and cluster Membership provider at the same time.
-Options are never hidden behind an advanced-settings disclosure. Fields that do
-not apply to the selected client remain visible but disabled with an explanation.
+The creation form shows the project name, output location, client and engine
+version, transport, serializer, and cluster Membership provider on one page.
+The NuGetForUnity source appears for Unity and Tuanjie and is hidden for Godot
+and Console. For Console, the engine version field is disabled and shows an
+explanation.
 
 Hub keeps the most recently entered project name and output location in its
 user-settings draft. New forms default to Unity 2022, WebSocket, MemoryPack,

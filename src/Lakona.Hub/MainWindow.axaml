@@ -825,11 +825,10 @@
                   </StackPanel>
                 </Grid>
 
-                <StackPanel Spacing="6" Margin="0,16,0,0">
+                <StackPanel Spacing="6" Margin="0,16,0,0" IsVisible="{Binding UsesNuGetForUnity}">
                   <TextBlock Text="{Binding Text.NuGetForUnitySource}" Classes="form-label" />
                   <ComboBox Classes="form-field" ItemsSource="{Binding NuGetForUnitySourceOptions}" SelectedItem="{Binding SelectedNuGetForUnitySource, Mode=TwoWay}"
-                            IsEnabled="{Binding UsesNuGetForUnity}" ToolTip.Tip="{Binding NuGetForUnityHint}" />
-                  <TextBlock Text="{Binding NuGetForUnityHint}" Classes="muted form-hint" IsVisible="{Binding !UsesNuGetForUnity}" />
+                            ToolTip.Tip="{Binding Text.NuGetForUnityHint}" />
                 </StackPanel>
 
                 <StackPanel Spacing="6" Margin="0,16,0,0">

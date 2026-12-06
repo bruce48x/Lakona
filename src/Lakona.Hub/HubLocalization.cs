@@ -195,6 +195,7 @@ public sealed class HubText
         ? L("便于阅读和调试的文本格式", "便於閱讀和除錯的文字格式", "Human-readable text format for debugging")
         : L("紧凑且高性能的二进制格式", "精簡且高效能的二進位格式", "Compact high-performance binary format");
     public string NuGetForUnitySource => L("NuGetForUnity 来源", "NuGetForUnity 來源", "NuGetForUnity source");
+    public string NuGetForUnityHint => L("Unity 系客户端的包获取方式", "Unity 系列用戶端的套件取得方式", "Package source for Unity-family clients");
     public string MembershipProvider => L("集群成员存储", "叢集成員儲存", "Cluster membership");
     public string InMemory => L("内存（本地开发）", "記憶體（本機開發）", "Memory (local development)");
     public string MembershipProviderHint(string id) => id switch
@@ -278,9 +279,6 @@ public sealed class HubText
     public string ClientVersionHint(bool hasVersion) => hasVersion
         ? L("选择客户端使用的编辑器版本", "選擇用戶端使用的編輯器版本", "Choose the editor version used by the client")
         : L("Console 客户端不需要引擎版本", "Console 用戶端不需要引擎版本", "Console clients do not require an engine version");
-    public string NuGetForUnityHint(bool usesNuGetForUnity) => usesNuGetForUnity
-        ? L("Unity 系客户端的包获取方式", "Unity 系列用戶端的套件取得方式", "Package source for Unity-family clients")
-        : L("当前客户端不使用 NuGetForUnity", "目前用戶端不使用 NuGetForUnity", "The selected client does not use NuGetForUnity");
     public string TargetPathMissing => L("请填写项目名称和保存位置", "請填寫專案名稱和儲存位置", "Enter a project name and output location");
     public string InvalidProjectPath => L("项目路径无效", "專案路徑無效", "The project path is invalid");
     public string ProjectNameRequired => L("请输入项目名称", "請輸入專案名稱", "Enter a project name");
