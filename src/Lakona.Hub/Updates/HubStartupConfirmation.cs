@@ -19,8 +19,10 @@ internal static class HubStartupConfirmation
 
     public static bool StartRecovery()
     {
+        if (!OperatingSystem.IsWindows() || token is not null) return false;
+
         var paths = InstallationPaths.Current;
-        if (token is not null || !OperatingSystem.IsWindows() || !paths.Owns(AppContext.BaseDirectory) || !File.Exists(paths.Journal)) return false;
+        if (!paths.Owns(AppContext.BaseDirectory) || !File.Exists(paths.Journal)) return false;
         var start = new ProcessStartInfo(paths.Updater) { UseShellExecute = false, WorkingDirectory = paths.Application };
         foreach (var value in new[] { "--recover", "--parent", Environment.ProcessId.ToString(), "--parent-start", Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks.ToString() }) start.ArgumentList.Add(value);
         Process.Start(start)?.Dispose();

@@ -6,7 +6,7 @@ date and package versions of important releases are retained.
 
 ## 2026-12-06 — Arch Linux Hub packages
 
-**Key releases:** `Lakona.Hub 0.18.29`.
+**Key releases:** `Lakona.Hub 0.18.30`.
 
 - Lakona Hub ships a native x64 package for Arch Linux and derivatives such as Omarchy. Users can install it with pacman and update from Hub.
 

@@ -266,6 +266,7 @@ jobs:
           docker run --rm \
             --volume "$PWD/artifacts/publish/hub-linux-packages:/packages:ro" \
             archlinux:base bash -euc '
+              pacman-key --init
               pacman -Syu --noconfirm --needed xorg-server-xvfb xorg-xauth ttf-dejavu
               pacman -U --noconfirm "$1"
               useradd --create-home hub-smoke
