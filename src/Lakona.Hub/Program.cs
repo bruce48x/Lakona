@@ -59,8 +59,14 @@ internal static class Program
 
     public static AppBuilder BuildAvaloniaApp()
     {
-        return AppBuilder.Configure<App>()
-            .UsePlatformDetect()
-            .LogToTrace();
+        var builder = AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
+        if (OperatingSystem.IsLinux() &&
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE")))
+        {
+            builder.With(new WaylandPlatformOptions { AppId = "dev.lakona.hub" })
+                .UseWaylandWithFallback();
+        }
+
+        return builder;
     }
 }

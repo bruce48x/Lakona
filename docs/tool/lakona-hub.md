@@ -341,8 +341,12 @@ missing platform fonts do not silently degrade Chinese text into thin serif
 fallbacks. Form hints wrap within their columns at the minimum window size.
 
 The desktop window is user-resizable even though Hub draws its own frame. Its
-minimum supported size is 1000 by 800 logical pixels, and its last normal size,
-position, and maximized state are restored on the next launch.
+minimum supported size is 1000 by 800 logical pixels. Hub restores its last
+normal size and maximized state on launch, and restores its last position when
+the windowing backend supports setting it. In a Hyprland session, Hub prefers
+Avalonia's native Wayland backend to follow compositor scaling.
+Hyprland manages window placement on Wayland. Hub falls back to X11 when the
+Wayland backend cannot initialize.
 In normal window mode, that frame uses a black edge in light appearance and
 the established yellow edge in dark appearance. Its emphasis
 tracks activation, follows the complete rounded outline, and uses a soft
