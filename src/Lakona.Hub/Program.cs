@@ -61,7 +61,9 @@ internal static class Program
     {
         var builder = AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
         if (OperatingSystem.IsLinux() &&
-            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE")))
+            (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")) ||
+             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_SOCKET")) ||
+             string.Equals(Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"), "wayland", StringComparison.OrdinalIgnoreCase)))
         {
             builder.With(new WaylandPlatformOptions { AppId = "dev.lakona.hub" })
                 .UseWaylandWithFallback();

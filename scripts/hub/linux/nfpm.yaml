@@ -56,7 +56,7 @@ overrides:
       - libstdc++6
       - zlib1g
       - libssl3
-      - libicu70 | libicu72 | libicu74 | libicu76
+      - libicu70 | libicu72 | libicu74 | libicu76 | libicu78
       - libx11-6
       - libice6
       - libsm6
