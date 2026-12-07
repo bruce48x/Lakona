@@ -218,7 +218,58 @@ public sealed class GitHookRepositoryTests
         Assert.DoesNotContain("Reusing local package E2E result", second.StandardOutput, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(11)]
+    public void Blog_only_push_builds_committed_tip_and_propagates_build_result(int buildExit)
+    {
+        using var fixture = GitHookFixture.Create();
+        fixture.Stage("scripts/rpc/check-docs-consistency.ps1", "param($RepositoryRoot)\nWrite-Host 'Checked docs'");
+        fixture.CommitAll();
+        var baseline = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+        fixture.Stage("blog/fixture.txt", $"Building committed blog\n{buildExit}");
+        fixture.CommitAll();
+        var tip = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+        fixture.Stage("blog/fixture.txt", "Wrong checkout\n99");
+
+        var result = fixture.RunPushUpdates($"refs/heads/main {tip} refs/heads/main {baseline}");
+
+        Assert.Equal(buildExit == 0, result.ExitCode == 0);
+        Assert.Contains("Checked docs", result.StandardOutput);
+        Assert.Contains("Installed lockfile", result.StandardOutput);
+        Assert.Contains("Building committed blog", result.StandardOutput);
+        Assert.DoesNotContain("Repository tests invoked", result.StandardOutput);
+    }
+
+    [Fact]
+    public void Mixed_ref_push_checks_intermediate_changes_even_when_reverted()
+    {
+        using var fixture = GitHookFixture.Create();
+        fixture.CommitAll();
+        var baseline = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+        fixture.Stage("src/runtime.txt", "runtime");
+        fixture.CommitAll();
+        GitRunner.Run(fixture.Root, "rm", "src/runtime.txt");
+        fixture.Stage("blog/page.md", "first");
+        fixture.CommitAll();
+        var mixed = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+        fixture.Stage("blog/page.md", "second");
+        fixture.CommitAll();
+        var tip = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+
+        var result = fixture.RunPushUpdates(
+            $"refs/heads/blog {tip} refs/heads/blog {mixed}",
+            $"refs/heads/main {mixed} refs/heads/main {baseline}");
+
+        Assert.Equal(GitHookFixture.E2EFailureExitCode, result.ExitCode);
+        Assert.Contains("Repository tests invoked", result.StandardOutput);
+        Assert.DoesNotContain("Validating blog-only push", result.StandardOutput);
+    }
+
     private static ProcessResult RunPowerShell(string script, params string[] arguments)
+        => RunPowerShellWithPath(null, script, arguments);
+
+    private static ProcessResult RunPowerShellWithPath(string? extraPath, string script, params string[] arguments)
     {
         var startInfo = new ProcessStartInfo("pwsh")
         {
@@ -226,6 +277,8 @@ public sealed class GitHookRepositoryTests
             RedirectStandardError = true,
             UseShellExecute = false
         };
+        if (extraPath is not null)
+            startInfo.Environment["PATH"] = extraPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
         startInfo.ArgumentList.Add("-NoProfile");
         startInfo.ArgumentList.Add("-File");
         startInfo.ArgumentList.Add(script);
@@ -336,6 +389,26 @@ public sealed class GitHookRepositoryTests
             }
 
             return new GitHookFixture(root, repositoryRoot);
+        }
+
+        public ProcessResult RunPushUpdates(params string[] updates)
+        {
+            var refsFile = Path.Combine(Root, ".git", "push-updates");
+            File.WriteAllLines(refsFile, updates);
+            var tools = Path.Combine(Root, ".git", "fixture-tools");
+            Directory.CreateDirectory(tools);
+            var npm = Path.Combine(tools, "npm.ps1");
+            File.WriteAllText(npm, """
+                #!/usr/bin/env pwsh
+                if ($args[0] -eq 'ci') { Write-Host 'Installed lockfile'; exit 0 }
+                if (($args -join ' ') -ne 'run build') { exit 98 }
+                $message, $code = Get-Content fixture.txt
+                Write-Host $message
+                exit ([int]$code)
+                """);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(npm, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            return RunPowerShellWithPath(tools, RepositoryPrePushScript, "-RepositoryRoot", Root, "-RefUpdatesFile", refsFile);
         }
 
         public void CommitAll()

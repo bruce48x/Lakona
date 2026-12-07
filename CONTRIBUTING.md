@@ -72,7 +72,14 @@ The pre-commit hook runs the NuGet and Hub release-version guards whenever
 staged files can affect published artifacts. This catches missing transitive
 consumer bumps before they reach GitHub Actions.
 
-The pre-push hook runs the repository tests with isolated build artifacts, then
+For a push containing only changes under `blog/`, the pre-push hook checks
+documentation, installs locked blog dependencies, and builds the Hugo site in
+a temporary checkout of each distinct pushed branch tip. It examines the
+commits in every branch update. For a new branch it uses the destination's
+default branch as the baseline when that branch is a known ancestor.
+
+For mixed changes, tags, or an unverified range, the hook takes the full path.
+It runs the repository tests with isolated build artifacts, then
 runs the default local-package E2E smoke test before contacting the remote. The
 E2E packs the local NuGet packages, scaffolds and builds a Godot + WebSocket +
 MemoryPack project from that feed, then verifies a real RPC round trip. A failed
@@ -96,7 +103,7 @@ pwsh -NoProfile -File scripts/check-release-version-guards.ps1
 
 The repository test script writes build outputs under `artifacts/test` so an
 open Rider Avalonia Designer cannot lock the command-line test build. The
-pre-push hook runs this isolated test suite before the local-package E2E smoke
+full pre-push path runs this isolated test suite before the local-package E2E smoke
 test.
 
 For .NET commands that may restore packages, use the environment's network or
