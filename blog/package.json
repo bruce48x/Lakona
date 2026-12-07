@@ -4,13 +4,19 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "build": "hugo --minify"
+    "build:js": "node scripts/build-js.mjs",
+    "build": "npm run build:js && hugo --minify"
   },
   "hugo-bin": {
     "version": "0.150.0",
     "buildTags": "extended"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "hugo-bin": "0.147.0"
+  },
+  "dependencies": {
+    "gsap": "^3.15.1",
+    "three": "^0.187.0"
   }
 }

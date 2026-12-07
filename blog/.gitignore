@@ -1,3 +1,4 @@
 public/
 resources/
+static/js/
 .hugo_build.lock

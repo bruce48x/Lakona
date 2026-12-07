@@ -20,9 +20,13 @@ npm install
 npm run dev
 ```
 
-The development script uses the pinned `hugo-bin` package and accepts the
-standard preview host and port arguments, for example
-`npm run dev -- --host 127.0.0.1 --port 7100`.
+The development script uses the pinned `hugo-bin` package, watches the
+JavaScript sources, and accepts the standard preview host and port arguments,
+for example `npm run dev -- --host 127.0.0.1 --port 7100`.
+
+Homepage JavaScript sources live in `assets/js/`. Esbuild bundles the shared
+site script and the lazy-loaded Three.js scene into `static/js/`; article pages
+do not download the 3D scene.
 
 ## Build
 
@@ -31,7 +35,9 @@ cd blog
 npm run build
 ```
 
-You can also run `hugo server` or `hugo` directly when Hugo is installed.
+The build bundles JavaScript before running Hugo. Use `npm run build:js` when
+only the browser scripts need rebuilding. Running `hugo server` or `hugo`
+directly requires an existing JavaScript bundle.
 
 ## GitHub Pages
 
