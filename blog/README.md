@@ -24,9 +24,11 @@ The development script uses the pinned `hugo-bin` package, watches the
 JavaScript sources, and accepts the standard preview host and port arguments,
 for example `npm run dev -- --host 127.0.0.1 --port 7100`.
 
-Homepage JavaScript sources live in `assets/js/`. Esbuild bundles the shared
-site script and the lazy-loaded Three.js scene into `static/js/`; article pages
-do not download the 3D scene.
+Browser JavaScript sources live in `assets/js/`. Esbuild bundles the shared
+site script and separate Three.js scenes into `static/js/`. The homepage loads
+its scene after the first paint; each guide loads only its own diagram when it
+approaches the viewport. Reduced-motion and WebGL-failure modes retain the
+static diagrams and working text controls.
 
 ## Build
 

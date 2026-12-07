@@ -1,0 +1,99 @@
+{{ $type := .Get "type" }}
+{{ $id := printf "guide-scene-%s" $type }}
+<section class="guide-experience guide-experience--{{ $type }}" data-guide-experience="{{ $type }}" data-stage="0" aria-labelledby="{{ $id }}">
+  <div class="guide-scene-copy">
+    <p class="guide-scene-kicker">Interactive system diagram</p>
+    {{ if eq $type "agar" }}
+      <h2 class="guide-scene-title" id="{{ $id }}">Grow the topology.</h2>
+      <p class="guide-scene-description">Move from Agar’s quickest local run to separate game roles, then reveal the complete nine-node development environment.</p>
+    {{ else if eq $type "observability" }}
+      <h2 class="guide-scene-title" id="{{ $id }}">Follow every signal.</h2>
+      <p class="guide-scene-description">Highlight metrics, traces, and logs as they pass through the OpenTelemetry Collector to their respective backends.</p>
+    {{ else }}
+      <h2 class="guide-scene-title" id="{{ $id }}">Connect the workspace.</h2>
+      <p class="guide-scene-description">Bring the Unity client, shared C# contracts, and .NET server together as one runnable game project.</p>
+    {{ end }}
+  </div>
+
+  <div class="guide-scene-visual">
+    <div class="guide-scene-fallback" aria-hidden="true">
+      {{ if eq $type "agar" }}
+        <svg viewBox="0 0 640 360" focusable="false">
+          <g class="agar-fallback-links stage-1" fill="none" stroke="currentColor">
+            <path d="M320 102 180 190M320 102 460 190M180 190 460 190"/>
+          </g>
+          <g class="agar-fallback-links stage-2" fill="none" stroke="currentColor">
+            <path d="M60 284 320 102M60 284 180 190M60 284 460 190M180 190 165 284M180 190 270 284M180 190 370 284M180 190 470 284M320 102 580 284M460 190 580 284"/>
+          </g>
+          <g class="agar-fallback-node stage-0" transform="translate(320 180)">
+            <circle r="44"/><circle class="node-shell" r="62"/><text y="88">local server</text>
+          </g>
+          <g class="agar-fallback-node stage-1" transform="translate(320 102)">
+            <circle r="25"/><circle class="node-shell" r="37"/><text y="57">gateway-1</text>
+          </g>
+          <g class="agar-fallback-node stage-1" transform="translate(180 190)">
+            <circle r="25"/><circle class="node-shell" r="37"/><text y="57">data-1</text>
+          </g>
+          <g class="agar-fallback-node stage-1" transform="translate(460 190)">
+            <circle r="25"/><circle class="node-shell" r="37"/><text y="57">battle-1</text>
+          </g>
+          <g class="agar-fallback-node stage-2" transform="translate(60 284)">
+            <circle r="14"/><circle class="node-shell" r="21"/><text y="37">ansible-1</text>
+          </g>
+          <g class="agar-fallback-node stage-2" transform="translate(165 284)">
+            <circle r="14"/><circle class="node-shell" r="21"/><text y="37">postgresql-1</text>
+          </g>
+          <g class="agar-fallback-node stage-2" transform="translate(270 284)">
+            <circle r="14"/><circle class="node-shell" r="21"/><text y="37">redis-1</text>
+          </g>
+          <g class="agar-fallback-node stage-2" transform="translate(370 284)">
+            <circle r="14"/><circle class="node-shell" r="21"/><text y="37">redis-2</text>
+          </g>
+          <g class="agar-fallback-node stage-2" transform="translate(470 284)">
+            <circle r="14"/><circle class="node-shell" r="21"/><text y="37">redis-3</text>
+          </g>
+          <g class="agar-fallback-node stage-2" transform="translate(580 284)">
+            <circle r="14"/><circle class="node-shell" r="21"/><text y="37">monitoring-1</text>
+          </g>
+        </svg>
+      {{ else if eq $type "observability" }}
+        <svg viewBox="0 0 640 360" focusable="false">
+          <g fill="none" stroke-width="1.5">
+            <path class="fallback-signal signal-0" d="M135 82Q240 82 320 180T505 82"/>
+            <path class="fallback-signal signal-1" d="M135 180Q230 180 320 180T505 180"/>
+            <path class="fallback-signal signal-2" d="M135 278Q240 278 320 180T505 278"/>
+          </g>
+          <g class="fallback-signal signal-0"><circle cx="112" cy="82" r="22"/><circle cx="528" cy="82" r="22"/><text x="112" y="124">metrics</text><text x="528" y="124">Prometheus</text></g>
+          <g class="fallback-signal signal-1"><circle cx="112" cy="180" r="22"/><circle cx="528" cy="180" r="22"/><text x="112" y="222">traces</text><text x="528" y="222">Tempo</text></g>
+          <g class="fallback-signal signal-2"><circle cx="112" cy="278" r="22"/><circle cx="528" cy="278" r="22"/><text x="112" y="320">logs</text><text x="528" y="320">Loki</text></g>
+          <g class="fallback-collector"><circle cx="320" cy="180" r="45"/><circle class="node-shell" cx="320" cy="180" r="64"/><text x="320" y="266">OTLP Collector</text></g>
+        </svg>
+      {{ else }}
+        <svg viewBox="0 0 640 360" focusable="false">
+          <g class="assembly-fallback-links" fill="none" stroke="currentColor">
+            <path d="M320 180 320 76M320 180 186 254M320 180 454 254"/>
+          </g>
+          <g class="assembly-fallback-core"><circle cx="320" cy="180" r="39"/><circle class="node-shell" cx="320" cy="180" r="57"/><text x="320" y="186">RUN</text></g>
+          <g class="assembly-fallback-node node-a" transform="translate(320 76)"><rect x="-65" y="-30" width="130" height="60" rx="8"/><text y="5">CLIENT</text></g>
+          <g class="assembly-fallback-node node-b" transform="translate(186 254)"><rect x="-65" y="-30" width="130" height="60" rx="8"/><text y="5">SHARED C#</text></g>
+          <g class="assembly-fallback-node node-c" transform="translate(454 254)"><rect x="-65" y="-30" width="130" height="60" rx="8"/><text y="5">SERVER</text></g>
+        </svg>
+      {{ end }}
+    </div>
+    <canvas class="guide-scene-canvas" data-guide-canvas aria-hidden="true"></canvas>
+    <span class="guide-scene-badge" aria-hidden="true"><span></span> LIVE DIAGRAM</span>
+  </div>
+
+  <div class="guide-scene-controls">
+    {{ if eq $type "agar" }}
+      <p class="guide-scene-status" data-guide-status aria-live="polite">Single node · the fastest first run</p>
+      <button class="guide-scene-action" type="button" data-guide-action>Split into three roles</button>
+    {{ else if eq $type "observability" }}
+      <p class="guide-scene-status" data-guide-status aria-live="polite">Metrics → Prometheus</p>
+      <button class="guide-scene-action" type="button" data-guide-action>Highlight traces</button>
+    {{ else }}
+      <p class="guide-scene-status" data-guide-status aria-live="polite">Three parts · one shared C# contract</p>
+      <button class="guide-scene-action" type="button" data-guide-action>Assemble project</button>
+    {{ end }}
+  </div>
+</section>

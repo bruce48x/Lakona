@@ -48,6 +48,8 @@ server roles, create the complete cluster, then deploy and observe the game.
   </div>
 </div>
 
+{{< guide-scene type="agar" >}}
+
 ## Before you start
 
 For the local game, prepare:

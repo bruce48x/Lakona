@@ -9,6 +9,8 @@ and `ILogger`. The application owns the OpenTelemetry SDK, Collector, exporters,
 dashboards, and alerts. There is no Lakona-specific telemetry protocol to deploy
 or learn.
 
+{{< guide-scene type="observability" >}}
+
 ## Connect OpenTelemetry
 
 Install these packages in the stable application host, not the reloadable

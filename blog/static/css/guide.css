@@ -1,0 +1,446 @@
+@font-face {
+  font-family: "Instrument Serif";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/instrument-serif-latin.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("../fonts/manrope-latin.woff2") format("woff2");
+}
+
+:root {
+  --guide-obsidian-950: oklch(0.145 0.008 95);
+  --guide-obsidian-900: oklch(0.19 0.01 95);
+  --guide-obsidian-850: oklch(0.225 0.012 95);
+  --guide-ivory-100: oklch(0.96 0.012 90);
+  --guide-ivory-300: oklch(0.82 0.016 90);
+  --guide-gold-400: oklch(0.79 0.105 82);
+  --guide-gold-300: oklch(0.87 0.09 86);
+  --guide-cyan-400: oklch(0.78 0.09 205);
+  --guide-surface: var(--guide-obsidian-950);
+  --guide-surface-raised: var(--guide-obsidian-900);
+  --guide-text: var(--guide-ivory-100);
+  --guide-text-secondary: var(--guide-ivory-300);
+  --guide-accent: var(--guide-gold-400);
+  --guide-accent-bright: var(--guide-gold-300);
+  --guide-live: var(--guide-cyan-400);
+  --guide-border: oklch(0.96 0.012 90 / 0.1);
+  --guide-border-accent: oklch(0.79 0.105 82 / 0.27);
+}
+
+.guide-page {
+  --font-sans: "Manrope", "Segoe UI", sans-serif;
+  --font-display: "Instrument Serif", "Iowan Old Style", serif;
+  background: var(--guide-surface);
+}
+
+.guide-page .article-shell {
+  width: min(960px, calc(100% - 48px));
+}
+
+.guide-page .article-header {
+  position: relative;
+}
+
+.guide-page .article-header::after {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  width: 92px;
+  height: 1px;
+  background: var(--guide-accent);
+  content: "";
+}
+
+.guide-page .article .article-header h1 {
+  max-width: 19ch;
+  font-size: clamp(2.75rem, 6vw, 4.25rem);
+  letter-spacing: -0.035em;
+}
+
+.article .content .guide-experience {
+  display: grid;
+  grid-template-areas:
+    "copy visual"
+    "controls controls";
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+  margin: 40px 0 48px;
+  overflow: hidden;
+  border: 1px solid var(--guide-border-accent);
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse at 78% 34%, oklch(0.78 0.09 205 / 0.07), transparent 46%),
+    radial-gradient(ellipse at 22% 0%, oklch(0.79 0.105 82 / 0.065), transparent 48%),
+    var(--guide-surface-raised);
+  box-shadow: 0 24px 80px oklch(0.145 0.008 95 / 0.32);
+}
+
+.article .content .guide-experience p {
+  margin: 0;
+}
+
+.guide-scene-copy {
+  position: relative;
+  z-index: 2;
+  grid-area: copy;
+  align-self: center;
+  padding: 32px 0 32px 32px;
+}
+
+.article .content .guide-scene-kicker {
+  margin-bottom: 14px;
+  color: var(--guide-accent);
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.15em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+.article .content .guide-scene-title {
+  max-width: 10ch;
+  margin: 0 0 16px;
+  color: var(--guide-text);
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 4vw, 2.75rem);
+  font-weight: 400;
+  letter-spacing: -0.025em;
+  line-height: 1.02;
+}
+
+.article .content .guide-scene-description {
+  max-width: 34ch;
+  color: var(--guide-text-secondary);
+  font-size: 0.875rem;
+  line-height: 1.75;
+}
+
+.guide-scene-visual {
+  position: relative;
+  min-width: 0;
+  min-height: 340px;
+  grid-area: visual;
+  isolation: isolate;
+}
+
+.guide-scene-visual::before {
+  position: absolute;
+  inset: 12% 8%;
+  border: 1px solid oklch(0.79 0.105 82 / 0.06);
+  border-radius: 50%;
+  content: "";
+  pointer-events: none;
+  transform: rotate(-12deg);
+}
+
+.guide-scene-canvas,
+.guide-scene-fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.guide-scene-canvas {
+  display: block;
+  opacity: 0;
+  transition: opacity 280ms ease-out;
+}
+
+.guide-scene-fallback {
+  opacity: 1;
+  transition: opacity 240ms ease-out;
+}
+
+.is-webgl-ready .guide-scene-canvas {
+  opacity: 1;
+}
+
+.is-webgl-ready .guide-scene-fallback {
+  opacity: 0;
+}
+
+.guide-scene-fallback svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.guide-scene-fallback circle,
+.guide-scene-fallback rect {
+  fill: oklch(0.79 0.105 82 / 0.09);
+  stroke: var(--guide-accent);
+  stroke-width: 1.2;
+}
+
+.guide-scene-fallback .node-shell {
+  fill: none;
+  stroke: oklch(0.87 0.09 86 / 0.34);
+}
+
+.guide-scene-fallback text {
+  fill: var(--guide-text-secondary);
+  font-family: "Manrope", "Segoe UI", sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-anchor: middle;
+}
+
+.guide-scene-fallback .assembly-fallback-core text {
+  fill: var(--guide-accent-bright);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.16em;
+}
+
+.assembly-fallback-links {
+  color: var(--guide-accent);
+  opacity: 0.3;
+  stroke-width: 1.2;
+  transition: opacity 240ms ease-out;
+}
+
+.guide-experience[data-stage="1"] .assembly-fallback-links {
+  opacity: 0.82;
+}
+
+.agar-fallback-links {
+  color: var(--guide-cyan-400);
+  stroke-width: 1.1;
+}
+
+.agar-fallback-node,
+.agar-fallback-links {
+  opacity: 0;
+  transition: opacity 220ms ease-out;
+}
+
+.agar-fallback-node circle {
+  fill: oklch(0.78 0.09 205 / 0.09);
+  stroke: var(--guide-cyan-400);
+}
+
+.agar-fallback-node.stage-2 circle {
+  fill: oklch(0.79 0.105 82 / 0.09);
+  stroke: var(--guide-accent);
+}
+
+.guide-scene-fallback .agar-fallback-node.stage-2 text {
+  font-size: 10px;
+}
+
+.guide-experience[data-stage="0"] .agar-fallback-node.stage-0,
+.guide-experience[data-stage="1"] .agar-fallback-node.stage-1,
+.guide-experience[data-stage="1"] .agar-fallback-links.stage-1,
+.guide-experience[data-stage="2"] .agar-fallback-node.stage-1,
+.guide-experience[data-stage="2"] .agar-fallback-node.stage-2,
+.guide-experience[data-stage="2"] .agar-fallback-links {
+  opacity: 1;
+}
+
+.fallback-signal {
+  color: var(--guide-accent);
+  transition: opacity 220ms ease-out;
+}
+
+.fallback-signal.signal-1 {
+  color: var(--guide-cyan-400);
+}
+
+.fallback-signal.signal-2 {
+  color: var(--guide-accent-bright);
+}
+
+path.fallback-signal {
+  stroke: currentColor;
+}
+
+.fallback-signal circle {
+  fill: oklch(0.19 0.01 95);
+  stroke: currentColor;
+}
+
+.fallback-collector circle {
+  fill: oklch(0.79 0.105 82 / 0.12);
+}
+
+.guide-experience[data-stage="0"] .fallback-signal:not(.signal-0),
+.guide-experience[data-stage="1"] .fallback-signal:not(.signal-1),
+.guide-experience[data-stage="2"] .fallback-signal:not(.signal-2) {
+  opacity: 0.16;
+}
+
+.guide-scene-badge {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--guide-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.5625rem;
+  letter-spacing: 0.12em;
+}
+
+.guide-scene-badge span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--guide-live);
+  box-shadow: 0 0 12px oklch(0.78 0.09 205 / 0.55);
+}
+
+.guide-scene-controls {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  grid-area: controls;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 76px;
+  padding: 14px 18px 14px 32px;
+  border-top: 1px solid var(--guide-border);
+  background: oklch(0.145 0.008 95 / 0.48);
+}
+
+.article .content .guide-scene-status {
+  color: var(--guide-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.6;
+}
+
+.article .content .guide-scene-action {
+  display: inline-flex;
+  min-height: 44px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 16px;
+  border: 1px solid var(--guide-border-accent);
+  border-radius: 8px;
+  color: var(--guide-accent-bright);
+  background: oklch(0.79 0.105 82 / 0.07);
+  font-family: "Manrope", "Segoe UI", sans-serif;
+  font-size: 0.75rem;
+  font-weight: 650;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: color 160ms ease-out, background 160ms ease-out, border-color 160ms ease-out, transform 160ms ease-out, opacity 160ms ease-out;
+}
+
+.article .content .guide-scene-action:hover:not(:disabled) {
+  border-color: var(--guide-accent);
+  color: var(--guide-text);
+  background: oklch(0.79 0.105 82 / 0.13);
+  transform: translateY(-1px);
+}
+
+.article .content .guide-scene-action:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.article .content .guide-scene-action:disabled {
+  opacity: 0.56;
+  cursor: wait;
+}
+
+@media (max-width: 800px) {
+  .article .content .guide-experience {
+    grid-template-areas:
+      "copy"
+      "visual"
+      "controls";
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .guide-scene-copy {
+    padding: 28px 28px 0;
+  }
+
+  .article .content .guide-scene-title {
+    max-width: 16ch;
+  }
+
+  .article .content .guide-scene-description {
+    max-width: 58ch;
+  }
+
+  .guide-scene-visual {
+    min-height: 320px;
+  }
+
+  .guide-scene-controls {
+    padding-left: 28px;
+  }
+}
+
+@media (max-width: 560px) {
+  .guide-page .article-shell {
+    width: calc(100% - 32px);
+  }
+
+  .guide-page .article .article-header h1 {
+    font-size: 2.75rem;
+  }
+
+  .article .content .guide-experience {
+    margin: 32px 0 40px;
+    border-radius: 14px;
+  }
+
+  .guide-scene-copy {
+    padding: 24px 22px 0;
+  }
+
+  .article .content .guide-scene-title {
+    margin-bottom: 12px;
+    font-size: 2.25rem;
+  }
+
+  .article .content .guide-scene-description {
+    font-size: 0.875rem;
+  }
+
+  .guide-scene-visual {
+    min-height: 285px;
+  }
+
+  .guide-scene-badge {
+    top: 16px;
+    right: 16px;
+  }
+
+  .guide-scene-controls {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding: 16px 20px 20px;
+  }
+
+  .article .content .guide-scene-action {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guide-scene-canvas,
+  .guide-scene-fallback,
+  .agar-fallback-node,
+  .agar-fallback-links,
+  .fallback-signal,
+  .assembly-fallback-links {
+    transition: none;
+  }
+}

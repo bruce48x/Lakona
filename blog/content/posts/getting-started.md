@@ -54,6 +54,8 @@ server, accept a player name, and show the first game scene.
   </div>
 </div>
 
+{{< guide-scene type="assembly" >}}
+
 ## Before you start
 
 <div class="requirement-grid">

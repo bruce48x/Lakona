@@ -176,3 +176,150 @@ if (experience) {
     showFallback();
   });
 }
+
+const guideStates = {
+  assembly: [
+    { status: "Three parts · one shared C# contract", action: "Assemble project" },
+    { status: "Workspace connected · ready to run", action: "Replay assembly" },
+  ],
+  agar: [
+    { status: "Single node · the fastest first run", action: "Split into three roles" },
+    { status: "Three nodes · gateway, data and battle", action: "Create nine-node cluster" },
+    { status: "Nine nodes · full development environment", action: "Return to single node" },
+  ],
+  observability: [
+    { status: "Metrics → Prometheus", action: "Highlight traces" },
+    { status: "Traces → Tempo", action: "Highlight logs" },
+    { status: "Logs → Loki", action: "Highlight metrics" },
+  ],
+};
+
+const guidePending = {
+  assembly: { status: "Connecting client, contracts and server…", action: "Assembling…" },
+  agar: { status: "Reconfiguring the topology…", action: "Switching…" },
+  observability: { status: "Routing the selected signal…", action: "Routing…" },
+};
+
+for (const guide of document.querySelectorAll("[data-guide-experience]")) {
+  const type = guide.dataset.guideExperience;
+  const states = guideStates[type] ?? guideStates.assembly;
+  const pending = guidePending[type] ?? guidePending.assembly;
+  const canvas = guide.querySelector("[data-guide-canvas]");
+  const button = guide.querySelector("[data-guide-action]");
+  const status = guide.querySelector("[data-guide-status]");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let controller;
+  let observer;
+  let loading = false;
+  let failed = false;
+  let busy = false;
+  let stage = 0;
+
+  const updateStage = (nextStage) => {
+    stage = nextStage;
+    guide.dataset.stage = String(stage);
+    if (status) status.textContent = states[stage].status;
+    if (button) button.textContent = states[stage].action;
+  };
+
+  const showFallback = () => {
+    guide.classList.remove("is-webgl-ready", "is-scene-loading");
+    guide.classList.add("is-static-scene");
+    guide.dataset.loadState = "fallback";
+    delete guide.dataset.sceneReady;
+  };
+
+  const loadScene = async () => {
+    if (loading || controller || failed || reducedMotion.matches || !canvas) return;
+    loading = true;
+    guide.classList.add("is-scene-loading");
+    guide.dataset.loadState = "loading";
+    try {
+      const { createGuideScene } = await import("./guide-scene.js");
+      controller = createGuideScene({ canvas, type, initialStage: stage });
+      guide.classList.add("is-webgl-ready");
+      guide.classList.remove("is-static-scene");
+      guide.dataset.sceneReady = "true";
+      guide.dataset.loadState = "ready";
+      observer?.disconnect();
+    } catch (error) {
+      failed = true;
+      console.warn("Lakona guide diagram unavailable; using the static composition.", error);
+      showFallback();
+    } finally {
+      guide.classList.remove("is-scene-loading");
+      loading = false;
+    }
+  };
+
+  const observeScene = () => {
+    if (controller || failed || reducedMotion.matches) return;
+    if (!("IntersectionObserver" in window)) {
+      loadScene();
+      return;
+    }
+    if (!observer) {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          observer.disconnect();
+          loadScene();
+        },
+        { rootMargin: "320px 0px", threshold: 0.01 },
+      );
+    }
+    guide.dataset.loadState = "waiting";
+    observer.observe(guide);
+  };
+
+  button?.addEventListener("click", async () => {
+    if (busy) return;
+    busy = true;
+    button.disabled = true;
+    guide.setAttribute("aria-busy", "true");
+    status.textContent = pending.status;
+    button.textContent = pending.action;
+    const nextStage = type === "assembly" ? 1 : (stage + 1) % states.length;
+
+    try {
+      if (controller) {
+        updateStage(await controller.activate(nextStage));
+      } else {
+        await new Promise((resolve) => window.setTimeout(resolve, reducedMotion.matches ? 120 : 420));
+        updateStage(nextStage);
+      }
+    } catch {
+      controller?.destroy();
+      controller = undefined;
+      failed = true;
+      showFallback();
+      updateStage(nextStage);
+    } finally {
+      guide.removeAttribute("aria-busy");
+      button.disabled = false;
+      busy = false;
+    }
+  });
+
+  if (reducedMotion.matches) showFallback();
+  else observeScene();
+
+  reducedMotion.addEventListener("change", (event) => {
+    if (event.matches) {
+      observer?.disconnect();
+      controller?.destroy();
+      controller = undefined;
+      showFallback();
+    } else {
+      guide.classList.remove("is-static-scene");
+      observeScene();
+    }
+  });
+
+  canvas?.addEventListener("guide-context-lost", () => {
+    controller?.destroy();
+    controller = undefined;
+    failed = true;
+    showFallback();
+  });
+}

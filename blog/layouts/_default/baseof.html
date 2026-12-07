@@ -1,3 +1,4 @@
+{{ $isGuide := and (eq .Section "posts") .IsPage }}
 <!doctype html>
 <html lang="{{ .Site.Language.Lang | default "en-us" }}">
   <head>
@@ -8,13 +9,17 @@
     <title>{{ if .Title }}{{ .Title }} | {{ end }}{{ .Site.Title }}</title>
     <meta name="description" content="{{ with .Params.description }}{{ . }}{{ else }}{{ .Site.Params.description }}{{ end }}">
     <link rel="stylesheet" href="{{ "css/site.css" | relURL }}">
-    {{ if .IsHome }}
+    {{ if or .IsHome $isGuide }}
     <link rel="preload" href="{{ "fonts/instrument-serif-latin.woff2" | relURL }}" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="{{ "fonts/manrope-latin.woff2" | relURL }}" as="font" type="font/woff2" crossorigin>
+    {{ end }}
+    {{ if .IsHome }}
     <link rel="stylesheet" href="{{ "css/runtime.css" | relURL }}">
+    {{ else if $isGuide }}
+    <link rel="stylesheet" href="{{ "css/guide.css" | relURL }}">
     {{ end }}
   </head>
-  <body>
+  <body{{ if $isGuide }} class="guide-page"{{ end }}>
     <header class="site-header" id="site-header">
       <div class="wrap">
         <a class="brand" href="{{ .Site.Home.RelPermalink }}" aria-label="Lakona home">
