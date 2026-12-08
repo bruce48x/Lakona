@@ -823,9 +823,9 @@ Startup Actor groups remain declared in
 `HotfixStartup.ConfigureActors` with `RegisterStartup<TActor, TKey>()` or its
 selector overload.
 
-RPC service exposure is endpoint-local. Put generated service names in the
-endpoint's `RpcServices` array and generated serializer names in endpoint
-`Serializer`; do not generate endpoint `Name` or
+RPC service exposure is endpoint-local. The starter endpoint selects all
+catalog services with `"RpcServices": ["*"]` and sets its selected serializer
+in `Serializer`. Do not generate endpoint `Name` or
 `Lakona:Cluster:Services`.
 
 Starter projects may omit `Lakona:Cluster`; the framework supplies default

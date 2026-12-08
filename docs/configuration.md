@@ -90,6 +90,40 @@ composition root. Generated projects register only the implementations selected
 at project creation, so changing a name also requires adding the corresponding
 package reference and startup registration.
 
+An endpoint with `"RpcServices": ["*"]` binds every application RPC service in
+the host's binder catalog, including services added in a later build. The
+wildcard must be the only entry. Use a list of service names to expose a
+subset. Omitting `RpcServices` or supplying `[]` exposes no application RPCs.
+Framework RPCs such as the Game Handshake remain available on the listener.
+Each endpoint selects its services independently.
+
+`ExcludeRpcServices` removes named services from that endpoint's wildcard or
+explicit selection. Names are case-insensitive. Each exclusion must name a
+registered service and appear only once. A typo such as `batle` fails startup
+and identifies the endpoint and the offending name.
+
+For example, these listeners expose `battle` over KCP. WebSocket picks up
+every other catalog service, including new services added in later builds.
+
+```json
+{
+  "Lakona": {
+    "Endpoints": [
+      {
+        "Transport": "websocket", "Serializer": "memorypack",
+        "Host": "127.0.0.1", "Port": 20000, "Path": "/ws",
+        "RpcServices": ["*"], "ExcludeRpcServices": ["battle"]
+      },
+      {
+        "Transport": "kcp", "Serializer": "memorypack",
+        "Host": "127.0.0.1", "Port": 20001,
+        "RpcServices": ["battle"]
+      }
+    ]
+  }
+}
+```
+
 KCP protocol tuning is configured through the transport package's
 `KcpTransportOptions`, passed to `KcpTransport` on the client and
 `KcpConnectionAcceptor` in the server's `RegisterEndpointTransport` factory.

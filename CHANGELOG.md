@@ -4,6 +4,13 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
+## 2026-12-08 — RPC service selection in new projects
+
+**Key releases:** `Lakona.Game.Server 0.54.20`, `Lakona.Tool 0.43.144` and `Lakona.Hub 0.18.35`.
+
+- The starter endpoint uses `"RpcServices": ["*"]` to expose new client RPC services automatically. Existing endpoints can opt in or keep their explicit service lists.
+- Endpoints can use `ExcludeRpcServices` to reserve services such as battle for a dedicated listener while the main listener picks up new services automatically.
+
 ## 2026-12-06 — Arch Linux Hub packages
 
 **Key releases:** `Lakona.Hub 0.18.30`.

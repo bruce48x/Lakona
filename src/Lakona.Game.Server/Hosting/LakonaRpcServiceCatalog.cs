@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Lakona.Game.Server.Configuration;
 
 namespace Lakona.Game.Server.Hosting;
 
@@ -53,6 +54,39 @@ public sealed class LakonaRpcServiceCatalog
         }
 
         return new LakonaRpcServiceCatalog(byName);
+    }
+
+    internal IReadOnlyList<(string Name, Type BinderType)> ResolveServices(LakonaGameEndpointOptions endpoint)
+    {
+        IEnumerable<string> names = endpoint.RpcServices;
+        if (endpoint.RpcServices is ["*"])
+            names = _byName.Keys.Order(StringComparer.Ordinal);
+        else if (endpoint.RpcServices.Contains("*"))
+            throw new InvalidOperationException($"RpcServices on endpoint '{endpoint.Transport}' must use '*' alone or list explicit service names.");
+
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in endpoint.ExcludeRpcServices)
+            ResolveBinder(name, excluded, nameof(endpoint.ExcludeRpcServices), endpoint.Transport);
+
+        var selected = new List<(string Name, Type BinderType)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+        {
+            var binder = ResolveBinder(name, seen, nameof(endpoint.RpcServices), endpoint.Transport);
+            if (!excluded.Contains(name))
+                selected.Add((name, binder));
+        }
+
+        return selected;
+    }
+
+    private Type ResolveBinder(string name, HashSet<string> seen, string setting, string transport)
+    {
+        if (string.IsNullOrWhiteSpace(name) || !_byName.TryGetValue(name, out var descriptor))
+            throw new InvalidOperationException($"RPC service '{name}' in {setting} on endpoint '{transport}' has no registered binder.");
+        if (!seen.Add(name))
+            throw new InvalidOperationException($"RPC service '{name}' is configured more than once in {setting} on endpoint '{transport}'.");
+        return descriptor.BinderType;
     }
 
     public bool TryGet(string name, out LakonaRpcServiceDescriptor descriptor)

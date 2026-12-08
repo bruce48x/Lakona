@@ -103,7 +103,9 @@ Client endpoint transport and serializer names live in configuration;
 generated `Program.cs` binds those names. It must not contain business services,
 actor startup, cluster RPC selection, or generated RPC binding calls.
 Generated hotfix-backed RPC services are selected by endpoint-local
-`RpcServices`. The generator emits `LakonaRpcServiceBinder` adapters and
+`RpcServices`. An endpoint can list individual names or select the entire
+discovered catalog with `["*"]`. `ExcludeRpcServices` removes names from that
+selection before the host binds services. The generator emits `LakonaRpcServiceBinder` adapters and
 `IHotfixRequiredServiceContracts` providers; `LakonaGameServer.RunAsync`
 discovers both automatically from the application assembly.
 

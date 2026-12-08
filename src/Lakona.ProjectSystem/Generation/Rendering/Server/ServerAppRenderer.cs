@@ -356,7 +356,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
             ["Host"] = "127.0.0.1",
             ["Port"] = 20000,
             ["ReliablePush"] = true,
-            ["RpcServices"] = new[] { "game" }
+            ["RpcServices"] = new[] { "*" }
         };
         if (spec.Transport == TransportKind.WebSocket)
         {

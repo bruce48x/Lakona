@@ -463,6 +463,22 @@ public sealed class LakonaGameRuntimeOptionsTests
     }
 
     [Fact]
+    public void FromConfiguration_binds_indexed_exclusions_and_allows_a_scalar_override()
+    {
+        var settings = new Dictionary<string, string?> { ["Lakona:Endpoints:0:ExcludeRpcServices:0"] = "battle" };
+        var options = LakonaGameRuntimeOptions.FromConfiguration(BuildConfiguration(settings));
+        Assert.Equal(["battle"], Assert.Single(options.Endpoints).ExcludeRpcServices);
+
+        settings["Lakona:Endpoints:0:ExcludeRpcServices"] = """["chat","mail"]""";
+        options = LakonaGameRuntimeOptions.FromConfiguration(BuildConfiguration(settings));
+        Assert.Equal(["chat", "mail"], Assert.Single(options.Endpoints).ExcludeRpcServices);
+
+        settings["Lakona:Endpoints:0:ExcludeRpcServices"] = "[]";
+        options = LakonaGameRuntimeOptions.FromConfiguration(BuildConfiguration(settings));
+        Assert.Empty(Assert.Single(options.Endpoints).ExcludeRpcServices);
+    }
+
+    [Fact]
     public void FromConfiguration_binds_json_string_endpoints_and_rpc_services()
     {
         var configuration = BuildConfiguration(new Dictionary<string, string?>
@@ -482,7 +498,8 @@ public sealed class LakonaGameRuntimeOptionsTests
                       "maxPendingHandshakes": 321,
                       "handshakeTimeout": "00:00:09"
                     },
-                    "rpcServices": [ "login", "player" ]
+                    "rpcServices": [ "login", "player" ],
+                    "excludeRpcServices": [ "player" ]
                   }
                 ]
                 """
@@ -501,6 +518,7 @@ public sealed class LakonaGameRuntimeOptionsTests
         Assert.Equal(321, endpoint.ConnectionLimits.MaxPendingHandshakes);
         Assert.Equal(TimeSpan.FromSeconds(9), endpoint.ConnectionLimits.HandshakeTimeout);
         Assert.Equal(["login", "player"], endpoint.RpcServices);
+        Assert.Equal(["player"], endpoint.ExcludeRpcServices);
     }
 
     [Fact]

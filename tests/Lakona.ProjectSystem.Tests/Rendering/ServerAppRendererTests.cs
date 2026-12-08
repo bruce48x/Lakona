@@ -79,7 +79,7 @@ public sealed class ServerAppRendererTests
         var endpoint = lakona.GetProperty("Endpoints")[0];
         Assert.Equal("kcp", endpoint.GetProperty("Transport").GetString());
         Assert.Equal("memorypack", endpoint.GetProperty("Serializer").GetString());
-        Assert.Equal(new[] { "game" }, endpoint.GetProperty("RpcServices").EnumerateArray().Select(value => value.GetString()).ToArray());
+        Assert.Equal(new[] { "*" }, endpoint.GetProperty("RpcServices").EnumerateArray().Select(value => value.GetString()).ToArray());
         Assert.False(endpoint.TryGetProperty("Name", out _));
     }
 
@@ -91,7 +91,7 @@ public sealed class ServerAppRendererTests
         var lakona = document.RootElement.GetProperty("Lakona");
         var endpoint = lakona.GetProperty("Endpoints")[0];
         Assert.Equal("/ws", endpoint.GetProperty("Path").GetString());
-        Assert.Equal(new[] { "game" }, endpoint.GetProperty("RpcServices").EnumerateArray().Select(value => value.GetString()).ToArray());
+        Assert.Equal(new[] { "*" }, endpoint.GetProperty("RpcServices").EnumerateArray().Select(value => value.GetString()).ToArray());
         Assert.False(
             lakona.TryGetProperty("Cluster", out var cluster) &&
             cluster.TryGetProperty("Serializer", out _));

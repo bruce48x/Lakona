@@ -56,30 +56,19 @@ public sealed class LakonaEndpointRpcServerConfigurator : IRpcServerConfigurator
             handshakeStates,
             context.Services.GetService<IGameSessionRegistry>(),
             context.Services.GetService<LakonaServerReadinessState>()));
-        BindGameFrameworkRpcs(builder.ServiceRegistry, context.Services, handshakeStates, serializerProfile);
+        var catalog = context.Services.GetRequiredService<LakonaRpcServiceCatalog>();
+        var services = catalog.ResolveServices(_endpoint);
+        var recoveryScope = GetRecoveryScope(serializerProfile, services.Select(static service => service.Name));
+        BindGameFrameworkRpcs(builder.ServiceRegistry, context.Services, handshakeStates, serializerProfile, recoveryScope);
 
         foreach (var observer in context.Services.GetServices<IRpcSessionLifecycleObserver>())
         {
             builder.UseSessionLifecycleObserver(observer);
         }
 
-        var catalog = context.Services.GetRequiredService<LakonaRpcServiceCatalog>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var serviceName in _endpoint.RpcServices)
+        foreach (var service in services)
         {
-            if (!seen.Add(serviceName))
-            {
-                throw new InvalidOperationException(
-                    $"RPC service '{serviceName}' is configured more than once on endpoint '{_endpoint.Transport}'.");
-            }
-
-            if (!catalog.TryGet(serviceName, out var descriptor))
-            {
-                throw new InvalidOperationException(
-                    $"RPC service '{serviceName}' is configured on endpoint '{_endpoint.Transport}' but no binder is registered.");
-            }
-
-            var binder = (LakonaRpcServiceBinder)ActivatorUtilities.CreateInstance(context.Services, descriptor.BinderType);
+            var binder = (LakonaRpcServiceBinder)ActivatorUtilities.CreateInstance(context.Services, service.BinderType);
             binder.Bind(context);
             context.Services.GetService<GameSessionCallbackProxyRegistry>()?.Add(binder);
         }
@@ -91,9 +80,9 @@ public sealed class LakonaEndpointRpcServerConfigurator : IRpcServerConfigurator
         RpcServiceRegistry registry,
         IServiceProvider services,
         GameHandshakeConnectionStateRegistry handshakeStates,
-        string serializerProfile)
+        string serializerProfile,
+        string recoveryScope)
     {
-        var recoveryScope = GetRecoveryScope(serializerProfile);
         registry.RegisterRaw(
             GameHandshakeRpcIds.ServiceId,
             GameHandshakeRpcIds.HandshakeMethodId,
@@ -233,7 +222,7 @@ public sealed class LakonaEndpointRpcServerConfigurator : IRpcServerConfigurator
             });
     }
 
-    private string GetRecoveryScope(string serializerProfile)
+    private string GetRecoveryScope(string serializerProfile, IEnumerable<string> serviceNames)
     {
         return string.Join("|",
             _endpoint.Transport.Trim().ToLowerInvariant(),
@@ -242,7 +231,7 @@ public sealed class LakonaEndpointRpcServerConfigurator : IRpcServerConfigurator
             _endpoint.Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
             _endpoint.Path.Trim(),
             _endpoint.ReliablePush ? "reliable" : "best-effort",
-            string.Join(",", _endpoint.RpcServices.OrderBy(static value => value, StringComparer.OrdinalIgnoreCase)));
+            string.Join(",", serviceNames.OrderBy(static value => value, StringComparer.OrdinalIgnoreCase)));
     }
 
     private static RpcRawResult BadRequest(string message)

@@ -223,7 +223,8 @@ public sealed class LakonaGameRuntimeOptions
                 AdvertisedHost = endpoint["AdvertisedHost"] ?? "",
                 ReliablePush = LakonaConfigurationReader.ReadBool(endpoint, "ReliablePush", false),
                 ConnectionLimits = BindEndpointConnectionLimits(endpoint.GetSection("ConnectionLimits")),
-                RpcServices = LakonaConfigurationReader.ReadStringArray(endpoint.GetSection("RpcServices"))
+                RpcServices = LakonaConfigurationReader.ReadStringArray(endpoint.GetSection("RpcServices")),
+                ExcludeRpcServices = LakonaConfigurationReader.ReadStringArray(endpoint.GetSection("ExcludeRpcServices"))
             })
             .ToArray();
     }

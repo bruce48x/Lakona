@@ -40,6 +40,8 @@ is maintained with its renderer contract in
 Generated projects should use `Lakona:Node:Id`,
 `Lakona:Sessions:ResumeWindowSeconds`, and
 `Lakona:Endpoints[]` with endpoint-local `Serializer` and `RpcServices`.
+The starter endpoint uses `"RpcServices": ["*"]` so adding a client RPC
+service needs no additional endpoint configuration.
 Startup remains a thin composition root. The generator writes the selected
 client-facing transport and serializer registrations; users do not assemble
 unrelated framework services or select a cluster RPC stack.

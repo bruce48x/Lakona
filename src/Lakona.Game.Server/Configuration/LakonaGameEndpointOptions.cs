@@ -45,9 +45,13 @@ public sealed class LakonaGameEndpointOptions
     public string AdvertisedHost { get; init; } = "";
 
     /// <summary>
-    /// Gets the RPC service names exposed through this endpoint.
+    /// Gets the RPC service names exposed through this endpoint. A single "*" selects all
+    /// catalog services. An empty list exposes no application RPC services.
     /// </summary>
     public IReadOnlyList<string> RpcServices { get; init; } = Array.Empty<string>();
+
+    /// <summary>Gets the catalog service names to remove from this endpoint's RPC selection.</summary>
+    public IReadOnlyList<string> ExcludeRpcServices { get; init; } = [];
 
     /// <summary>
     /// Builds the externally advertised endpoint URI.
