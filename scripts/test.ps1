@@ -29,13 +29,18 @@ if ($projects.Count -eq 0) {
     throw "Repository contains no test projects: $testsRoot"
 }
 
+# Also pass the requested configuration to source projects outside the test solution.
+$solution = Join-Path $testsRoot "Tests.slnx"
+& dotnet build $solution --artifacts-path $artifactsPath -c $Configuration -p:ShouldUnsetParentConfigurationAndPlatform=false
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 Write-Host "Running repository test projects sequentially with isolated artifacts..."
 $index = 0
 foreach ($project in $projects) {
     $index++
     Write-Host "[$index/$($projects.Count)] $($project.FullName)"
     $resultsDirectory = Join-Path $artifactsPath "results/$($project.BaseName)"
-    & dotnet test $project.FullName --artifacts-path $artifactsPath -c $Configuration `
+    & dotnet test $project.FullName --no-build --artifacts-path $artifactsPath -c $Configuration `
         --logger "console;verbosity=minimal" --logger "trx" `
         --results-directory $resultsDirectory `
         --blame-hang-timeout 5m --blame-hang-dump-type none

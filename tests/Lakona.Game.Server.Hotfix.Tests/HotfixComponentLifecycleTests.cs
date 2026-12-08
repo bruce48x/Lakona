@@ -5,6 +5,7 @@ using Lakona.Game.Server.Hotfix.Dispatch;
 using Lakona.Game.Server.Hotfix.Loading;
 using Lakona.Game.Server.Hotfix.Scanning;
 using Lakona.Game.Server.Hotfix.Timers;
+using Lakona.Testing.Compilation;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.DependencyInjection;
@@ -598,7 +599,7 @@ public sealed class HotfixComponentLifecycleTests
                 """;
             var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
                 .Append(typeof(ComponentProbeState).Assembly.Location).Append(typeof(HotfixManager).Assembly.Location)
-                .Distinct(StringComparer.OrdinalIgnoreCase).Select(path => MetadataReference.CreateFromFile(path));
+                .Distinct(StringComparer.OrdinalIgnoreCase).Select(TestAssemblyReferences.FromFile);
             var compilation = CSharpCompilation.Create("Components", [CSharpSyntaxTree.ParseText(source)], references,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
             var result = compilation.Emit(Path.Combine(directory, "Components.dll"));

@@ -160,11 +160,13 @@ if (Test-ValidationStamp $cacheContext "tests") {
     Write-Host "Reusing repository test result for this clean HEAD and toolchain."
 } else {
     Write-Host "Running repository tests before push..."
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     & pwsh -NoProfile -File $testScript -RepositoryRoot $RepositoryRoot
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }
 
+    Write-Host ("Repository tests passed in {0:F1}s." -f $timer.Elapsed.TotalSeconds)
     Write-ValidationStamp $cacheContext "tests"
 }
 
@@ -179,10 +181,12 @@ if (Test-ValidationStamp $cacheContext "local-feed-e2e") {
 }
 
 Write-Host "Running required local package E2E before push..."
+$timer = [Diagnostics.Stopwatch]::StartNew()
 & pwsh -NoProfile -File $e2eScript -Feed LocalFeed -Port 30000 -FindAvailablePort
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
+Write-Host ("Local package E2E passed in {0:F1}s." -f $timer.Elapsed.TotalSeconds)
 Write-ValidationStamp $cacheContext "local-feed-e2e"
 exit 0

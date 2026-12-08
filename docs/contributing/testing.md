@@ -54,7 +54,12 @@ callbacks while checking complete ordered payload identities. Synchronously
 blocking a callback on the test runner's ambient context couples the test to
 unrelated test scheduling. Ensure cleanup also runs when an assertion fails.
 
-The repository test script uses minimal console logging, retaining failure
+The repository test script builds `tests/Tests.slnx` and its fixtures once.
+To avoid races between test projects, it waits for each project's test run to
+finish before starting the next. The additional Release allocation check builds
+its own Release dependencies.
+
+The script uses minimal console logging, retaining failure
 details and final summaries, and writes TRX and hang sequences beneath
 `artifacts/test/<configuration>/results/<project>`.
 Five minutes without test progress aborts the test host, so stalled tests can

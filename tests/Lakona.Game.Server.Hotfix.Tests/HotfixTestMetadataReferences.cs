@@ -1,4 +1,5 @@
 using System.Reflection;
+using Lakona.Testing.Compilation;
 using Microsoft.CodeAnalysis;
 
 namespace Lakona.Game.Server.Hotfix.Tests;
@@ -38,7 +39,7 @@ internal static class HotfixTestMetadataReferences
             throw new InvalidOperationException($"Required test reference assembly '{type.Assembly.FullName}' is not available on disk.");
         }
 
-        return MetadataReference.CreateFromFile(location);
+        return TestAssemblyReferences.FromFile(location);
     }
 
     private static MetadataReference? TryCreateReference(string location)
@@ -50,7 +51,7 @@ internal static class HotfixTestMetadataReferences
 
         try
         {
-            return MetadataReference.CreateFromFile(location);
+            return TestAssemblyReferences.FromFile(location);
         }
         catch (FileNotFoundException)
         {

@@ -1,7 +1,9 @@
 using System.IO.Compression;
 using System.Runtime.InteropServices;
-using Lakona.ProjectSystem.Packaging.Server;
+using System.Security;
+using Lakona.Game.Server.Hotfix;
 using Lakona.ProjectSystem.Packaging.Hotfix;
+using Lakona.ProjectSystem.Packaging.Server;
 using Xunit;
 
 namespace Lakona.ProjectSystem.Tests.Packaging.Server;
@@ -44,15 +46,13 @@ public sealed class HotfixDependencyPackagingTests
                   {dependencyReference}
                 </ItemGroup>
                 """, "public sealed class Entry(IDatabase database) { public object Database => database; public string Run() => Dependency.Value + LazyHost.Value; }");
-            var repository = new DirectoryInfo(AppContext.BaseDirectory);
-            while (repository is not null && !File.Exists(Path.Combine(repository.FullName, "Lakona.slnx")))
-                repository = repository.Parent;
-            Assert.NotNull(repository);
-            var runtimeProject = Path.Combine(repository.FullName, "src", "Lakona.Game.Server", "Lakona.Game.Server.csproj");
+            // Both dependency variants can publish the loader built for this test run.
+            var runtimeAssembly = SecurityElement.Escape(typeof(HotfixManager).Assembly.Location);
             await WriteProjectAsync("App", $"""
                 <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
                 <ItemGroup>
-                  <ProjectReference Include="{runtimeProject}" />
+                  <FrameworkReference Include="Microsoft.AspNetCore.App" />
+                  <Reference Include="Lakona.Game.Server"><HintPath>{runtimeAssembly}</HintPath></Reference>
                   <ProjectReference Include="../HostDependency/HostDependency.csproj" />
                   <ProjectReference Include="../LazyHostDependency/LazyHostDependency.csproj" />
                 </ItemGroup>
@@ -68,8 +68,10 @@ public sealed class HotfixDependencyPackagingTests
                 var path = Path.Combine(AppContext.BaseDirectory, "hotfix", "versions", version, "Hotfix.dll");
                 if (AssemblyLoadContext.Default.Assemblies.Any(a => a.GetName().Name == "LazyHostDependency"))
                     throw new Exception("Lazy host dependency loaded before the test");
-                // Exercise the shipped loader, not a look-alike test load context.
-                var loader = typeof(HotfixManager).Assembly.GetType("Lakona.Game.Server.Hotfix.Loading.HotfixAssemblyLoadContext")!;
+                var runtime = typeof(HotfixManager).Assembly;
+                if (Path.GetRelativePath(AppContext.BaseDirectory, runtime.Location) != "Lakona.Game.Server.dll")
+                    throw new Exception($"Expected the Hotfix loader from the extracted package, loaded {runtime.Location}");
+                var loader = runtime.GetType("Lakona.Game.Server.Hotfix.Loading.HotfixAssemblyLoadContext")!;
                 var context = (AssemblyLoadContext)Activator.CreateInstance(loader, path, Array.Empty<string>())!;
                 var assembly = (Assembly)loader.GetMethod("LoadMainAssemblyFromBytes")!.Invoke(context, new object[] { path })!;
                 var database = new Database();

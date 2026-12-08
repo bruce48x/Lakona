@@ -232,6 +232,27 @@ public sealed class HotfixBehaviorScannerTests
     }
 
     [Fact]
+    public void Metadata_references_follow_a_rebuilt_fixture_at_the_same_path()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "Fixture.dll");
+            foreach (var assembly in new[] { typeof(RpcServiceAttribute).Assembly, typeof(HotfixBehaviorOfAttribute).Assembly })
+            {
+                File.Copy(assembly.Location, path, overwrite: true);
+                var reference = Assert.Single(HotfixTestMetadataReferences.CreateDefaultReferences([path], []));
+                var compilation = CSharpCompilation.Create("Probe", references: [reference]);
+                Assert.Equal(assembly.GetName().Name, compilation.GetAssemblyOrModuleSymbol(reference)?.Name);
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void Metadata_references_ignore_assembly_locations_that_no_longer_exist()
     {
         var missingAssemblyPath = Path.Combine(

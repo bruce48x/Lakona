@@ -1,4 +1,5 @@
 using System.Reflection;
+using Lakona.Testing.Compilation;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -220,25 +221,25 @@ internal static class GeneratorTestHost
     {
         var references = AppDomain.CurrentDomain.GetAssemblies()
             .Where(static assembly => !assembly.IsDynamic && !string.IsNullOrWhiteSpace(assembly.Location))
-            .Select(static assembly => MetadataReference.CreateFromFile(assembly.Location))
+            .Select(static assembly => TestAssemblyReferences.FromFile(assembly.Location))
             .Concat(new[]
             {
-                MetadataReference.CreateFromFile(typeof(Lakona.Game.Server.Hotfix.Abstractions.HotfixBehaviorOfAttribute).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Game.Server.Hotfix.Dispatch.HotfixDispatch).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Rpc.Core.RpcServiceAttribute).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Game.Server.Hotfix.HotfixServiceCall<>).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(IServiceProvider).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(System.Net.Http.HttpClient).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(System.Net.WebSockets.WebSocket).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(System.Net.WebSockets.ClientWebSocket).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Rpc.Server.RpcConnectionInfo).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.Configuration.IConfiguration).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Game.Cluster.NodeId).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Game.Server.Actors.Actor<>).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Game.Server.Hosting.LakonaRpcServiceBinder).Assembly.Location)
+                TestAssemblyReferences.FromFile(typeof(Lakona.Game.Server.Hotfix.Abstractions.HotfixBehaviorOfAttribute).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Game.Server.Hotfix.Dispatch.HotfixDispatch).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Rpc.Core.RpcServiceAttribute).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Game.Server.Hotfix.HotfixServiceCall<>).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(IServiceProvider).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(System.Net.Http.HttpClient).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(System.Net.WebSockets.WebSocket).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(System.Net.WebSockets.ClientWebSocket).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Rpc.Server.RpcConnectionInfo).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Microsoft.Extensions.Configuration.IConfiguration).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Game.Cluster.NodeId).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Game.Server.Actors.Actor<>).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Game.Server.Hosting.LakonaRpcServiceBinder).Assembly.Location)
             })
             .Distinct(MetadataReferencePathComparer.Instance)
             .ToArray();

@@ -369,7 +369,9 @@ Transactional execution is:
 5. Extract embedded archives into staging only.
 6. If the target existed at the initial check, remove it with a non-recursive
    delete. A file added during generation makes this step fail and stays in
-   place. Move the staging root to the final path.
+   place. Move the staging root to the final path. On Windows, if a file handle
+   blocks the rename, retry the same move for up to two seconds while the target
+   path is free. A concurrent creator keeps its target.
 7. On failure before the move, delete staging.
 8. On move failure, keep the original target untouched and report cleanup
    failure if cleanup also fails.

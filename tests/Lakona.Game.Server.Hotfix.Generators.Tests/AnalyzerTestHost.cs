@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
+using Lakona.Testing.Compilation;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -111,20 +112,18 @@ internal static class AnalyzerTestHost
     {
         return AppDomain.CurrentDomain.GetAssemblies()
             .Where(static assembly => !assembly.IsDynamic && !string.IsNullOrWhiteSpace(assembly.Location))
-            .Select(static assembly => MetadataReference.CreateFromFile(assembly.Location))
+            .Select(static assembly => TestAssemblyReferences.FromFile(assembly.Location))
             .Concat(
             [
-                MetadataReference.CreateFromFile(typeof(Task).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(MemoryPack.MemoryPackableAttribute).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(ValueTask).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(CancellationToken).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.Configuration.IConfiguration).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.Configuration.IConfiguration).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Rpc.Core.RpcMethodAttribute).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Game.Server.Actors.Actor).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(Lakona.Game.Server.Hotfix.Abstractions.HotfixBehaviorOfAttribute).Assembly.Location)
+                TestAssemblyReferences.FromFile(typeof(Task).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(MemoryPack.MemoryPackableAttribute).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(ValueTask).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(CancellationToken).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Microsoft.Extensions.Configuration.IConfiguration).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Rpc.Core.RpcMethodAttribute).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Game.Server.Actors.Actor).Assembly.Location),
+                TestAssemblyReferences.FromFile(typeof(Lakona.Game.Server.Hotfix.Abstractions.HotfixBehaviorOfAttribute).Assembly.Location)
             ])
             .Distinct(MetadataReferencePathComparer.Instance)
             .ToArray();

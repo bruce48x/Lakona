@@ -104,7 +104,8 @@ public sealed class GitHookRepositoryTests
         Assert.Contains("Get-ChildItem", normalized, StringComparison.Ordinal);
         Assert.Contains("Sort-Object FullName", normalized, StringComparison.Ordinal);
         Assert.Contains("foreach ($project in $projects)", normalized, StringComparison.Ordinal);
-        Assert.Contains("dotnet test $project.FullName", normalized, StringComparison.Ordinal);
+        Assert.Contains("dotnet build $solution --artifacts-path", normalized, StringComparison.Ordinal);
+        Assert.Contains("dotnet test $project.FullName --no-build", normalized, StringComparison.Ordinal);
         Assert.Contains("if ($LASTEXITCODE -ne 0)", normalized, StringComparison.Ordinal);
         Assert.DoesNotContain("dotnet test $solution", normalized, StringComparison.Ordinal);
         Assert.Contains("--artifacts-path", normalized, StringComparison.Ordinal);

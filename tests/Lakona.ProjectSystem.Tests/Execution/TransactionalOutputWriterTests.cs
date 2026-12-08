@@ -57,7 +57,7 @@ public sealed class TransactionalOutputWriterTests
                 Directory.CreateDirectory(targetRoot);
                 if (addUserFile)
                     File.WriteAllText(userFile, "user notes");
-            });
+            }, new GeneratedFile("generated.txt", "generated"));
             var plan = new GenerationPlan(targetRoot, files, [], []);
             await Assert.ThrowsAsync<LakonaProjectCreationException>(() =>
                 new TransactionalOutputWriter().WriteAsync(plan, TestContext.Current.CancellationToken));
@@ -74,15 +74,66 @@ public sealed class TransactionalOutputWriterTests
         }
     }
 
-    // The writer enumerates files after validating the target and creating staging.
-    private sealed class FilesWrittenDuringStaging(Action claimTarget) : IReadOnlyList<GeneratedFile>
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
+    [Theory(Skip = "Windows directory renames honor open file sharing modes.", SkipUnless = nameof(IsWindows))]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task WriteAsync_HandlesLockedStagingAtPublication(bool releaseFile, bool claimTarget)
     {
-        private readonly GeneratedFile[] files = [new("generated.txt", "generated")];
+        var parent = CreateTempRoot();
+        var target = Path.Combine(parent, "Sample");
+        FileStream? heldFile = null;
+        try
+        {
+            if (claimTarget)
+                Directory.CreateDirectory(target);
+
+            var files = new FilesWrittenDuringStaging(() =>
+            {
+                var staging = Assert.Single(Directory.GetDirectories(parent, ".Sample.tmp-*"));
+                heldFile = File.Open(Path.Combine(staging, "held.txt"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            });
+            // No asynchronous file writes precede the first attempt to move this staging directory.
+            var publication = new TransactionalOutputWriter().WriteAsync(
+                new GenerationPlan(target, files, [], []), TestContext.Current.CancellationToken);
+            var waitedForRelease = !publication.IsCompleted;
+
+            if (claimTarget)
+                Directory.CreateDirectory(target);
+            if (releaseFile)
+                heldFile!.Dispose();
+
+            if (releaseFile && !claimTarget)
+            {
+                await publication;
+                Assert.True(File.Exists(Path.Combine(target, "held.txt")));
+            }
+            else
+            {
+                var error = await Assert.ThrowsAsync<LakonaProjectCreationException>(() => publication);
+                Assert.Contains("Could not publish", error.Message, StringComparison.Ordinal);
+                Assert.Equal(claimTarget, Directory.Exists(target));
+                Assert.False(File.Exists(Path.Combine(target, "held.txt")));
+            }
+            Assert.True(waitedForRelease);
+        }
+        finally
+        {
+            heldFile?.Dispose();
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    // The writer enumerates files after validating the target and creating staging.
+    private sealed class FilesWrittenDuringStaging(Action duringStaging, params GeneratedFile[] files) : IReadOnlyList<GeneratedFile>
+    {
         public int Count => files.Length;
         public GeneratedFile this[int index] => files[index];
         public IEnumerator<GeneratedFile> GetEnumerator()
         {
-            claimTarget();
+            duringStaging();
             return ((IEnumerable<GeneratedFile>)files).GetEnumerator();
         }
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();

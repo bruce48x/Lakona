@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.Loader;
+using Lakona.Testing.Compilation;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.DependencyInjection;
@@ -543,7 +544,7 @@ public sealed class HotfixRuntimeSnapshotLeaseTests
                     Path.GetFileName(path),
                     "Lakona.Game.Server.dll",
                     StringComparison.OrdinalIgnoreCase))
-                .Select(static path => MetadataReference.CreateFromFile(path));
+                .Select(TestAssemblyReferences.FromFile);
         }
     }
 }
