@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1b1e23"/><stop offset="1" stop-color="#090a0c"/></linearGradient>
+    <linearGradient id="fur" x1="0.2" y1="0" x2="0.8" y2="1"><stop stop-color="#24292f"/><stop offset="0.52" stop-color="#15191e"/><stop offset="1" stop-color="#0c0f12"/></linearGradient>
+    <linearGradient id="gold" x1="0.2" y1="0.05" x2="0.75" y2="0.95"><stop stop-color="#f8dc88"/><stop offset="0.5" stop-color="#efbe3e"/><stop offset="1" stop-color="#dca52c"/></linearGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#surface)"/>
+  <rect x="34" y="34" width="956" height="956" rx="218" fill="none" stroke="#fff" stroke-opacity=".055" stroke-width="4"/>
+
+  <!-- Broad forehead, rounded ears, full cheeks and a heavy, blunt jaw. -->
+  <path d="M340 306c-26-12-38-36-60-52-30-22-66-8-74 24-8 32 10 72 44 104l-12 86q-8 102 40 182l64 92q34 44 96 62 74 22 148 0 62-18 96-62l64-92q48-80 40-182l-12-86c34-32 52-72 44-104-8-32-44-46-74-24-22 16-34 40-60 52q-72-68-172-72-100 4-172 72Z"
+        fill="url(#fur)" stroke="url(#gold)" stroke-width="24" stroke-linejoin="round"/>
+
+  <!-- Rounded ear cavities and wide facial planes remain charcoal, never gold fur. -->
+  <path d="M250 282c22-12 46 12 60 44-18 4-32 18-40 34-24-18-34-56-20-78Zm524 0c-22-12-46 12-60 44 18 4 32 18 40 34 24-18 34-56 20-78Z" fill="#090b0e"/>
+  <path d="M292 430q94-52 184 18l-22 72q-80-58-162-42Zm440 0q-94-52-184 18l22 72q80-58 162-42Z" fill="#2b3138" opacity=".72"/>
+  <path d="m448 486 64-24 64 24-18 142-46 30-46-30Z" fill="#0e1216" opacity=".72"/>
+  <path d="m264 552 94 24-28 96-52-54Zm496 0-94 24 28 96 52-54Z" fill="#2b3138" opacity=".58"/>
+
+  <!-- Low, wide brow and compact eyes give a calm, powerful expression. -->
+  <path d="M292 462q86-14 162 34-30 50-94 40-48-8-68-74Zm440 0q-86-14-162 34 30 50 94 40 48-8 68-74Z" fill="#050709"/>
+  <path d="M334 486q40-2 76 18-20 24-50 17-18-5-26-35Zm356 0q-40-2-76 18 20 24 50 17 18-5 26-35Z" fill="url(#gold)"/>
+  <path d="m374 492 12 4-5 28-12-4Zm276 0-12 4 5 28 12-4Z" fill="#050709"/>
+
+  <!-- Short, broad muzzle and squared chin replace the previous pointed face. -->
+  <path d="M388 610q124-60 248 0l-16 88q-38 52-108 56-70-4-108-56Z" fill="#22282e"/>
+  <path d="M428 626q84-36 168 0-8 52-84 68-76-16-84-68Z" fill="#050709"/>
+  <path d="M512 690v30m0 0q-36 0-62 22m62-22q36 0 62 22" fill="none" stroke="url(#gold)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" opacity=".82"/>
+</svg>
