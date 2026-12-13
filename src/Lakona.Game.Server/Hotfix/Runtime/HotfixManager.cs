@@ -182,20 +182,10 @@ public sealed class HotfixManager
 
             pendingContext ??= new HotfixAssemblyLoadContext(resolved.AssemblyPath, _hostAssemblyNames);
             var assembly = initial?.Assembly ?? pendingContext.LoadMainAssemblyFromBytes(resolved.AssemblyPath);
-            var scan = HotfixBehaviorScanner.Scan(
-                assembly,
-                requiredServiceContracts: _requiredServiceContracts);
+            var scan = HotfixBehaviorScanner.ScanCandidate(assembly, _requiredServiceContracts, pendingContext);
             if (!scan.Succeeded)
             {
                 throw new InvalidOperationException(string.Join(Environment.NewLine, scan.Diagnostics));
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var boundaryDiagnostics = HotfixDispatchBoundaryValidator.Validate(pendingContext, scan.Methods, scan.Services, scan.TimerMethods, scan.Lifecycles);
-            if (boundaryDiagnostics.Count != 0)
-            {
-                throw new InvalidOperationException(string.Join(Environment.NewLine, boundaryDiagnostics));
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -205,7 +195,7 @@ public sealed class HotfixManager
             var table = HotfixRuntimeComposition.CreateDispatchTable(scan, tableVersion, _rootServices);
             pendingTable = table;
             table.ValidateMethodShapes();
-            hotfixProvider = HotfixRuntimeComposition.BuildProvider(scan.StartupServices, assembly, table.ModuleTypes, _rootServices, dependencyWarnings);
+            hotfixProvider = HotfixRuntimeComposition.BuildProvider(scan.StartupServices, assembly, table.ModuleTypes, _rootServices, dependencyWarnings, scan.Manifest);
             table.ValidateModuleActivation(hotfixProvider);
             table.ValidateTypedDispatchDelegates();
             var snapshot = new HotfixSnapshot(

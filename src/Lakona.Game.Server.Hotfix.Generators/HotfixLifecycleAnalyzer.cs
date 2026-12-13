@@ -23,8 +23,7 @@ public sealed class HotfixLifecycleAnalyzer : DiagnosticAnalyzer
         if (!HasAttribute(type, "Lakona.Game.Server.Hotfix.Abstractions.HotfixLifecycleAttribute")) return;
         if (HasAttribute(type, "Lakona.Game.Server.Hotfix.Abstractions.HotfixServiceAttribute"))
             Report("cannot combine [HotfixLifecycle] and [HotfixService]");
-        var contracts = type.AllInterfaces.Where(contract => Methods(contract).Any(method =>
-            method.Parameters.Any(parameter => IsLifecycleCall(parameter.Type)))).ToArray();
+        var contracts = Contracts(type).ToArray();
         if (contracts.Length == 0)
             Report("implement a lifecycle interface with methods accepting HotfixLifecycleCall<TRequest>");
         foreach (var contract in contracts)
@@ -46,6 +45,10 @@ public sealed class HotfixLifecycleAnalyzer : DiagnosticAnalyzer
             HotfixGeneratorDiagnostics.LifecycleContract,
             type.Locations.FirstOrDefault(location => location.IsInSource), type.ToDisplayString(), reason));
     }
+
+    internal static IEnumerable<INamedTypeSymbol> Contracts(INamedTypeSymbol type) =>
+        type.AllInterfaces.Where(contract => Methods(contract).Any(method =>
+            method.Parameters.Any(parameter => IsLifecycleCall(parameter.Type))));
 
     private static IEnumerable<IMethodSymbol> Methods(INamedTypeSymbol contract) =>
         contract.AllInterfaces.Concat(new[] { contract }).SelectMany(item => item.GetMembers().OfType<IMethodSymbol>());

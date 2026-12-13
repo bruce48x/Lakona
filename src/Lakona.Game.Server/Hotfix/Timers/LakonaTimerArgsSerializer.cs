@@ -9,7 +9,8 @@ internal sealed class LakonaTimerArgsSerializer
 {
     public const string SystemTextJsonSerializerId = "system-text-json-v1";
 
-    private const int MaxDepth = 32;
+    private const int MaxDepth = TimerArgumentContract<Type>.MaxDepth;
+    private static readonly RuntimeContract Contract = new();
 
     public SerializedTimerArgs Serialize<TArgs>(TArgs args)
     {
@@ -480,7 +481,7 @@ internal sealed class LakonaTimerArgsSerializer
 
     private static void ValidateDeclaredShape(Type type)
     {
-        ValidateDeclaredShape(type, new HashSet<Type>());
+        if (Contract.ShapeError(type) is { } error) throw new NotSupportedException($"Timer args {error}");
     }
 
     internal static void ValidateArgsType(Type type)
@@ -491,120 +492,32 @@ internal sealed class LakonaTimerArgsSerializer
 
     private static void ValidateRootType(Type type)
     {
-        if (type.IsGenericType && Nullable.GetUnderlyingType(type) is null)
-            throw new InvalidOperationException($"Timer args root type '{type.FullName}' must not be generic. Wrap collections in a stable named DTO with public properties.");
+        if (Contract.RootError(type) is { } error) throw new InvalidOperationException(error);
     }
 
-    private static void ValidateDeclaredShape(Type type, HashSet<Type> activeTypes, int depth = 0)
+    internal static void ValidateStableType(Type type, System.Runtime.Loader.AssemblyLoadContext context)
     {
-        type = Nullable.GetUnderlyingType(type) ?? type;
-        if (IsSupportedScalarType(type) || activeTypes.Contains(type))
-        {
-            return;
-        }
-
-        if (depth > MaxDepth)
-            throw new NotSupportedException($"Timer args declared type nesting exceeds {MaxDepth} levels; simplify the DTO.");
-
-        if (type == typeof(object))
-        {
-            throw new NotSupportedException("Timer args declared member type 'System.Object' is not supported.");
-        }
-
-        if (typeof(Delegate).IsAssignableFrom(type))
-        {
-            throw new NotSupportedException($"Timer args member type '{type.FullName}' is not supported.");
-        }
-
-        if (type.IsInterface)
-        {
-            throw new NotSupportedException($"Timer args interface member type '{type.FullName}' is not supported.");
-        }
-
-        if (type.IsArray)
-        {
-            if (type.GetArrayRank() != 1 || !type.IsSZArray)
-                throw new NotSupportedException($"Timer args array type '{type.FullName}' must be a single-dimensional zero-based array.");
-            ValidateDeclaredShape(type.GetElementType()!, activeTypes, depth + 1);
-            return;
-        }
-
-        if (IsListType(type, out var elementType))
-        {
-            ValidateDeclaredShape(elementType, activeTypes, depth + 1);
-            return;
-        }
-
-        if (type.IsAbstract)
-        {
-            throw new NotSupportedException($"Timer args abstract member type '{type.FullName}' is not supported.");
-        }
-
-        if (!type.IsClass)
-        {
-            throw new NotSupportedException($"Timer args member type '{type.FullName}' is not supported.");
-        }
-
-        if (IsFrameworkReferenceType(type))
-        {
-            throw new NotSupportedException($"Timer args framework reference type '{type.FullName}' is not supported.");
-        }
-
-        if (!activeTypes.Add(type))
-        {
-            return;
-        }
-
-        try
-        {
-            var publicField = type
-                .GetFields(BindingFlags.Instance | BindingFlags.Public)
-                .FirstOrDefault();
-            if (publicField is not null)
-            {
-                throw new NotSupportedException($"Timer args type '{type.FullName}' declares public field '{publicField.Name}', which is not supported. Use public properties for timer DTO state.");
-            }
-
-            foreach (var property in GetSerializableProperties(type))
-            {
-                ValidateDeclaredShape(property.PropertyType, activeTypes, depth + 1);
-            }
-        }
-        finally
-        {
-            activeTypes.Remove(type);
-        }
+        var unstable = Contract.UnstableType(type, t =>
+            ReferenceEquals(System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(t.Assembly), context), out var tooDeep);
+        if (unstable is not null)
+            throw new InvalidOperationException($"Timer args type '{unstable.FullName}' belongs to the Hotfix load context. Move timer DTOs to Server.App or another shared stable assembly.");
+        if (tooDeep) throw new NotSupportedException($"Timer args declared type nesting exceeds {MaxDepth} levels; simplify the DTO.");
     }
 
-    private static bool IsSupportedScalarType(Type type)
+    private sealed class RuntimeContract() : TimerArgumentContract<Type>(EqualityComparer<Type>.Default)
     {
-        return type.IsEnum
-            || type == typeof(string)
-            || type == typeof(char)
-            || type == typeof(bool)
-            || type == typeof(sbyte)
-            || type == typeof(byte)
-            || type == typeof(short)
-            || type == typeof(ushort)
-            || type == typeof(int)
-            || type == typeof(uint)
-            || type == typeof(long)
-            || type == typeof(ulong)
-            || type == typeof(float)
-            || type == typeof(double)
-            || type == typeof(decimal)
-            || type == typeof(Guid)
-            || type == typeof(DateTime)
-            || type == typeof(DateTimeOffset)
-            || type == typeof(TimeSpan);
-    }
-
-    private static bool IsFrameworkReferenceType(Type type)
-    {
-        return type.Namespace is not null
-            && (string.Equals(type.Namespace, "System", StringComparison.Ordinal)
-                || type.Namespace.StartsWith("System.", StringComparison.Ordinal)
-                || type.Namespace.StartsWith("Microsoft.", StringComparison.Ordinal));
+        protected override string TypeName(Type type) => type.FullName ?? type.Name;
+        protected override string? Namespace(Type type) => type.Namespace;
+        protected override bool IsEnum(Type type) => type.IsEnum;
+        protected override bool IsConcreteClass(Type type) => type.IsClass && !type.IsAbstract && !typeof(Delegate).IsAssignableFrom(type);
+        protected override Type? NullableElement(Type type) => Nullable.GetUnderlyingType(type);
+        protected override Type? ArrayElement(Type type) => type.IsArray ? type.GetElementType() : null;
+        protected override bool IsVector(Type type) => type.IsSZArray;
+        protected override Type? ListElement(Type type) => IsListType(type, out var element) ? element : null;
+        protected override IEnumerable<Type> Arguments(Type type) => type.GenericTypeArguments;
+        protected override string? PublicField(Type type) => type.GetFields(BindingFlags.Public | BindingFlags.Instance).FirstOrDefault()?.Name;
+        protected override IEnumerable<(string Name, Type Type)> Properties(Type type) =>
+            GetSerializableProperties(type).Select(property => (property.Name, property.PropertyType));
     }
 
     private static void ThrowIfDepthExceeded(Type type, int depth)

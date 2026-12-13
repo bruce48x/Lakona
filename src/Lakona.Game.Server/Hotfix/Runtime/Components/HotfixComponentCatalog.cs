@@ -11,10 +11,11 @@ internal sealed class HotfixComponentCatalog(IReadOnlyList<HotfixComponentDescri
     internal IReadOnlyList<HotfixComponentDescriptor> Ordered { get; } = ordered;
 
     internal static HotfixComponentCatalog Compose(ServiceCollection services, Assembly assembly,
-        IReadOnlyList<ServiceDescriptor> customServices, IServiceProvider? root)
+        IReadOnlyList<ServiceDescriptor> customServices, IServiceProvider? root,
+        Type[] modules, Scanning.HotfixContractIndex? manifest)
     {
-        var all = assembly.GetTypes().Where(IsComponent).OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
-        HotfixComponentRegistration.ValidateHooks(assembly);
+        var all = modules.Where(IsComponent).OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
+        HotfixComponentRegistration.ValidateHooks(assembly, modules, manifest);
         var exceptions = all.Where(type => typeof(Exception).IsAssignableFrom(type)).ToArray();
         if (exceptions.Length != 0)
             throw new InvalidOperationException($"HotfixComponent cannot mark exception types ({string.Join(", ", exceptions.Select(type => type.FullName))}); remove the attribute.");
@@ -72,8 +73,8 @@ internal sealed class HotfixComponentCatalog(IReadOnlyList<HotfixComponentDescri
                 if (local.Contains(type) && root?.GetService<ComponentStateRegistration>()?.Types.Contains(state) != true)
                     throw new InvalidOperationException($"Component state '{state.FullName}' was not registered in the stable application root.");
             }
-            var start = Hook<ComponentStartAttribute>(type);
-            var stop = Hook<ComponentStopAttribute>(type);
+            var start = Hook<ComponentStartAttribute>(type, manifest, HotfixEntryKind.ComponentStart);
+            var stop = Hook<ComponentStopAttribute>(type, manifest, HotfixEntryKind.ComponentStop);
             if (start is not null && start == stop)
                 throw new InvalidOperationException($"Component '{type}' cannot use both lifecycle attributes on one method.");
             if (!local.Contains(type)) continue;
@@ -118,10 +119,13 @@ internal sealed class HotfixComponentCatalog(IReadOnlyList<HotfixComponentDescri
                 || (!all.Contains(dependency) && RefersToComponent(dependency)))
                 throw new InvalidOperationException($"'{type}' must inject an enabled concrete component, not '{dependency}'.");
         }
-        foreach (var method in assembly.GetTypes().Where(type => !IsComponent(type)).SelectMany(type =>
-                     type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)))
-            if (method.IsDefined(typeof(ComponentStartAttribute)) || method.IsDefined(typeof(ComponentStopAttribute)))
-                throw new InvalidOperationException($"Component lifecycle method '{method}' must belong to a HotfixComponent.");
+        if (manifest is null)
+        {
+            foreach (var method in modules.Where(type => !IsComponent(type)).SelectMany(type =>
+                         type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)))
+                if (method.IsDefined(typeof(ComponentStartAttribute)) || method.IsDefined(typeof(ComponentStopAttribute)))
+                    throw new InvalidOperationException($"Component lifecycle method '{method}' must belong to a HotfixComponent.");
+        }
 
         var order = new List<HotfixComponentDescriptor>();
         var visiting = new HashSet<Type>();
@@ -149,9 +153,9 @@ internal sealed class HotfixComponentCatalog(IReadOnlyList<HotfixComponentDescri
 
     internal static bool IsComponent(Type type) => type.IsDefined(typeof(HotfixComponentAttribute), false);
 
-    private static MethodInfo? Hook<T>(Type type) where T : Attribute
+    private static MethodInfo? Hook<T>(Type type, Scanning.HotfixContractIndex? manifest, HotfixEntryKind kind) where T : Attribute
     {
-        var methods = type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+        var methods = manifest?.Methods(type, kind).ToArray() ?? type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
             .Where(method => method.IsDefined(typeof(T), false)).ToArray();
         if (methods.Length > 1) throw new InvalidOperationException($"Component '{type}' has duplicate {typeof(T).Name} hooks.");
         var method = methods.SingleOrDefault();

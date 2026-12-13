@@ -157,7 +157,8 @@ internal static class GeneratorTestHost
 
     public static GeneratorAssemblyRunResult RunAndEmit(
         string source,
-        IReadOnlyDictionary<string, string>? globalOptions = null)
+        IReadOnlyDictionary<string, string>? globalOptions = null,
+        string? outputPath = null)
     {
         var references = CreateDefaultReferences();
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
@@ -188,7 +189,9 @@ internal static class GeneratorTestHost
         }
 
         stream.Position = 0;
-        return new GeneratorAssemblyRunResult(result, Assembly.Load(stream.ToArray()));
+        var bytes = stream.ToArray();
+        if (outputPath is not null) File.WriteAllBytes(outputPath, bytes);
+        return new GeneratorAssemblyRunResult(result, Assembly.Load(bytes));
     }
 
     private static GeneratorRunResult Run(

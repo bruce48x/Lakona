@@ -143,6 +143,8 @@ Lakona Hub. Keep configuration changes aligned with the package upgrade.
 - `LAKONA20061`: invalid component, ComponentConfigureServices/lifecycle hook, or component/State injection shape; unmarked custom App dependencies, opaque object injection, State wrappers, multiple storage locations (including primary-constructor capture), type-erased State storage or multiple owners.
 - `LAKONA20062`: invalid stable State declaration, ordinary methods/computed properties/operators in State, or obvious execution references stored in State. Only actual IDisposable/IAsyncDisposable implementations may perform mechanical release.
 - `LAKONA20063`: direct State access outside its class and owning component.
+- `LAKONA20065` reports an RPC implementation that fails to satisfy the [required App contract](hotfix/service-binding.md#generated-binding).
+- `LAKONA20066` reports a Hotfix module or hook that cannot be represented in the [contract manifest](hotfix/architecture.md#contract-discovery).
 
 Runtime candidate checks also enforce State registration/ownership, role filtering,
 fixed component identity and compatible activation order. See

@@ -180,6 +180,11 @@ for generation-owned services; its singleton has one instance per generation.
 
 ## Startup
 
+Generated Hotfix DLLs identify component types and their hooks in the
+[contract manifest](architecture.md#contract-discovery). The host still checks
+the loaded declarations, dependency graph and effective node roles before
+activation. Legacy DLLs use attribute discovery.
+
 The framework filters components by the existing `NodeRole` rules before
 construction. An unmarked component runs on every node. A component requiring
 a component excluded from the local role fails validation; it does not enable

@@ -16,22 +16,6 @@ namespace Lakona.Game.Server.Hotfix.Generators
         private const string HttpResponseTypeName =
             "Lakona.Game.Server.Http.LakonaHttpResponse";
 
-        internal static void Register(
-            IncrementalGeneratorInitializationContext context,
-            IncrementalValueProvider<HotfixGeneratorOptions> options)
-        {
-            var services = context.CompilationProvider.Combine(options)
-                .Select(static (input, cancellationToken) =>
-                {
-                    var (compilation, generatorOptions) = input;
-                    return generatorOptions.IsHotfixProject
-                        ? DiscoverHttpServices(compilation, cancellationToken)
-                        : [];
-                });
-
-            context.RegisterSourceOutput(services, ValidateHttpServices);
-        }
-
         private static HotfixHttpServiceInfo[] DiscoverHttpServices(
             Compilation compilation,
             CancellationToken cancellationToken)
@@ -111,10 +95,10 @@ namespace Lakona.Game.Server.Hotfix.Generators
                 hasValidAttribute: true);
         }
 
-        private static void ValidateHttpServices(
-            SourceProductionContext context,
-            HotfixHttpServiceInfo[] services)
+        internal static void ValidateHttpServices(
+            SourceProductionContext context, Compilation compilation, HotfixManifestGenerator manifest)
         {
+            var services = DiscoverHttpServices(compilation, context.CancellationToken);
             var duplicateNames = new HashSet<string>(services
                 .Where(static service => !string.IsNullOrWhiteSpace(service.Name))
                 .GroupBy(static service => service.Name, System.StringComparer.OrdinalIgnoreCase)
@@ -175,6 +159,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
                         continue;
                     }
 
+                    manifest.Entry(endpoint.Method, "Http");
                     var routeKey = endpoint.HttpMethod + " " + endpoint.RoutePattern;
                     if (!routes.Add(routeKey))
                     {
@@ -196,7 +181,8 @@ namespace Lakona.Game.Server.Hotfix.Generators
                 && endpoint.Method.DeclaredAccessibility == Accessibility.Public
                 && !endpoint.Method.IsStatic
                 && !endpoint.Method.IsGenericMethod
-                && endpoint.Method.Parameters.Length == 1
+                && !endpoint.Method.ReturnsByRef && !endpoint.Method.ReturnsByRefReadonly
+                && endpoint.Method.Parameters.Length == 1 && endpoint.Method.Parameters[0].RefKind == RefKind.None
                 && endpoint.Method.Parameters[0].Type.ToDisplayString() == HttpCallTypeName
                 && endpoint.Method.ReturnType is INamedTypeSymbol
                 {

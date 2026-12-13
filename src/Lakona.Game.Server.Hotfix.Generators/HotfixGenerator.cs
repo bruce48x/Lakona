@@ -15,10 +15,17 @@ namespace Lakona.Game.Server.Hotfix.Generators
             });
 
             HotfixRpcServiceGenerator.Register(context, options);
-            HotfixHttpGenerator.Register(context, options);
-            HotfixActorGenerator.Register(context);
-            HotfixTimerGenerator.Register(context);
-            HotfixComponentGenerator.Register(context);
+            context.RegisterSourceOutput(context.CompilationProvider.Combine(options), static (output, input) =>
+            {
+                var (compilation, settings) = input;
+                var manifest = settings.IsHotfixProject ? new HotfixManifestGenerator() : null;
+                HotfixActorGenerator.Generate(output, compilation, manifest);
+                HotfixTimerGenerator.ValidateActorTimers(output, compilation, manifest);
+                HotfixComponentGenerator.GenerateComponentRegistration(output, compilation, manifest);
+                if (manifest is null) return;
+                HotfixHttpGenerator.ValidateHttpServices(output, compilation, manifest);
+                manifest.Emit(output, compilation);
+            });
             context.RegisterSourceOutput(options, static (output, value) =>
             {
                 if (value.GenerateStableRpcServices || value.IsHotfixProject)

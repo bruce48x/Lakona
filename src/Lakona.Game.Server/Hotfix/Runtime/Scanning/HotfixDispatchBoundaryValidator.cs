@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.Loader;
 using Lakona.Game.Server.Hotfix.Dispatch;
 using Lakona.Game.Server.Hotfix.Loading;
@@ -13,10 +12,15 @@ internal static class HotfixDispatchBoundaryValidator
         IEnumerable<HotfixMethodBinding> methods,
         IEnumerable<HotfixServiceMethodBinding> services,
         IEnumerable<HotfixTimerMethodDescriptor> timers,
-        IEnumerable<HotfixLifecycleBinding>? lifecycles = null)
+        IEnumerable<HotfixLifecycleBinding> lifecycles,
+        IEnumerable<Type> lifecycleActors)
     {
         var diagnostics = new List<string>();
-        foreach (var binding in lifecycles ?? [])
+        // Hooks are not ordinary dispatch methods. A lifecycle-only Behavior must
+        // still keep state in the stable host.
+        foreach (var actor in lifecycleActors)
+            ValidateType(hotfixContext, actor, actor.FullName ?? actor.Name, diagnostics);
+        foreach (var binding in lifecycles)
         {
             var key = binding.ContractType.FullName ?? binding.ContractType.Name;
             ValidateLifecycleType(hotfixContext, binding.ContractType, key, diagnostics);
@@ -49,10 +53,11 @@ internal static class HotfixDispatchBoundaryValidator
 
         foreach (var timer in timers)
         {
+            ValidateType(hotfixContext, timer.ActorType, timer.MethodName, diagnostics);
             if (timer.ArgsType == typeof(void)) continue;
             try
             {
-                ValidateStableTimerType(hotfixContext, timer.ArgsType, new HashSet<Type>());
+                LakonaTimerArgsSerializer.ValidateStableType(timer.ArgsType, hotfixContext);
                 LakonaTimerArgsSerializer.ValidateArgsType(timer.ArgsType);
             }
             catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException)
@@ -62,26 +67,6 @@ internal static class HotfixDispatchBoundaryValidator
         }
 
         return diagnostics;
-    }
-
-    private static void ValidateStableTimerType(AssemblyLoadContext context, Type type, HashSet<Type> visited, int depth = 0)
-    {
-        if (!visited.Add(type)) return;
-        if (depth > 32) throw new NotSupportedException("Timer args declared type nesting exceeds 32 levels; simplify the DTO.");
-        if (ReferenceEquals(AssemblyLoadContext.GetLoadContext(type.Assembly), context))
-            throw new InvalidOperationException($"Timer args type '{type.FullName}' belongs to the Hotfix load context. Move timer DTOs to Server.App or another shared stable assembly.");
-        if (type.HasElementType)
-        {
-            ValidateStableTimerType(context, type.GetElementType()!, visited, depth + 1);
-            return;
-        }
-        foreach (var argument in type.GenericTypeArguments)
-            ValidateStableTimerType(context, argument, visited, depth + 1);
-        // Framework containers are checked through their type arguments; DTO state is public properties.
-        if (type.Namespace is { } ns && (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal) || ns.StartsWith("Microsoft.", StringComparison.Ordinal))) return;
-        foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                     .Where(property => property.GetMethod is not null && property.GetIndexParameters().Length == 0))
-            ValidateStableTimerType(context, property.PropertyType, visited, depth + 1);
     }
 
     private static void ValidateLifecycleType(AssemblyLoadContext context, Type type, string key, List<string> diagnostics)

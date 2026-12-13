@@ -1474,7 +1474,7 @@ public sealed class HotfixGeneratorTests
         Assert.DoesNotContain("this global::Game.Server.UserRef self", result.Hotfix.GeneratedSource, StringComparison.Ordinal);
     }
 
-    private static string SharedChatServiceSource()
+    internal static string SharedChatServiceSource()
     {
         return """
             using System.Threading.Tasks;
@@ -2028,7 +2028,7 @@ public sealed class HotfixGeneratorTests
             [HotfixService(typeof(IChatService))]
             internal sealed class ChatService
             {
-                public ValueTask BindAsync(HotfixServiceCall<ChatBindRequest> call)
+                public ValueTask BindAsync(global::Server.App.Generated.ChatServiceCall<ChatBindRequest> call)
                 {
                     return default;
                 }

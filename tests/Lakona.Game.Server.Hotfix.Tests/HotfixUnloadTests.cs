@@ -123,6 +123,7 @@ public sealed partial class HotfixUnloadTests
     {
         var appAssembly = loadContext.LoadFromStream(new MemoryStream(assemblies.AppBytes));
         var hotfixAssembly = loadContext.LoadFromStream(new MemoryStream(assemblies.HotfixBytes));
+        Assert.NotNull(hotfixAssembly.GetCustomAttribute<HotfixManifestAttribute>());
         var scan = HotfixBehaviorScanner.Scan(hotfixAssembly);
         Assert.True(scan.Succeeded, string.Join(Environment.NewLine, scan.Diagnostics));
 
@@ -383,7 +384,8 @@ public sealed partial class HotfixUnloadTests
     private static Compilation RunHotfixGenerator(CSharpCompilation compilation)
     {
         CSharpGeneratorDriver
-            .Create(new HotfixGenerator())
+            .Create([new HotfixGenerator().AsSourceGenerator()], optionsProvider:
+                compilation.AssemblyName == "HotfixUnload.Hotfix" ? new HotfixOptions() : null)
             .RunGeneratorsAndUpdateCompilation(
                 compilation,
                 out var outputCompilation,
@@ -395,6 +397,22 @@ public sealed partial class HotfixUnloadTests
             .ToArray();
         Assert.Empty(errors);
         return outputCompilation;
+    }
+
+    private sealed class HotfixOptions : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Role();
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
+
+        private sealed class Role : AnalyzerConfigOptions
+        {
+            public override bool TryGetValue(string key, out string value)
+            {
+                value = "Hotfix";
+                return key == "build_property.LakonaProjectRole";
+            }
+        }
     }
 
     private static byte[] EmitCompilation(Compilation compilation)

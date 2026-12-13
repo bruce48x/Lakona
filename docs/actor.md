@@ -89,7 +89,8 @@ public sealed partial class RoomBehavior
 }
 ```
 
-Public Behavior methods form the remotely callable Actor API by default. Use
+Public ordinary Behavior methods form the remotely callable Actor API by default.
+Property and event accessors, lifecycle hooks and timer callbacks are excluded. Use
 `[ActorMethod("stable-name")]` to preserve wire identity while a C# method name
 changes. Use `[ActorIgnore]` for public composition helpers that must not enter
 generation or remote dispatch. The attributes are mutually exclusive, and an
@@ -100,7 +101,9 @@ of the consuming project's nullable setting. Optional module resolution retains
 its nullable return annotation; consumers do not need to suppress CS8669 for
 framework-generated code.
 
-Generated method keys and IDs must match the runtime's reflected type identities.
+Generated selectors and the [Hotfix manifest](hotfix/architecture.md#contract-discovery)
+use the same Actor method keys and IDs. The loader verifies the key hash before
+registering the generated ID. Legacy DLLs derive keys from reflected types.
 Array identities preserve their rank and use the element type's assembly; nested
 generic identities include all enclosing type arguments, from outermost to
 innermost. This applies to both request and result types. The generator and

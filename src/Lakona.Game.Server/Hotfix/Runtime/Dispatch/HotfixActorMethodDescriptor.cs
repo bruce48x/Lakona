@@ -11,7 +11,8 @@ public sealed class HotfixActorMethodDescriptor
         string methodName,
         Type requestType,
         Type? resultType,
-        MethodInfo method)
+        MethodInfo method,
+        ulong? generatedId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(methodKey);
         ArgumentNullException.ThrowIfNull(behaviorType);
@@ -27,7 +28,7 @@ public sealed class HotfixActorMethodDescriptor
         RequestType = requestType;
         ResultType = resultType;
         Method = method;
-        MethodId = HotfixActorApiMetadata.CreateMethodId(methodKey);
+        MethodId = generatedId ?? HotfixActorApiMetadata.CreateMethodId(methodKey);
         Invoker = HotfixActorMethodInvoker.Create(behaviorType, actorType, requestType, resultType, method);
         Codec = HotfixActorMethodCodec.Create(requestType, resultType);
     }

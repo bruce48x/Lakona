@@ -109,6 +109,17 @@ selection before the host binds services. The generator emits `LakonaRpcServiceB
 `IHotfixRequiredServiceContracts` providers; `LakonaGameServer.RunAsync`
 discovers both automatically from the application assembly.
 
+The ServerApp compiler records each required RPC interface and its exact call type in
+`HotfixRequiredServiceAttribute`. The generated provider and the paired
+Hotfix compiler read that list. Contract discovery includes referenced
+`[RpcService]` interfaces regardless of assembly name. Endpoint selection
+only controls exposure. An excluded service still needs an implementation.
+During compilation, `LAKONA20065` reports missing or duplicate implementations,
+incorrect call contexts, method names, requests, results and method IDs.
+The loader looks up each generated binding by stable contract and numeric ID
+and verifies the signature against the deployed interface. Legacy assemblies
+without a manifest retain method-name and request matching.
+
 Stable service proxy generation is app-side only. The same hotfix generator
 package may run in both `Server.App` and `Server.Hotfix`, but
 `Server.Hotfix` must not emit another `*ServiceProxy`, endpoint binder, or
@@ -143,8 +154,8 @@ public sealed class OperationsHttpService
 }
 ```
 
-Generated diagnostics validate the declaration at compile time. Runtime
-scanning builds a manifest of service name, normalized HTTP method, route
+The compiler validates each declaration and records its method in the Hotfix
+manifest. The host builds the HTTP manifest of service name, normalized HTTP method, route
 pattern, and cached typed handler. A configured
 `Lakona:Http:Listeners[]:Services` entry selects the service name on a physical
 listener.
@@ -213,8 +224,7 @@ cluster routing, admission, and reconnect behavior behind one session-oriented
 interface regardless of which Hotfix method originated the notification.
 
 The framework-level `HotfixServiceCall<TRequest>` struct remains a dispatch
-support type. Generated projects should author handlers with the service-scoped
-generated call type instead. Before a Game Session exists, business RPC uses its
+support type. With a generated App proxy, use its service-specific call type in each handler. A different wrapper around the same request cannot bind to the typed delegate. Before a Game Session exists, business RPC uses its
 response DTO or establishes a session; Hotfix code does not gain a second
 connection-targeted notification path for that phase.
 

@@ -105,6 +105,36 @@ work; current-generation cleanup failures are surfaced to its caller. Framework
 cleanup does not impose a timeout on user disposal code or replace a DI
 provider's own internal disposal policy.
 
+## Contract discovery
+
+With Game.Server 0.54.21, the compiler for `LakonaProjectRole=Hotfix` embeds
+a version 1 contract manifest in the DLL as assembly attributes. The version
+describes the compiler metadata format independently of BuildTag and package
+generation. No application registry or extra deployment file is required.
+
+The compiler records the accepted Actor, RPC, HTTP, lifecycle, timer, Startup
+and component declarations. The loader resolves the recorded methods by module,
+name and exact CLR parameter types. It uses the generated numeric bindings and
+checks actual loaded types, stable RPC signatures, duplicate keys and the
+collectible boundary before invoking Hotfix Startup. Startup registration,
+DI activation, state ownership, live-session compatibility and publication
+still require runtime validation. Initial root component registration retains
+its separate pre-Build lifetime. Manifest data stays with its generation.
+
+A DLL without manifest metadata uses compatibility discovery. Unsupported
+versions, missing entries and unresolved bindings reject a candidate without
+retrying discovery. Upgrade the host before deploying new Hotfix builds. Rebuild
+App and Hotfix together to enable compile-time checks of the complete required
+service set. The public scanner also accepts legacy assemblies and type subsets.
+
+The compiler and serializer share the timer argument rules for supported
+scalars, collection roots, field and property traversal, cycles and depth.
+The compiler checks ownership by assembly symbol. The loader checks the
+actual load context, including private dependencies. Serialization also
+checks runtime values and reconstruction.
+
+## Startup configuration
+
 Each Hotfix assembly may declare zero or one `[HotfixStartup]` class. This
 class is the assembly's single composition root for
 `[HotfixConfigureActors]` and `[HotfixConfigureServices]`. Split large

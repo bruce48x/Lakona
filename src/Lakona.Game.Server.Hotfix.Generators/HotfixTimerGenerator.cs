@@ -9,12 +9,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
 {
     internal static class HotfixTimerGenerator
     {
-        internal static void Register(IncrementalGeneratorInitializationContext context)
-        {
-            context.RegisterSourceOutput(context.CompilationProvider, ValidateActorTimers);
-        }
-
-        private static void ValidateActorTimers(SourceProductionContext context, Compilation compilation)
+        internal static void ValidateActorTimers(SourceProductionContext context, Compilation compilation, HotfixManifestGenerator? manifest)
         {
             foreach (var type in EnumerateTypes(compilation.Assembly.GlobalNamespace))
             {
@@ -25,7 +20,8 @@ namespace Lakona.Game.Server.Hotfix.Generators
                 foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
                 {
                     if (!HasAttribute(method, "Lakona.Game.Server.Hotfix.Abstractions.ActorTimerAttribute")) continue;
-                    var valid = IsActorType(actorType) && !method.IsStatic && !method.IsGenericMethod
+                    var valid = IsActorType(actorType) && method.MethodKind == MethodKind.Ordinary
+                        && !method.ReturnsByRef && !method.ReturnsByRefReadonly && !method.IsStatic && !method.IsGenericMethod
                         && method.ReturnType.ToDisplayString() == "System.Threading.Tasks.ValueTask"
                         && method.Parameters.Length == 2
                         && SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, actorType)
@@ -38,9 +34,12 @@ namespace Lakona.Game.Server.Hotfix.Generators
                     if (!valid)
                         context.ReportDiagnostic(Diagnostic.Create(HotfixGeneratorDiagnostics.ActorTimerMethodShape,
                             method.Locations.FirstOrDefault(), method.ToDisplayString()));
-                    else if (((INamedTypeSymbol)method.Parameters[1].Type).IsGenericType)
-                        HotfixTimerArgsValidation.Validate(context, compilation, method,
-                            ((INamedTypeSymbol)method.Parameters[1].Type).TypeArguments[0]);
+                    else
+                    {
+                        manifest?.Entry(method, "Timer");
+                        if (method.Parameters[1].Type is INamedTypeSymbol { IsGenericType: true } timer)
+                            HotfixTimerArgsValidation.Validate(context, compilation, method, timer.TypeArguments[0]);
+                    }
                 }
             }
         }

@@ -41,7 +41,8 @@ internal sealed class HotfixComponentRegistration : IDisposable
     internal static HotfixComponentRegistration Configure(IServiceCollection services, Assembly assembly,
         IConfiguration configuration, IReadOnlyList<string> roles)
     {
-        var hooks = ValidateHooks(assembly);
+        var manifest = Scanning.HotfixContractIndex.Read(assembly, out var types);
+        var hooks = ValidateHooks(assembly, types, manifest);
         var original = services.ToHashSet();
         var registration = new HotfixComponentRegistration();
         try
@@ -74,12 +75,12 @@ internal sealed class HotfixComponentRegistration : IDisposable
     }
 
     // Every candidate checks declarations without rerunning application registration.
-    internal static IReadOnlyList<(Type Type, MethodInfo Method)> ValidateHooks(Assembly assembly)
+    internal static IReadOnlyList<(Type Type, MethodInfo Method)> ValidateHooks(Assembly assembly, Type[] types, Scanning.HotfixContractIndex? manifest)
     {
         var hooks = new List<(Type, MethodInfo)>();
-        foreach (var type in assembly.GetTypes().OrderBy(type => type.FullName, StringComparer.Ordinal))
+        foreach (var type in types.OrderBy(type => type.FullName, StringComparer.Ordinal))
         {
-            var methods = type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance
+            var methods = manifest?.Methods(type, HotfixEntryKind.ComponentConfigureServices).ToArray() ?? type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance
                     | BindingFlags.Static | BindingFlags.DeclaredOnly)
                 .Where(method => method.IsDefined(typeof(ComponentConfigureServicesAttribute), false)).ToArray();
             if (methods.Length == 0) continue;

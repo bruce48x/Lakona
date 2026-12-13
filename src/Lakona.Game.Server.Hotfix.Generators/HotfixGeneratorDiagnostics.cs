@@ -69,7 +69,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
         public static readonly DiagnosticDescriptor RpcMethodRequiresSingleRequest = new DiagnosticDescriptor(
             "LAKONA20008",
             "Hotfix RPC service method must have one request parameter",
-            "RPC service method '{0}' must declare exactly one request DTO parameter",
+            "RPC service method '{0}' must be an instance non-generic method with exactly one by-value request DTO parameter",
             "Lakona.Game.Hotfix",
             DiagnosticSeverity.Error,
             isEnabledByDefault: true);
@@ -300,6 +300,14 @@ namespace Lakona.Game.Server.Hotfix.Generators
             "Lakona.Game.Hotfix",
             DiagnosticSeverity.Error,
             isEnabledByDefault: true);
+
+        public static readonly DiagnosticDescriptor RpcImplementation = new(
+            "LAKONA20065", "Invalid Hotfix RPC implementation", "Hotfix RPC '{0}': {1}",
+            "Lakona.Game.Hotfix", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+        public static readonly DiagnosticDescriptor InvalidManifestEntry = new(
+            "LAKONA20066", "Invalid Hotfix contract entry", "Hotfix declaration '{0}': {1}",
+            "Lakona.Game.Hotfix", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
         public static readonly DiagnosticDescriptor InvalidProjectRole = new DiagnosticDescriptor(
             "LAKONA20048",

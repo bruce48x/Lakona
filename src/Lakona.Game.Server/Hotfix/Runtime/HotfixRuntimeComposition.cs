@@ -124,13 +124,15 @@ internal static class HotfixRuntimeComposition
         Assembly hotfixAssembly,
         IReadOnlyList<Type> moduleTypes,
         IServiceProvider? rootServices,
-        List<string>? dependencyWarnings = null)
+        List<string>? dependencyWarnings = null,
+        HotfixContractIndex? manifest = null)
     {
         ArgumentNullException.ThrowIfNull(startupServices);
         ArgumentNullException.ThrowIfNull(hotfixAssembly);
         ArgumentNullException.ThrowIfNull(moduleTypes);
 
-        var registrations = DiscoverGeneratedServiceRegistrations(hotfixAssembly);
+        var types = manifest?.Modules ?? hotfixAssembly.GetTypes();
+        var registrations = DiscoverGeneratedServiceRegistrations(types);
         var rawServices = new ServiceCollection();
         foreach (var descriptor in startupServices)
         {
@@ -151,7 +153,7 @@ internal static class HotfixRuntimeComposition
             }
         }
 
-        var components = HotfixComponentCatalog.Compose(rawServices, hotfixAssembly, startupServices, rootServices);
+        var components = HotfixComponentCatalog.Compose(rawServices, hotfixAssembly, startupServices, rootServices, types, manifest);
         var warnings = HotfixComponentDependencyPrecheck.Validate(rawServices.ToArray(), hotfixAssembly, rootServices,
             components.Ordered.Select(component => component.Type));
         dependencyWarnings?.AddRange(warnings);
@@ -171,10 +173,9 @@ internal static class HotfixRuntimeComposition
     }
 
     private static IReadOnlyList<IHotfixGeneratedServiceRegistration> DiscoverGeneratedServiceRegistrations(
-        Assembly hotfixAssembly)
+        Type[] types)
     {
-        return hotfixAssembly
-            .GetTypes()
+        return types
             .Where(static type => !type.IsAbstract
                 && !type.IsInterface
                 && typeof(IHotfixGeneratedServiceRegistration).IsAssignableFrom(type))

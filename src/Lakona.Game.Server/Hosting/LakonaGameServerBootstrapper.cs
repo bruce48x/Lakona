@@ -247,7 +247,7 @@ internal static class LakonaGameServerBootstrapper
         return DiscoverHotfixRequiredServiceContracts(assemblies);
     }
 
-    private static IReadOnlyList<Type> DiscoverHotfixRequiredServiceContracts(
+    internal static IReadOnlyList<Type> DiscoverHotfixRequiredServiceContracts(
         IReadOnlyList<Assembly> assemblies)
     {
         var providerTypes = DiscoverHotfixRequiredServiceContractProviders(assemblies);

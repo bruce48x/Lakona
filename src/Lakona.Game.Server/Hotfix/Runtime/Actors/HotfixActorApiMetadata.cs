@@ -31,26 +31,13 @@ public static class HotfixActorApiMetadata
         ArgumentException.ThrowIfNullOrWhiteSpace(requestType);
         ArgumentException.ThrowIfNullOrWhiteSpace(resultType);
 
-        return $"actor:{actorType}|method:{methodName}|request:{requestType}|result:{resultType}";
+        return ActorContractIdentity.Key(actorType, methodName, requestType, resultType);
     }
 
     public static ulong CreateMethodId(string methodKey)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(methodKey);
 
-        const ulong offsetBasis = 14695981039346656037UL;
-        const ulong prime = 1099511628211UL;
-
-        unchecked
-        {
-            var hash = offsetBasis;
-            foreach (var value in System.Text.Encoding.UTF8.GetBytes(methodKey))
-            {
-                hash ^= value;
-                hash *= prime;
-            }
-
-            return hash;
-        }
+        return ActorContractIdentity.Id(methodKey);
     }
 }

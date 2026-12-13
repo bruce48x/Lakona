@@ -170,9 +170,10 @@ and requires exact handler parameter and return types; matching a full type
 name from another assembly does not establish an HTTP contract.
 
 An HTTP handler is a public instance method that takes `LakonaHttpCall` and
-returns exactly `ValueTask<LakonaHttpResponse>`. Compiler validation and runtime
-scanning use the same discovery rules: unannotated non-public helpers are ignored;
-public ordinary methods must declare `[LakonaHttpEndpoint]`. Unannotated property
+returns exactly `ValueTask<LakonaHttpResponse>`. The compiler records valid
+handlers in the [Hotfix manifest](hotfix/architecture.md#contract-discovery).
+Unannotated non-public helpers are ignored. Public ordinary methods must
+declare `[LakonaHttpEndpoint]`. Unannotated property
 and event accessors and the existing parameterless `void Dispose()` /
 `ValueTask DisposeAsync()` cleanup methods do not declare endpoints. Any explicitly annotated
 method is validated, including non-public, static, generic, accessor and cleanup

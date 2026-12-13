@@ -27,20 +27,12 @@ namespace Lakona.Game.Server.Hotfix.Generators
             DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 
-        internal static void Register(IncrementalGeneratorInitializationContext context)
+        internal static void Generate(SourceProductionContext context, Compilation compilation, HotfixManifestGenerator? manifest)
         {
-            var contracts = context.CompilationProvider
-                .Select(static (compilation, cancellationToken) =>
-                    new HotfixActorGenerationInput(
-                        compilation.Assembly.Identity.Name,
-                        DiscoverHotfixBehaviors(compilation, cancellationToken).ToArray(),
-                        DiscoverStartupRegistrations(compilation, cancellationToken).ToArray()));
-
-            context.RegisterSourceOutput(contracts, GenerateActorContracts);
-        }
-
-        private static void GenerateActorContracts(SourceProductionContext context, HotfixActorGenerationInput input)
-        {
+            var input = new HotfixActorGenerationInput(
+                compilation.Assembly.Identity.Name,
+                DiscoverHotfixBehaviors(compilation, context.CancellationToken).ToArray(),
+                DiscoverStartupRegistrations(compilation, context.CancellationToken).ToArray());
             if (input.Behaviors.Length == 0)
             {
                 return;
@@ -103,6 +95,14 @@ namespace Lakona.Game.Server.Hotfix.Generators
             if (supportedArray.Length == 0)
             {
                 return;
+            }
+
+            if (manifest is not null)
+            {
+                manifest.AddModule("typeof(global::GeneratedHotfixActorRegistration)");
+                foreach (var contract in supportedArray)
+                    foreach (var method in contract.Methods)
+                        manifest.Actor(contract, method);
             }
 
             context.AddSource(
@@ -471,7 +471,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
             out ITypeSymbol? resultType)
         {
             resultType = null;
-            if (method.TypeParameters.Length > 0 ||
+            if (method.TypeParameters.Length > 0 || method.ReturnsByRef || method.ReturnsByRefReadonly ||
                 method.IsStatic ||
                 method.IsExtensionMethod ||
                 !IsValueTask(method.ReturnType, out resultType) ||
@@ -563,7 +563,8 @@ namespace Lakona.Game.Server.Hotfix.Generators
             }
 
             return type is INamedTypeSymbol namedType &&
-                namedType.TypeArguments.Any(argument => ContainsTypeFromAssembly(argument, assemblyName));
+                (namedType.TypeArguments.Any(argument => ContainsTypeFromAssembly(argument, assemblyName)) ||
+                 (namedType.ContainingType is not null && ContainsTypeFromAssembly(namedType.ContainingType, assemblyName)));
         }
 
         private static string CreateBehaviorActorMethodKey(
@@ -572,14 +573,8 @@ namespace Lakona.Game.Server.Hotfix.Generators
             ITypeSymbol requestType,
             ITypeSymbol? resultType)
         {
-            return "actor:" +
-                GetRuntimeTypeIdentity(actorType) +
-                "|method:" +
-                methodName +
-                "|request:" +
-                GetRuntimeTypeIdentity(requestType) +
-                "|result:" +
-                (resultType == null ? "void" : GetRuntimeTypeIdentity(resultType));
+            return ActorContractIdentity.Key(GetRuntimeTypeIdentity(actorType), methodName,
+                GetRuntimeTypeIdentity(requestType), resultType is null ? "void" : GetRuntimeTypeIdentity(resultType));
         }
 
         private static bool IsValueTask(ITypeSymbol type, out ITypeSymbol? resultType)
@@ -641,7 +636,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
 
         internal static ulong GetRemoteMethodId(HotfixActorMethodInfo method)
         {
-            return CreateMethodId(method.MethodKey);
+            return ActorContractIdentity.Id(method.MethodKey);
         }
 
         private static string GetActorPrefix(string actorName)
@@ -718,24 +713,6 @@ namespace Lakona.Game.Server.Hotfix.Generators
             builder.Append(SanitizeIdentifierPart(GetRuntimeTypeFullName(method.RequestType)));
             builder.Append("_MethodId");
             return builder.ToString();
-        }
-
-        private static ulong CreateMethodId(string methodKey)
-        {
-            const ulong offsetBasis = 14695981039346656037UL;
-            const ulong prime = 1099511628211UL;
-
-            unchecked
-            {
-                var hash = offsetBasis;
-                foreach (var value in Encoding.UTF8.GetBytes(methodKey))
-                {
-                    hash ^= value;
-                    hash *= prime;
-                }
-
-                return hash;
-            }
         }
 
         private static IEnumerable<string> EnumerateGeneratedActorWrapperSignatures(HotfixActorMethodInfo method)

@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Abstractions;
 using Lakona.Game.Server.Hotfix.Timers;
+using Lakona.Game.Server.Hotfix.Loading;
 using Lakona.Game.Server.Hotfix.Dispatch;
 using Lakona.Game.Server.Http;
 using Lakona.Rpc.Core;
@@ -30,10 +31,14 @@ public static class HotfixBehaviorScanner
         return Scan([assembly], candidateTypes, requiredServiceContracts);
     }
 
+    internal static HotfixBehaviorScanResult ScanCandidate(Assembly assembly, IReadOnlyList<Type> requiredServiceContracts,
+        HotfixAssemblyLoadContext context) => Scan([assembly], null, requiredServiceContracts, context);
+
     private static HotfixBehaviorScanResult Scan(
         IReadOnlyList<Assembly> assemblies,
         IReadOnlyList<Type>? includedTypes,
-        IReadOnlyList<Type>? requiredServiceContracts)
+        IReadOnlyList<Type>? requiredServiceContracts,
+        HotfixAssemblyLoadContext? loadContext = null)
     {
         var methods = new List<HotfixMethodBinding>();
         var services = new List<HotfixServiceMethodBinding>();
@@ -56,16 +61,20 @@ public static class HotfixBehaviorScanner
         var placementActors = new HashSet<Type>();
         var serviceImplementations = new Dictionary<Type, HashSet<Type>>();
         var included = includedTypes is null ? null : new HashSet<Type>(includedTypes);
-        var scanTypes = new List<Type>();
+        var scanTypes = new List<(Type Type, HotfixContractIndex? Index)>();
+        HotfixContractIndex? manifest = null;
+        var startupHooks = new List<(Type Type, MethodInfo? Actors, MethodInfo? Services)>();
 
         foreach (var assembly in assemblies
                      .Distinct()
                      .OrderBy(static assembly => assembly.FullName, StringComparer.Ordinal))
         {
             Type[] assemblyTypes;
+            HotfixContractIndex? index;
             try
             {
-                assemblyTypes = assembly.GetTypes();
+                index = HotfixContractIndex.Read(assembly, out assemblyTypes);
+                if (assemblies.Count == 1) manifest = index;
             }
             catch (ReflectionTypeLoadException exception)
             {
@@ -80,6 +89,13 @@ public static class HotfixBehaviorScanner
                 continue;
             }
 
+            catch (Exception exception) when (exception is InvalidOperationException or CustomAttributeFormatException
+                or TypeLoadException or FileLoadException or FileNotFoundException or AmbiguousMatchException or ArgumentException)
+            {
+                diagnostics.Add($"Cannot read Hotfix manifest from '{assembly.FullName}': {exception.Message}");
+                continue;
+            }
+
             foreach (var type in assemblyTypes.OrderBy(static type => type.FullName, StringComparer.Ordinal))
             {
                 if (included is not null && !included.Contains(type))
@@ -87,11 +103,11 @@ public static class HotfixBehaviorScanner
                     continue;
                 }
 
-                scanTypes.Add(type);
+                scanTypes.Add((type, index));
             }
         }
 
-        var startupConflicts = scanTypes
+        var startupConflicts = scanTypes.Select(item => item.Type)
             .Where(IsHotfixStartupType)
             .GroupBy(static type => type.Assembly)
             .Select(static group => new
@@ -109,7 +125,7 @@ public static class HotfixBehaviorScanner
                 $"Hotfix assembly '{conflict.Assembly.FullName}' declares multiple [{GetAttributeName(typeof(HotfixStartupAttribute))}] composition roots; at most one is allowed: {typeNames}.");
         }
 
-        foreach (var type in scanTypes)
+        foreach (var (type, index) in scanTypes)
         {
             var behaviorActorType = GetHotfixBehaviorActorType(type);
             if (behaviorActorType is not null)
@@ -126,7 +142,7 @@ public static class HotfixBehaviorScanner
                 }
 
                 ScanBehaviorType(
-                    type,
+                    index, type,
                     behaviorActorType,
                     methods,
                     actorMethods,
@@ -134,9 +150,9 @@ public static class HotfixBehaviorScanner
                     diagnostics,
                     keys,
                     actorMethodKeys);
-                ScanActorTimerMethods(type, behaviorActorType, timerMethods, diagnostics, timerMethodKeys);
+                ScanActorTimerMethods(index, type, behaviorActorType, timerMethods, diagnostics, timerMethodKeys);
             }
-            else if (type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+            else if (index is null && type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
                          BindingFlags.Static | BindingFlags.DeclaredOnly)
                      .Any(method => method.IsDefined(typeof(ActorTimerAttribute), false)))
             {
@@ -144,7 +160,7 @@ public static class HotfixBehaviorScanner
             }
 
             var isStartupType = IsHotfixStartupType(type);
-            if (!isStartupType && HasHotfixStartupMethodAttribute(type))
+            if (index is null && !isStartupType && HasHotfixStartupMethodAttribute(type))
             {
                 var actorsAttribute = GetAttributeName(typeof(HotfixConfigureActorsAttribute));
                 var servicesAttribute = GetAttributeName(typeof(HotfixConfigureServicesAttribute));
@@ -154,15 +170,7 @@ public static class HotfixBehaviorScanner
 
             if (isStartupType && startupConflicts.Length == 0)
             {
-                ScanHotfixStartupType(
-                    type,
-                    actorStartups,
-                    actorPlacements,
-                    startupServices,
-                    diagnostics,
-                    startupActors,
-                    invalidStartupActors,
-                    placementActors);
+                CollectStartupHooks(index, type, startupHooks, diagnostics);
             }
 
             if (TryGetHttpServiceName(type, diagnostics, out var httpServiceName))
@@ -175,14 +183,14 @@ public static class HotfixBehaviorScanner
                 else
                 {
                     ScanHttpServiceType(
-                        type,
+                        index, type,
                         httpServiceName,
                         httpEndpoints,
                         diagnostics);
                 }
             }
 
-            foreach (var serviceBinding in GetHotfixServiceContracts(type, diagnostics))
+            foreach (var serviceBinding in GetHotfixServiceContracts(index, type, diagnostics))
             {
                 var serviceContract = serviceBinding.ContractType;
                 if (!serviceImplementations.TryGetValue(serviceContract, out var implementations))
@@ -192,7 +200,7 @@ public static class HotfixBehaviorScanner
                 }
 
                 implementations.Add(type);
-                ScanServiceType(type, serviceBinding, services, lifecycles, diagnostics, serviceKeys);
+                ScanServiceType(index, type, serviceBinding, services, lifecycles, diagnostics, serviceKeys);
             }
         }
 
@@ -205,6 +213,17 @@ public static class HotfixBehaviorScanner
             {
                 diagnostics.Add($"Hotfix service contract '{contract.FullName}' requires exactly one [HotfixService] or [HotfixLifecycle] implementation; found {count}.");
             }
+        }
+
+        if (diagnostics.Count == 0 && loadContext is not null)
+            diagnostics.AddRange(HotfixDispatchBoundaryValidator.Validate(loadContext, methods, services, timerMethods, lifecycles, actorLifecycles.Keys));
+
+        // Collect declarations for every module before executing any application configuration.
+        if (diagnostics.Count == 0)
+        {
+            foreach (var hooks in startupHooks)
+                InvokeStartupHooks(hooks.Type, hooks.Actors, hooks.Services, actorStartups, actorPlacements,
+                    startupServices, diagnostics, startupActors, invalidStartupActors, placementActors);
         }
 
         return new HotfixBehaviorScanResult(
@@ -221,6 +240,7 @@ public static class HotfixBehaviorScanner
             startupServices,
             diagnostics)
         {
+            Manifest = manifest,
             Lifecycles = lifecycles,
             HttpEndpoints = httpEndpoints
                 .OrderBy(static endpoint => endpoint.Endpoint.Service, StringComparer.OrdinalIgnoreCase)
@@ -255,7 +275,7 @@ public static class HotfixBehaviorScanner
     }
 
     private static void ScanHttpServiceType(
-        Type serviceType,
+        HotfixContractIndex? index, Type serviceType,
         string serviceName,
         List<HotfixHttpEndpointMethodBinding> endpoints,
         List<string> diagnostics)
@@ -276,7 +296,7 @@ public static class HotfixBehaviorScanner
         }
 
         var routeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var methods = serviceType.GetMethods(
+        var methods = index?.Methods(serviceType, HotfixEntryKind.Http) ?? serviceType.GetMethods(
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly);
         var handlerCount = 0;
         foreach (var method in methods)
@@ -369,15 +389,9 @@ public static class HotfixBehaviorScanner
                 HasAttribute(method, typeof(HotfixConfigureServicesAttribute)));
     }
 
-    private static void ScanHotfixStartupType(
-        Type startupType,
-        List<ActorStartupDeclaration> actorStartups,
-        List<ActorPlacementDeclaration> actorPlacements,
-        List<ServiceDescriptor> startupServices,
-        List<string> diagnostics,
-        HashSet<Type> startupActors,
-        HashSet<Type> invalidStartupActors,
-        HashSet<Type> placementActors)
+    private static void CollectStartupHooks(
+        HotfixContractIndex? index, Type startupType,
+        List<(Type, MethodInfo?, MethodInfo?)> hooks, List<string> diagnostics)
     {
         if (!startupType.IsVisible || !startupType.IsAbstract || !startupType.IsSealed || startupType.ContainsGenericParameters)
         {
@@ -387,18 +401,28 @@ public static class HotfixBehaviorScanner
 
         var diagnosticCount = diagnostics.Count;
         var actorsMethod = ResolveHotfixStartupMethod(
-            startupType,
+            index, HotfixEntryKind.ConfigureActors, startupType,
             typeof(HotfixConfigureActorsAttribute),
             typeof(ActorHostBuilder),
             diagnostics);
         var servicesMethod = ResolveHotfixStartupMethod(
-            startupType,
+            index, HotfixEntryKind.ConfigureServices, startupType,
             typeof(HotfixConfigureServicesAttribute),
             typeof(IServiceCollection),
             diagnostics);
-        // Validate both declarations before executing either user configuration method.
-        if (diagnostics.Count != diagnosticCount) return;
+        if (diagnostics.Count == diagnosticCount) hooks.Add((startupType, actorsMethod, servicesMethod));
+    }
 
+    private static void InvokeStartupHooks(
+        Type startupType, MethodInfo? actorsMethod, MethodInfo? servicesMethod,
+        List<ActorStartupDeclaration> actorStartups,
+        List<ActorPlacementDeclaration> actorPlacements,
+        List<ServiceDescriptor> startupServices,
+        List<string> diagnostics,
+        HashSet<Type> startupActors,
+        HashSet<Type> invalidStartupActors,
+        HashSet<Type> placementActors)
+    {
         if (actorsMethod is not null)
         {
             var builder = new ActorHostBuilder();
@@ -445,12 +469,12 @@ public static class HotfixBehaviorScanner
     }
 
     private static MethodInfo? ResolveHotfixStartupMethod(
-        Type startupType,
+        HotfixContractIndex? index, HotfixEntryKind kind, Type startupType,
         Type attributeType,
         Type parameterType,
         List<string> diagnostics)
     {
-        var methods = startupType
+        var methods = index?.Methods(startupType, kind).ToArray() ?? startupType
             .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
             .Where(method => HasAttribute(method, attributeType))
             .ToArray();
@@ -568,7 +592,7 @@ public static class HotfixBehaviorScanner
     }
 
     private static IReadOnlyList<HotfixServiceBindingDescriptor> GetHotfixServiceContracts(
-        Type type,
+        HotfixContractIndex? index, Type type,
         List<string> diagnostics)
     {
         var service = type.GetCustomAttribute<HotfixServiceAttribute>();
@@ -583,9 +607,9 @@ public static class HotfixBehaviorScanner
         if (service is not null)
             return [new HotfixServiceBindingDescriptor(service.ContractType, HotfixServiceBindingKind.Service)];
         if (lifecycle is null) return [];
-        var contracts = type.GetInterfaces()
+        var contracts = (index?.LifecycleContracts(type) ?? type.GetInterfaces()
             .Where(contract => LifecycleContractMethods(contract).Any(method =>
-                method.GetParameters().Any(parameter => IsLifecycleCall(parameter.ParameterType))))
+                method.GetParameters().Any(parameter => IsLifecycleCall(parameter.ParameterType)))))
             .OrderBy(contract => contract.FullName, StringComparer.Ordinal)
             .Select(contract => new HotfixServiceBindingDescriptor(contract, HotfixServiceBindingKind.Lifecycle))
             .ToArray();
@@ -601,7 +625,7 @@ public static class HotfixBehaviorScanner
         type.IsGenericType && type.GetGenericTypeDefinition() == typeof(HotfixLifecycleCall<>);
 
     private static void ScanBehaviorType(
-        Type behaviorType,
+        HotfixContractIndex? index, Type behaviorType,
         Type stateType,
         List<HotfixMethodBinding> methods,
         List<HotfixActorMethodDescriptor> actorMethods,
@@ -621,33 +645,17 @@ public static class HotfixBehaviorScanner
         {
             if (isActorBehavior)
             {
-                ScanActorLifecycleMethods(behaviorType, stateType, actorLifecycles, diagnostics);
+                ScanActorLifecycleMethods(index, behaviorType, stateType, actorLifecycles, diagnostics);
             }
             else
             {
                 RejectActorLifecycleMethodsOnNonActorBehavior(behaviorType, stateType, diagnostics);
             }
 
-            foreach (var method in behaviorType.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            var candidates = index?.Methods(behaviorType, HotfixEntryKind.Actor)
+                ?? LegacyBehaviorMethods(behaviorType, isActorBehavior, diagnostics);
+            foreach (var method in candidates)
             {
-                if (method.IsDefined(typeof(ActorTimerAttribute), false)) continue;
-                var isIgnored = isActorBehavior && method.IsDefined(
-                    typeof(Lakona.Game.Server.Actors.ActorIgnoreAttribute),
-                    inherit: false);
-                var hasExplicitWireName = isActorBehavior && method.CustomAttributes.Any(static candidate =>
-                    candidate.AttributeType == typeof(Lakona.Game.Server.Actors.ActorMethodAttribute));
-                if (isIgnored && hasExplicitWireName)
-                {
-                    diagnostics.Add(
-                        $"Hotfix behavior method '{behaviorType.FullName}.{method.Name}' cannot declare both [ActorMethod] and [ActorIgnore].");
-                    continue;
-                }
-
-                if (isIgnored)
-                {
-                    continue;
-                }
-
                 var parameters = method.GetParameters();
                 if (parameters.Length == 0 || parameters[0].ParameterType != stateType)
                 {
@@ -691,7 +699,7 @@ public static class HotfixBehaviorScanner
 
                 if (isActorBehavior)
                 {
-                    ScanActorApiMethod(behaviorType, stateType, method, actorMethods, diagnostics, actorMethodKeys);
+                    ScanActorApiMethod(index?.Entry(method), behaviorType, stateType, method, actorMethods, diagnostics, actorMethodKeys);
                 }
             }
         }
@@ -704,13 +712,33 @@ public static class HotfixBehaviorScanner
         }
     }
 
+    private static IEnumerable<MethodInfo> LegacyBehaviorMethods(Type behavior, bool actor, List<string> diagnostics)
+    {
+        foreach (var method in behavior.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+        {
+            if (method.IsSpecialName || method.IsDefined(typeof(ActorTimerAttribute), false)) continue;
+            if (actor && method.IsDefined(typeof(Actors.ActorIgnoreAttribute), false))
+            {
+                if (method.IsDefined(typeof(Actors.ActorMethodAttribute), false))
+                    diagnostics.Add($"Hotfix behavior method '{behavior.FullName}.{method.Name}' cannot declare both [ActorMethod] and [ActorIgnore].");
+                continue;
+            }
+            if (actor && (method.IsDefined(typeof(ActorStartAttribute), false) || method.IsDefined(typeof(ActorStopAttribute), false)))
+                continue;
+            yield return method;
+        }
+    }
+
     private static void ScanActorLifecycleMethods(
-        Type behaviorType,
+        HotfixContractIndex? index, Type behaviorType,
         Type actorType,
         Dictionary<Type, ActorLifecycleMethods> actorLifecycles,
         List<string> diagnostics)
     {
-        foreach (var method in behaviorType.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+        var candidates = index is null
+            ? behaviorType.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            : index.Methods(behaviorType, HotfixEntryKind.ActorStart).Concat(index.Methods(behaviorType, HotfixEntryKind.ActorStop));
+        foreach (var method in candidates)
         {
             var isStart = method.IsDefined(typeof(ActorStartAttribute), inherit: false);
             var isStop = method.IsDefined(typeof(ActorStopAttribute), inherit: false);
@@ -807,7 +835,7 @@ public static class HotfixBehaviorScanner
     }
 
     private static void ScanActorApiMethod(
-        Type behaviorType,
+        HotfixEntryAttribute? entry, Type behaviorType,
         Type actorType,
         MethodInfo method,
         List<HotfixActorMethodDescriptor> actorMethods,
@@ -846,21 +874,21 @@ public static class HotfixBehaviorScanner
             return;
         }
 
-        var actorTypeIdentity = HotfixActorApiMetadata.CreateTypeIdentity(actorType);
-        var requestTypeIdentity = HotfixActorApiMetadata.CreateTypeIdentity(requestType);
-        var resultTypeIdentity = resultType is null
-            ? HotfixActorApiMetadata.VoidResultType
-            : HotfixActorApiMetadata.CreateTypeIdentity(resultType);
-        if (!TryResolveActorMethodWireName(method, diagnostics, out var wireName))
+        string wireName;
+        string methodKey;
+        if (entry is not null)
         {
-            return;
+            wireName = entry.WireName!;
+            methodKey = entry.ActorKey!;
         }
-
-        var methodKey = HotfixActorApiMetadata.CreateMethodKey(
-            actorTypeIdentity,
-            wireName,
-            requestTypeIdentity,
-            resultTypeIdentity);
+        else
+        {
+            if (!TryResolveActorMethodWireName(method, diagnostics, out wireName)) return;
+            methodKey = HotfixActorApiMetadata.CreateMethodKey(
+                HotfixActorApiMetadata.CreateTypeIdentity(actorType), wireName,
+                HotfixActorApiMetadata.CreateTypeIdentity(requestType),
+                resultType is null ? HotfixActorApiMetadata.VoidResultType : HotfixActorApiMetadata.CreateTypeIdentity(resultType));
+        }
 
         if (!actorMethodKeys.Add(methodKey))
         {
@@ -875,7 +903,7 @@ public static class HotfixBehaviorScanner
             wireName,
             requestType,
             resultType,
-            method));
+            method, entry?.ActorId));
     }
 
     private static bool TryResolveActorMethodWireName(
@@ -905,10 +933,10 @@ public static class HotfixBehaviorScanner
         return false;
     }
 
-    private static void ScanActorTimerMethods(Type behaviorType, Type actorType,
+    private static void ScanActorTimerMethods(HotfixContractIndex? index, Type behaviorType, Type actorType,
         List<HotfixTimerMethodDescriptor> timerMethods, List<string> diagnostics, HashSet<string> keys)
     {
-        foreach (var method in behaviorType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic |
+        foreach (var method in index?.Methods(behaviorType, HotfixEntryKind.Timer) ?? behaviorType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic |
                      BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
         {
             if (!method.IsDefined(typeof(ActorTimerAttribute), false)) continue;
@@ -994,7 +1022,7 @@ public static class HotfixBehaviorScanner
     }
 
     private static void ScanServiceType(
-        Type serviceType,
+        HotfixContractIndex? manifest, Type serviceType,
         HotfixServiceBindingDescriptor binding,
         List<HotfixServiceMethodBinding> services,
         List<HotfixLifecycleBinding> lifecycles,
@@ -1014,7 +1042,9 @@ public static class HotfixBehaviorScanner
             return;
         }
 
-        var publicDeclaredMethods = serviceType.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly);
+        var publicDeclaredMethods = manifest?.Methods(serviceType, HotfixEntryKind.Rpc)
+            ?? serviceType.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+                .Where(method => !method.IsSpecialName).ToArray();
         if (publicDeclaredMethods.Any(static method => method.IsStatic && !IsDisposalMethod(method)))
         {
             diagnostics.Add($"Hotfix service '{serviceType.FullName}' must expose instance entry methods only.");
@@ -1033,6 +1063,13 @@ public static class HotfixBehaviorScanner
         }
 
         var implementedMethodIds = new HashSet<int>();
+        var contractMethods = contractType.GetMethods();
+        var byId = new Dictionary<int, MethodInfo>();
+        foreach (var member in contractMethods)
+        {
+            if (TryGetServiceMethodId(member, out var id) && !byId.TryAdd(id, member))
+                diagnostics.Add($"Duplicate stable RPC method id {id} on '{contractType.FullName}'.");
+        }
         foreach (var method in publicDeclaredMethods.Where(static method => !method.IsStatic))
         {
             if (IsDisposalMethod(method))
@@ -1062,35 +1099,36 @@ public static class HotfixBehaviorScanner
             var returnType = method.ReturnType == typeof(ValueTask)
                 ? typeof(ValueTask)
                 : method.ReturnType.GetGenericArguments()[0];
-            var parameterTypes = parameters.Select(static parameter => parameter.ParameterType).ToArray();
-            if (!IsSupportedInstanceCallParameter(parameterTypes[0]))
+            var callType = parameters[0].ParameterType;
+            if (!TryGetServiceCallRequestType(callType, out var requestType))
             {
                 diagnostics.Add($"Hotfix service method '{serviceType.FullName}.{method.Name}' must use a generated service call context implementing IHotfixServiceCall<TRequest>.");
                 continue;
             }
 
-            var contractParameterTypes = new Type[parameterTypes.Length];
-            var invalidParameter = false;
-            for (var index = 0; index < parameterTypes.Length; index++)
+            MethodInfo? contractMethod;
+            int methodId;
+            if (manifest is not null)
             {
-                if (!TryGetContractParameterType(serviceType, method, parameterTypes[index], diagnostics, out var contractParameterType))
+                methodId = manifest.Entry(method).RpcMethodId;
+                // Only the stable interface can have changed since compilation. Bind by
+                // ID and verify the loaded signature before accepting the candidate.
+                if (!byId.TryGetValue(methodId, out contractMethod) || contractMethod.Name != method.Name ||
+                    contractMethod.GetParameters() is not [{ ParameterType: var expected }] || expected != requestType)
                 {
-                    invalidParameter = true;
-                    break;
+                    diagnostics.Add($"Hotfix manifest method '{serviceType.FullName}.{method.Name}' does not match '{contractType.FullName}' RPC method id {methodId} with request '{requestType}'.");
+                    continue;
                 }
-
-                contractParameterTypes[index] = contractParameterType;
             }
-
-            if (invalidParameter)
+            else
             {
-                continue;
-            }
-
-            var contractMethod = ResolveContractMethod(contractType, method, contractParameterTypes, diagnostics);
-            if (contractMethod is null)
-            {
-                continue;
+                contractMethod = ResolveContractMethod(contractType, method, requestType, diagnostics);
+                if (contractMethod is null) continue;
+                if (!TryGetServiceMethodId(contractMethod, out methodId))
+                {
+                    diagnostics.Add($"Hotfix service method '{serviceType.FullName}.{method.Name}' maps to contract method '{contractType.FullName}.{contractMethod.Name}' without a stable method id attribute.");
+                    continue;
+                }
             }
 
             if (method.ReturnType != contractMethod.ReturnType)
@@ -1100,31 +1138,20 @@ public static class HotfixBehaviorScanner
                 continue;
             }
 
-            if (!TryGetServiceMethodId(contractMethod, out var methodId))
-            {
-                diagnostics.Add($"Hotfix service method '{serviceType.FullName}.{method.Name}' maps to contract method '{contractType.FullName}.{contractMethod.Name}' without a stable method id attribute.");
-                continue;
-            }
-
+            Type[] parameterTypes = [callType];
             var key = HotfixDispatch.CreateServiceKey(contractType, methodId, returnType, parameterTypes);
-            if (!serviceKeys.Add(key))
+            if (!implementedMethodIds.Add(methodId) || !serviceKeys.Add(key))
             {
                 diagnostics.Add($"Duplicate hotfix service method key '{key}'.");
                 continue;
             }
 
             services.Add(new HotfixServiceMethodBinding(key, methodId, method, serviceType, contractType, returnType, parameterTypes));
-            implementedMethodIds.Add(methodId);
         }
 
-        foreach (var contractMethod in contractType.GetMethods())
+        foreach (var (methodId, contractMethod) in byId)
         {
-            if (!TryGetServiceMethodId(contractMethod, out var methodId)
-                || implementedMethodIds.Contains(methodId))
-            {
-                continue;
-            }
-
+            if (implementedMethodIds.Contains(methodId)) continue;
             diagnostics.Add(
                 $"Hotfix service '{serviceType.FullName}' does not implement required contract method '{contractType.FullName}.{contractMethod.Name}' with stable method id {methodId}.");
         }
@@ -1198,29 +1225,6 @@ public static class HotfixBehaviorScanner
             method.GetParameters().Length == 0;
     }
 
-    private static bool IsSupportedInstanceCallParameter(
-        Type parameterType)
-    {
-        if (typeof(IHotfixCallContext).IsAssignableFrom(parameterType))
-        {
-            return true;
-        }
-
-        if (!parameterType.IsGenericType)
-        {
-            return false;
-        }
-
-        var genericDefinition = parameterType.GetGenericTypeDefinition();
-        if (genericDefinition.Namespace != "Lakona.Game.Server.Hotfix")
-        {
-            return false;
-        }
-
-        var name = genericDefinition.Name;
-        return name is "HotfixServiceCall`1";
-    }
-
     private static bool TryGetServiceMethodId(MethodInfo method, out int methodId)
     {
         var rpcMethod = method.GetCustomAttribute<RpcMethodAttribute>();
@@ -1252,49 +1256,6 @@ public static class HotfixBehaviorScanner
         return false;
     }
 
-    private static bool TryGetContractParameterType(
-        Type serviceType,
-        MethodInfo method,
-        Type parameterType,
-        List<string> diagnostics,
-        out Type contractParameterType)
-    {
-        contractParameterType = parameterType;
-        if (TryGetServiceCallRequestType(parameterType, out var requestType))
-        {
-            contractParameterType = requestType;
-            return true;
-        }
-
-        if (!parameterType.IsGenericType)
-        {
-            return true;
-        }
-
-        var genericDefinition = parameterType.GetGenericTypeDefinition();
-        if (genericDefinition.Namespace != "Lakona.Game.Server.Hotfix")
-        {
-            return true;
-        }
-
-        var name = genericDefinition.Name;
-        var isServiceCall = name is "HotfixServiceCall`1";
-        var isLifecycleCall = name is "HotfixLifecycleCall`1";
-        if (!isServiceCall && !isLifecycleCall)
-        {
-            return true;
-        }
-
-        if (!isServiceCall)
-        {
-            diagnostics.Add($"Hotfix service method '{serviceType.FullName}.{method.Name}' must use a generated service call context implementing IHotfixServiceCall<TRequest>.");
-            return false;
-        }
-
-        contractParameterType = parameterType.GetGenericArguments()[0];
-        return true;
-    }
-
     private static bool TryGetServiceCallRequestType(Type parameterType, out Type requestType)
     {
         if (parameterType.IsGenericType &&
@@ -1323,17 +1284,12 @@ public static class HotfixBehaviorScanner
     private static MethodInfo? ResolveContractMethod(
         Type contractType,
         MethodInfo serviceMethod,
-        IReadOnlyList<Type> parameterTypes,
+        Type requestType,
         List<string> diagnostics)
     {
         var matches = contractType.GetMethods()
-            .Where(method => string.Equals(method.Name, serviceMethod.Name, StringComparison.Ordinal))
-            .Where(method =>
-            {
-                var parameters = method.GetParameters();
-                return parameters.Length == parameterTypes.Count &&
-                       parameters.Zip(parameterTypes).All(pair => pair.First.ParameterType == pair.Second);
-            })
+            .Where(method => method.Name == serviceMethod.Name &&
+                method.GetParameters() is [{ ParameterType: var parameter }] && parameter == requestType)
             .ToArray();
 
         if (matches.Length == 1)

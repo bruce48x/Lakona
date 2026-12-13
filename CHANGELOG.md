@@ -4,12 +4,12 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
-## 2026-12-13 — Project startup and reproducible Unity samples
+## 2026-12-13 — Hotfix contract discovery and reproducible game projects
 
-**Key releases:** `Lakona.Tool 0.43.148`, `Lakona.Hub 0.18.39` and `Lakona.Rpc.Transport.Kcp 0.11.70`.
+**Key releases:** `Lakona.Game.Server 0.54.21`, `Lakona.Tool 0.43.149`, `Lakona.Hub 0.18.40` and `Lakona.Rpc.Transport.Kcp 0.11.70`.
 
-- Unity, Tuanjie and Godot starters separate login from gameplay. `lakona-tool run` starts the server with live Hotfix tuning.
-- Five Unity samples restore source-matched packages from manifests. Generated projects keep a complete dependency snapshot.
+- Hotfix builds embed a versioned contract manifest and report missing or mismatched RPC implementations at compile time. The host binds generated Actor IDs and still accepts legacy DLLs.
+- Unity, Tuanjie and Godot starters separate login from gameplay. `lakona-tool run` starts the server with live Hotfix tuning. Five Unity samples restore source-matched packages from manifests. Generated projects keep a complete dependency snapshot.
 - The Windows KCP listener keeps accepting players after a client exits. The generated arena pauses when the last player disconnects and releases offline player state when the session expires.
 
 ## 2026-12-08 — RPC service selection in new projects
