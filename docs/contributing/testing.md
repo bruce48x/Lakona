@@ -3,7 +3,7 @@
 Tests must protect runtime contracts rather than mirror implementation details.
 
 Bootstrapper integration tests build through the production `BuildAsync`
-pipeline. They may supply application assemblies, a temporary Hotfix base
+pipeline. They may supply the ServerApp assembly, a temporary Hotfix base
 directory, and endpoint test doubles; do not maintain a second startup or
 readiness composition in production code solely for tests. Hotfix composition
 tests call the shared internal composition boundary or load a real fixture
@@ -89,7 +89,7 @@ runner's synchronization context.
 
 ## Full application host tests
 
-Use the public `LakonaGameServer.BuildAsync` entry point (Game.Server 0.53.14+)
+Use the public `LakonaGameServer.BuildAsync` entry point (Game.Server 0.56.0+)
 when a test needs production App discovery, full Hotfix DLL scanning/loading,
 component startup, readiness and listeners. Do not reflect into the internal
 bootstrapper or `BuildAsyncForTesting`.
@@ -103,7 +103,7 @@ var host = await LakonaGameServer.BuildAsync(
             configuration.AddInMemoryCollection(testConfiguration));
         builder.AddServices(services => services.AddSingleton(testDatabase));
     },
-    applicationAssemblies: new[] { typeof(AppMarker).Assembly },
+    applicationAssembly: typeof(AppMarker).Assembly,
     baseDirectory: testDeploymentDirectory);
 try
 {
@@ -127,12 +127,13 @@ finally
 `testConfiguration` supplies isolated node identity, roles, Membership and listener
 ports. `testDeploymentDirectory` contains the normal Hotfix artifact layout
 (for example `hotfix/Server.Hotfix.dll` with the development watcher configured).
-The explicit assemblies are stable App assemblies, not Hotfix or the entire test
-runner assembly. The directory is the artifact base, not a process working-directory
-override. Build does not start the host; the caller owns its lifetime. This API
+Choose a type in the stable ServerApp assembly for `AppMarker`. The selected
+assembly must own the application marker referenced by the Hotfix DLL.
+The directory sets the artifact base and leaves the working directory unchanged.
+The caller starts the host and manages its lifetime. This API
 does not automatically provision databases or choose free ports.
 
-The overload without explicit assemblies uses normal production discovery.
+The overload without an explicit assembly uses the entry assembly.
 Both overloads share the same build pipeline as `RunAsync`. For a complete runnable
 fixture covering nested initialization, existing activation reuse, failed-start
 rollback and retry, see

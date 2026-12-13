@@ -4,12 +4,13 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
-## 2026-12-14 — Required Hotfix contract manifest
+## 2026-12-14 — Required Hotfix manifests and explicit App contracts
 
-**Key releases:** `Lakona.Game.Server 0.55.0`, `Lakona.Tool 0.43.150` and `Lakona.Hub 0.18.41`.
+**Key releases:** `Lakona.Game.Server 0.56.0`, `Lakona.Rpc.Core 0.16.13`, `Lakona.Game.Testing 0.3.110`, `Lakona.Tool 0.43.151` and `Lakona.Hub 0.18.42`.
 
-- **Breaking change.** The host requires a compiler-generated manifest for every Hotfix DLL. Rebuild App and Hotfix together before upgrading. A rejected reload keeps the active generation running.
-- The host reads required RPC services directly from App metadata. Custom hosts pass `requiredServiceContracts` in place of the removed `IHotfixRequiredServiceContracts` provider. The obsolete Actor metadata keys and runtime method-key builder were removed.
+- **Breaking change.** Declare each shared RPC assembly with `[RpcContractAssembly]` and rebuild App and Hotfix together. The host requires a compiler-generated manifest paired with its ServerApp. A rejected reload keeps the active generation running.
+- RPC binders and Hotfix proxies share the App's contract selection. Embedded hosts pass one App assembly to `BuildAsync`. Custom hosts pass `requiredServiceContracts` in place of the removed `IHotfixRequiredServiceContracts` provider.
+- In-process cluster tests validate the file-backed Hotfix DLL against the same App requirements and collectible type boundaries as the production host.
 
 ## 2026-12-13 — Hotfix contract discovery and reproducible game projects
 

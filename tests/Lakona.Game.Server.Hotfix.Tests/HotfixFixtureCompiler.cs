@@ -1,4 +1,5 @@
 using System.Reflection;
+using Lakona.Testing.Compilation;
 using System.Runtime.Loader;
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Hotfix.Generators;
@@ -20,23 +21,23 @@ internal static class HotfixFixtureCompiler
 
     internal static Compilation Generate(CSharpCompilation compilation, out Diagnostic[] errors)
     {
-        CSharpGeneratorDriver.Create([new HotfixGenerator().AsSourceGenerator()], optionsProvider: new HotfixOptions())
-            .RunGeneratorsAndUpdateCompilation(compilation, out var generated, out var diagnostics);
+        CSharpGeneratorDriver.Create([new HotfixGenerator().AsSourceGenerator()], optionsProvider: new ProjectOptions("Hotfix"))
+            .RunGeneratorsAndUpdateCompilation(compilation.WithTestApplication(), out var generated, out var diagnostics);
         errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
         return generated;
     }
 
-    internal sealed class HotfixOptions : AnalyzerConfigOptionsProvider
+    internal sealed class ProjectOptions(string role) : AnalyzerConfigOptionsProvider
     {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new Role();
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Role(role);
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
 
-        private sealed class Role : AnalyzerConfigOptions
+        private sealed class Role(string role) : AnalyzerConfigOptions
         {
             public override bool TryGetValue(string key, out string value)
             {
-                value = "Hotfix";
+                value = role;
                 return key == "build_property.LakonaProjectRole";
             }
         }

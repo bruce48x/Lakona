@@ -11,13 +11,13 @@ using Lakona.Game.Server.Hotfix.Abstractions;
 using Lakona.Game.Server.Hotfix.Timers;
 using Lakona.Game.Server.Hotfix.Dispatch;
 using Lakona.Game.Server.Hotfix.Loading;
+using Lakona.Game.Server.Hotfix.Scanning;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Server.Hotfix.Leaderboard;
 using Server.Hotfix.Matchmaking;
 using Server.Hotfix.Rooms;
 using Server.Hotfix.Users;
-using Shared.Gameplay;
 
 namespace Agar.Unity.Tests;
 
@@ -69,12 +69,7 @@ internal static class TestHotfix
         CancellationToken cancellationToken)
     {
         // Dispatch-path tests need the current hotfix provider; unload/ALC lifetime is covered outside this helper.
-        var hotfixAssemblyPath = FindHotfixAssemblyPath();
-        var source = new CurrentDirectoryHotfixAssemblySource(
-            Path.GetDirectoryName(hotfixAssemblyPath)!,
-            Path.GetFileName(hotfixAssemblyPath));
-        var manager = new HotfixManager(source, HostAssemblyNames(), rootServices: rootServices);
-
+        var manager = CreateManager(rootServices);
         var reload = await manager.ReloadAsync(cancellationToken).ConfigureAwait(false);
         if (!reload.Succeeded)
         {
@@ -86,48 +81,22 @@ internal static class TestHotfix
         return runtime;
     }
 
-    public static string FindHotfixAssemblyPath(
-        string assemblyFileName = "Server.Hotfix.dll",
-        string hotfixProjectDirectoryName = "Hotfix")
+    private static readonly HotfixApplicationContract Application =
+        HotfixApplicationContract.FromApp(typeof(UserActor).Assembly);
+
+    public static HotfixContractIndex ReadManifest() =>
+        HotfixContractIndex.Read(typeof(PostgresUserStore).Assembly, Application);
+
+    public static HotfixManager CreateManager(IServiceProvider rootServices) =>
+        new(Application, CreateSource(), rootServices);
+
+    public static void Register(IServiceCollection services) =>
+        services.AddLakonaGameHotfix(CreateSource(), Application);
+
+    private static CurrentDirectoryHotfixAssemblySource CreateSource()
     {
-        var directCandidate = Path.Combine(AppContext.BaseDirectory, assemblyFileName);
-        if (File.Exists(directCandidate))
-        {
-            return directCandidate;
-        }
-
-        var root = FindRepositoryRoot();
-        var configuration = GetConfigurationName();
-        var candidates = new[]
-        {
-            Path.Combine(root, "samples", "Game.Unity.Agar", "Server", hotfixProjectDirectoryName, "bin", configuration, "net10.0", assemblyFileName),
-            Path.Combine(root, "samples", "Game.Unity.Agar", "Server", hotfixProjectDirectoryName, "bin", "Debug", "net10.0", assemblyFileName),
-            Path.Combine(root, "samples", "Game.Unity.Agar", "Server", hotfixProjectDirectoryName, "bin", "Release", "net10.0", assemblyFileName)
-        };
-
-        foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        throw new FileNotFoundException(
-            $"Could not locate {assemblyFileName}. Checked:{Environment.NewLine}{string.Join(Environment.NewLine, candidates.Prepend(directCandidate))}",
-            assemblyFileName);
-    }
-
-    public static string[] HostAssemblyNames()
-    {
-        return
-        [
-            typeof(ArenaSimulation).Assembly.GetName().Name!,
-            typeof(UserActor).Assembly.GetName().Name!,
-            typeof(Lakona.Game.Cluster.NodeId).Assembly.GetName().Name!,
-            typeof(Lakona.Game.Server.ILakonaGameServer).Assembly.GetName().Name!,
-            typeof(HotfixManager).Assembly.GetName().Name!
-        ];
+        var path = typeof(PostgresUserStore).Assembly.Location;
+        return new CurrentDirectoryHotfixAssemblySource(Path.GetDirectoryName(path)!, Path.GetFileName(path));
     }
 
     public static ValueTask<RoomSettlementResult> CreateRoomAsync(
@@ -183,15 +152,6 @@ internal static class TestHotfix
                 "Diagnostics:",
                 string.Join(Environment.NewLine, reload.Diagnostics)
             });
-    }
-
-    private static string GetConfigurationName()
-    {
-#if DEBUG
-        return "Debug";
-#else
-        return "Release";
-#endif
     }
 }
 

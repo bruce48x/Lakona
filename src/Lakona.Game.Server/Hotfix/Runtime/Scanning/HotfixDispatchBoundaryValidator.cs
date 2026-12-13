@@ -23,12 +23,12 @@ internal static class HotfixDispatchBoundaryValidator
         foreach (var binding in lifecycles)
         {
             var key = binding.ContractType.FullName ?? binding.ContractType.Name;
-            ValidateLifecycleType(hotfixContext, binding.ContractType, key, diagnostics);
+            ValidateType(hotfixContext, binding.ContractType, key, diagnostics);
             foreach (var method in binding.ContractType.GetInterfaces().Append(binding.ContractType).SelectMany(type => type.GetMethods()))
             {
-                ValidateLifecycleType(hotfixContext, method.ReturnType, key, diagnostics);
+                ValidateType(hotfixContext, method.ReturnType, key, diagnostics);
                 foreach (var parameter in method.GetParameters())
-                    ValidateLifecycleType(hotfixContext, parameter.ParameterType, key, diagnostics);
+                    ValidateType(hotfixContext, parameter.ParameterType, key, diagnostics);
             }
         }
         foreach (var binding in methods)
@@ -69,21 +69,17 @@ internal static class HotfixDispatchBoundaryValidator
         return diagnostics;
     }
 
-    private static void ValidateLifecycleType(AssemblyLoadContext context, Type type, string key, List<string> diagnostics)
-    {
-        ValidateType(context, type, key, diagnostics);
-        if (type.HasElementType)
-            ValidateLifecycleType(context, type.GetElementType()!, key, diagnostics);
-        foreach (var argument in type.GenericTypeArguments)
-            ValidateLifecycleType(context, argument, key, diagnostics);
-    }
-
     private static void ValidateType(
         AssemblyLoadContext hotfixContext,
         Type type,
         string methodKey,
         List<string> diagnostics)
     {
+        if (type.HasElementType)
+            ValidateType(hotfixContext, type.GetElementType()!, methodKey, diagnostics);
+        foreach (var argument in type.GenericTypeArguments)
+            ValidateType(hotfixContext, argument, methodKey, diagnostics);
+
         if (type == typeof(void) || type.Assembly == typeof(object).Assembly)
         {
             return;

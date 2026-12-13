@@ -16,12 +16,14 @@ public sealed partial class LakonaRpcSourceGenerator
         private const string HotfixRole = "Hotfix";
 
         private GeneratorOptions(
+            bool isServerApp,
             bool generateClient,
             bool generateServer,
             bool generateGameClient,
             string clientNamespace,
             string serverNamespace)
         {
+            IsServerApp = isServerApp;
             GenerateClient = generateClient;
             GenerateServer = generateServer;
             GenerateGameClient = generateGameClient;
@@ -29,6 +31,7 @@ public sealed partial class LakonaRpcSourceGenerator
             ServerNamespace = serverNamespace;
         }
 
+        public bool IsServerApp { get; }
         public bool GenerateClient { get; }
         public bool GenerateServer { get; }
         public bool GenerateGameClient { get; }
@@ -51,6 +54,7 @@ public sealed partial class LakonaRpcSourceGenerator
                 compilation.GetTypeByMetadataName("Lakona.Game.Client.LakonaGameClientCore") is not null;
 
             return new GeneratorOptions(
+                isServerAppProject,
                 generateClient,
                 generateServer,
                 generateGameClient,

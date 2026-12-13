@@ -367,6 +367,7 @@ public sealed class BootstrapperLifecycleTests
                 using Resource = Lakona.Game.Server.Tests.Hosting.BootstrapperLifecycleTests.RegisteredResource;
                 using SnapshotActor = Lakona.Game.Testing.Fixtures.App.BootstrapSnapshotActor;
                 using StartArgs = Lakona.Game.Testing.Fixtures.App.BootstrapStartArgs;
+                [assembly: HotfixApplication(typeof(Lakona.Game.Testing.Fixtures.App.Generated.HotfixApplicationMarker))]
                 [assembly: HotfixManifest(1, 4, typeof(SnapshotBehavior), typeof(ProbeComponent), typeof(Registration))]
                 [assembly: HotfixEntry(typeof(SnapshotBehavior), HotfixEntryKind.ActorStart, "Start", typeof(SnapshotActor), typeof(ActorStartCall<StartArgs>))]
                 [assembly: HotfixEntry(typeof(ProbeComponent), HotfixEntryKind.ComponentConfigureServices, "Register", typeof(IServiceCollection), typeof(IConfiguration))]
@@ -450,7 +451,7 @@ public sealed class BootstrapperLifecycleTests
                     services.AddSingleton(new ClusterBuildTag("lifecycleTest"));
                     configure?.Invoke(services);
                 });
-            }, [typeof(BootstrapSnapshotActor).Assembly], directory);
+            }, typeof(BootstrapSnapshotActor).Assembly, directory);
 
         public ValueTask DisposeAsync()
         {

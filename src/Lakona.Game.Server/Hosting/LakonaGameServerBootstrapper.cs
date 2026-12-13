@@ -9,7 +9,7 @@ using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Guardrails;
 using Lakona.Game.Server.Health;
 using Lakona.Game.Server.Hotfix;
-using Lakona.Game.Server.Hotfix.Abstractions;
+using Lakona.Game.Server.Hotfix.Scanning;
 using Lakona.Game.Server.Hotfix.BuildTag;
 using Lakona.Game.Server.HotfixAdmin;
 using Lakona.Game.Server.Hotfix.Loading;
@@ -20,34 +20,19 @@ namespace Lakona.Game.Server.Hosting;
 
 internal static class LakonaGameServerBootstrapper
 {
-    internal static async Task<IHost> BuildAsync(
-        string[] args,
-        Action<LakonaGameServerBuilder> configure)
-    {
-        return await BuildAsync(
-            args,
-            configure,
-            DiscoverApplicationAssemblies()).ConfigureAwait(false);
-    }
-
-    internal static async Task<IHost> BuildAsyncForTesting(
-        string[] args,
-        Action<LakonaGameServerBuilder> configure,
-        IReadOnlyList<Assembly> applicationAssemblies,
-        string? baseDirectory = null)
-    {
-        return await BuildAsync(args, configure, applicationAssemblies, baseDirectory).ConfigureAwait(false);
-    }
+    internal static Task<IHost> BuildAsync(string[] args, Action<LakonaGameServerBuilder> configure) =>
+        BuildAsync(args, configure, Assembly.GetEntryAssembly()
+            ?? throw new InvalidOperationException("No entry assembly. Pass the ServerApp assembly to LakonaGameServer.BuildAsync."));
 
     internal static async Task<IHost> BuildAsync(
         string[] args,
         Action<LakonaGameServerBuilder> configure,
-        IReadOnlyList<Assembly> applicationAssemblies,
+        Assembly applicationAssembly,
         string? baseDirectory = null)
     {
         baseDirectory ??= AppContext.BaseDirectory;
         ArgumentNullException.ThrowIfNull(configure);
-        ArgumentNullException.ThrowIfNull(applicationAssemblies);
+        var application = HotfixApplicationContract.FromApp(applicationAssembly);
         var builder = CreateApplicationBuilder(args);
 
         var serverBuilder = new LakonaGameServerBuilder(builder);
@@ -57,7 +42,7 @@ internal static class LakonaGameServerBootstrapper
         var runtimeOptions = CreateRuntimeOptions(builder.Configuration);
         builder.Services.AddSingleton(new NodeRoleCatalog(
             runtimeOptions.Node.Roles,
-            DiscoverActorTypes(applicationAssemblies)));
+            DiscoverActorTypes(applicationAssembly)));
 
         // Full startup
         serverBuilder.ApplyLoggingToHostBuilder();
@@ -65,7 +50,7 @@ internal static class LakonaGameServerBootstrapper
 
         builder.Services.AddSingleton(runtimeOptions);
         builder.Services.AddLakonaGameServer(builder.Configuration);
-        builder.Services.AddSingleton(DiscoverRpcServiceCatalog(applicationAssemblies));
+        RegisterApplicationServices(builder.Services, application);
 
         serverBuilder.ApplyServiceRegistrationsToHostBuilder();
 
@@ -80,13 +65,9 @@ internal static class LakonaGameServerBootstrapper
         builder.Services.AddSingleton(clusterOptions);
 
         // Hotfix
-        var hotfixBuildTag = HotfixBuildTag.Get(Assembly.GetEntryAssembly() ?? typeof(LakonaGameServer).Assembly);
+        var hotfixBuildTag = HotfixBuildTag.Get(applicationAssembly);
         var hotfixAdminOptions = CreateDefaultHotfixAdminOptions(builder.Configuration, baseDirectory, hotfixBuildTag);
-        var requiredContracts = DiscoverHotfixRequiredServiceContracts(applicationAssemblies);
-        var hostAssemblyNames = GetDefaultHotfixHostAssemblyNames(requiredContracts)
-            .Concat(applicationAssemblies.Select(assembly => assembly.GetName().Name!))
-            .Distinct(StringComparer.Ordinal).ToArray();
-        ConfigureDefaultHotfix(builder.Services, baseDirectory, hotfixAdminOptions, hostAssemblyNames, requiredContracts);
+        ConfigureDefaultHotfix(builder.Services, baseDirectory, hotfixAdminOptions, application);
         builder.Services.AddLakonaGameHotfixAdmin(options => CopyHotfixAdminOptions(hotfixAdminOptions, options));
 
         // Gateway (registers RpcServersHostedService)
@@ -95,7 +76,7 @@ internal static class LakonaGameServerBootstrapper
         var componentRegistration = await HotfixComponentRegistration.PrepareAsync(
             builder.Services, builder.Configuration, runtimeOptions.Node.Roles,
             CreateDefaultHotfixAssemblySource(baseDirectory, hotfixAdminOptions),
-            hostAssemblyNames).ConfigureAwait(false);
+            application.HostAssemblyNames, application).ConfigureAwait(false);
         var hotfixAssemblyPath = componentRegistration.AssemblyPath;
         builder.Services.AddSingleton(_ => componentRegistration);
         builder.Services.Replace(ServiceDescriptor.Singleton(
@@ -103,7 +84,7 @@ internal static class LakonaGameServerBootstrapper
 
         try
         {
-            ComponentStateRegistration.Register(builder.Services, applicationAssemblies);
+            ComponentStateRegistration.Register(builder.Services, [applicationAssembly]);
             ConfigureNodeLifecycle(builder.Services);
             LakonaHttpHosting.Configure(builder, runtimeOptions);
             var app = builder.Build();
@@ -209,88 +190,22 @@ internal static class LakonaGameServerBootstrapper
         return LakonaRpcServiceCatalog.FromTypes(binderTypes);
     }
 
-    internal static LakonaRpcServiceCatalog DiscoverRpcServiceCatalog()
+    internal static void RegisterApplicationServices(IServiceCollection services, HotfixApplicationContract application)
     {
-        return DiscoverRpcServiceCatalog(DiscoverApplicationAssemblies());
-    }
-
-    private static LakonaRpcServiceCatalog DiscoverRpcServiceCatalog(
-        IReadOnlyList<Assembly> applicationAssemblies)
-    {
-        var binderTypes = applicationAssemblies
-            .SelectMany(GetLoadableTypes)
+        LakonaGameGeneratedServiceRegistrationDiscovery.RegisterDiscovered(services, application.Assembly);
+        var binderTypes = application.Assembly.GetTypes()
             .Where(static type => typeof(LakonaRpcServiceBinder).IsAssignableFrom(type)
                 && !type.IsAbstract
                 && !type.IsInterface)
             .OrderBy(static type => type.FullName, StringComparer.Ordinal)
             .ToArray();
 
-        return LakonaRpcServiceCatalog.FromTypes(binderTypes);
+        services.AddSingleton(LakonaRpcServiceCatalog.FromTypes(binderTypes));
     }
 
-    internal static IReadOnlyList<Type> DiscoverHotfixRequiredServiceContracts(IReadOnlyList<Assembly> assemblies) =>
-        assemblies.SelectMany(static assembly => assembly.GetCustomAttributes<HotfixRequiredServiceAttribute>())
-            .Select(static requirement => requirement.Contract)
-            .Distinct()
-            .OrderBy(static type => type.FullName, StringComparer.Ordinal)
-            .ToArray();
-
-    private static IReadOnlyList<Assembly> DiscoverApplicationAssemblies()
+    internal static IReadOnlyList<Type> DiscoverActorTypes(Assembly applicationAssembly)
     {
-        var assemblies = new List<Assembly>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var entryAssembly = Assembly.GetEntryAssembly();
-
-        if (entryAssembly is not null)
-        {
-            AddAssembly(entryAssembly);
-        }
-
-        var entryName = entryAssembly?.GetName().Name ?? "";
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-        {
-            var name = assembly.GetName().Name;
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                continue;
-            }
-
-            if (assembly == typeof(LakonaGameServer).Assembly
-                || (!string.IsNullOrWhiteSpace(entryName)
-                    && name.StartsWith(entryName, StringComparison.OrdinalIgnoreCase)))
-            {
-                AddAssembly(assembly);
-            }
-        }
-
-        return assemblies;
-
-        void AddAssembly(Assembly assembly)
-        {
-            var name = assembly.GetName().Name;
-            if (!string.IsNullOrWhiteSpace(name) && seen.Add(name))
-            {
-                assemblies.Add(assembly);
-            }
-        }
-    }
-
-    private static IEnumerable<Type> GetLoadableTypes(Assembly assembly)
-    {
-        try
-        {
-            return assembly.GetTypes();
-        }
-        catch (ReflectionTypeLoadException ex)
-        {
-            return ex.Types.Where(static type => type is not null)!;
-        }
-    }
-
-    private static IReadOnlyList<Type> DiscoverActorTypes(IEnumerable<Assembly> assemblies)
-    {
-        return assemblies
-            .SelectMany(GetLoadableTypes)
+        return applicationAssembly.GetTypes()
             .Where(static type => IsActorType(type))
             .OrderBy(static type => type.FullName, StringComparer.Ordinal)
             .ToArray();
@@ -310,47 +225,15 @@ internal static class LakonaGameServerBootstrapper
         return false;
     }
 
-    internal static IReadOnlyList<string> GetDefaultHotfixHostAssemblyNames(
-        IReadOnlyList<Type> requiredContractTypes)
-    {
-        ArgumentNullException.ThrowIfNull(requiredContractTypes);
-        var names = new HashSet<string>(StringComparer.Ordinal)
-        {
-            typeof(ILakonaGameServer).Assembly.GetName().Name!
-        };
-
-        foreach (var contract in requiredContractTypes)
-        {
-            AddAssemblyName(contract.Assembly);
-        }
-
-        if (Assembly.GetEntryAssembly() is { } entryAssembly)
-        {
-            AddAssemblyName(entryAssembly);
-        }
-
-        return names.OrderBy(static name => name, StringComparer.Ordinal).ToArray();
-
-        void AddAssemblyName(Assembly assembly)
-        {
-            var name = assembly.GetName().Name;
-            if (!string.IsNullOrWhiteSpace(name))
-            {
-                names.Add(name);
-            }
-        }
-    }
-
     internal static void ConfigureDefaultHotfix(
         IServiceCollection services,
         string baseDirectory,
         HotfixAdminOptions adminOptions,
-        IReadOnlyList<string> hostAssemblyNames,
-        IReadOnlyList<Type> requiredContracts)
+        HotfixApplicationContract application)
     {
         var hotfixDirectory = Path.Combine(baseDirectory, "hotfix");
         var source = CreateDefaultHotfixAssemblySource(baseDirectory, adminOptions);
-        services.AddLakonaGameHotfix(source, hostAssemblyNames, requiredContracts);
+        services.AddLakonaGameHotfix(source, application);
         if (IsDebugWatcherEnabled(adminOptions))
         {
             services.AddLakonaGameHotfixFileWatcher(options =>

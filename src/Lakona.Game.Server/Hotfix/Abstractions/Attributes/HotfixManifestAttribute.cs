@@ -2,6 +2,14 @@ using System.ComponentModel;
 
 namespace Lakona.Game.Server.Hotfix.Abstractions;
 
+// App declares its own marker. Each Hotfix carries a typed reference to that same marker.
+[EditorBrowsable(EditorBrowsableState.Never)]
+[AttributeUsage(AttributeTargets.Assembly)]
+public sealed class HotfixApplicationAttribute(Type marker) : Attribute
+{
+    public Type Marker { get; } = marker;
+}
+
 // Compiler metadata. Reading a candidate's declarations must not instantiate its code.
 [EditorBrowsable(EditorBrowsableState.Never)]
 [AttributeUsage(AttributeTargets.Assembly)]

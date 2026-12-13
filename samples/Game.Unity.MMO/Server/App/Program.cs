@@ -9,6 +9,8 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 
+[assembly: RpcContractAssembly(typeof(Shared.Interfaces.IWorldService))]
+
 return await LakonaGameServer.RunAsync(args, static server => server
     .AddServices(static (services, configuration) =>
     {

@@ -1999,6 +1999,7 @@ public sealed class HotfixGeneratorTests
             hotfixSource,
             appAssemblyName: "Game.Server",
             hotfixAssemblyName: "Game.Hotfix",
+            appGlobalOptions: new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "ServerApp" },
             hotfixGlobalOptions: new Dictionary<string, string>
             {
                 ["build_property.LakonaProjectRole"] = "Hotfix"
@@ -2403,13 +2404,18 @@ public sealed class HotfixGeneratorTests
             }
             """;
 
-        var result = GeneratorTestHost.RunWithReference(
-            appSource,
-            sharedSource,
-            new Dictionary<string, string>
-            {
-                ["build_property.LakonaProjectRole"] = "ServerApp"
-            });
+        var options = new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "ServerApp" };
+        var unrelated = GeneratorTestHost.RunWithReference(appSource, sharedSource, options);
+        Assert.Empty(unrelated.ErrorDiagnostics);
+        Assert.DoesNotContain("LoginServiceProxy", unrelated.GeneratedSource);
+        Assert.DoesNotContain("HotfixRequiredServiceAttribute", unrelated.GeneratedSource);
+        Assert.DoesNotContain("GeneratedClientNotificationExtensions", unrelated.GeneratedSource);
+
+        var result = GeneratorTestHost.RunWithReference("""
+            using Lakona.Game.Server.Hosting;
+            [assembly: RpcContractAssembly(typeof(Shared.Contracts.Login.ILoginService))]
+            [assembly: RpcContractAssembly(typeof(Shared.Contracts.Login.LoginRequest))]
+            """ + Environment.NewLine + appSource, sharedSource, options, "Lakona.Custom.Contracts");
 
         Assert.Empty(result.ErrorDiagnostics);
         Assert.Contains("ILoginService", result.GeneratedSource, StringComparison.Ordinal);

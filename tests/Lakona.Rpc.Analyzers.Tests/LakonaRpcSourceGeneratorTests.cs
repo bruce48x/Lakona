@@ -57,6 +57,48 @@ public sealed class LakonaRpcSourceGeneratorTests
     }
 
     [Fact]
+    public void ServerApp_selects_contract_assemblies_before_checking_service_ids()
+    {
+        var shared = AnalyzerTestHelpers.EmitReference(AnalyzerTestHelpers.CreateCompilation(
+            ContractWithCallbackSource, "Microsoft.Game.Contracts"));
+        const string declaration = """
+            namespace Lakona.Game.Server.Hosting
+            {
+                public sealed class RpcContractAssemblyAttribute : System.Attribute
+                {
+                    public RpcContractAssemblyAttribute(System.Type marker) { }
+                }
+            }
+            """;
+        var options = new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "ServerApp" };
+        var local = AnalyzerTestHelpers.CreateCompilation(declaration + """
+            namespace Local
+            {
+                [Lakona.Rpc.Core.RpcService(1)]
+                public interface ILocalService
+                {
+                    [Lakona.Rpc.Core.RpcMethod(1)]
+                    System.Threading.Tasks.ValueTask RunAsync(int request);
+                }
+            }
+            """, additionalReferences: [shared]);
+        var result = AnalyzerTestHelpers.RunGenerator(local, options, out var output);
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(AnalyzerTestHelpers.ErrorDiagnostics(output));
+        var sources = result.Results.Single().GeneratedSources;
+        Assert.Contains(sources, item => item.HintName == "LocalServiceBinder.g.cs");
+        Assert.DoesNotContain(sources, item => item.HintName == "PingServiceBinder.g.cs");
+
+        var imported = AnalyzerTestHelpers.CreateCompilation(
+            "[assembly: Lakona.Game.Server.Hosting.RpcContractAssembly(typeof(Game.Contracts.IPingService))]\n" + declaration,
+            additionalReferences: [shared]);
+        result = AnalyzerTestHelpers.RunGenerator(imported, options, out output);
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(AnalyzerTestHelpers.ErrorDiagnostics(output));
+        Assert.Contains(result.Results.Single().GeneratedSources, item => item.HintName == "PingServiceBinder.g.cs");
+    }
+
+    [Fact]
     public void SourceGenerator_ServerAppRole_DerivesServerNamespaceFromRootNamespace()
     {
         var compilation = AnalyzerTestHelpers.CreateCompilation(ContractWithCallbackSource);

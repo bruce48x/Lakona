@@ -298,12 +298,7 @@ public sealed class DistributedTopologyConfigurationTests
         services.AddSingleton(new NodeRoleCatalog(
             [nodeName[..nodeName.LastIndexOf('-')]],
             [typeof(UserActor), typeof(MatchmakingActor), typeof(LeaderboardActor), typeof(RoomActor)]));
-        var hotfixAssemblyPath = TestHotfix.FindHotfixAssemblyPath();
-        services.AddLakonaGameHotfix(
-            new Lakona.Game.Server.Hotfix.Loading.CurrentDirectoryHotfixAssemblySource(
-                Path.GetDirectoryName(hotfixAssemblyPath)!,
-                Path.GetFileName(hotfixAssemblyPath)),
-            TestHotfix.HostAssemblyNames());
+        TestHotfix.Register(services);
 
         await using var provider = services.BuildServiceProvider();
 
@@ -318,12 +313,7 @@ public sealed class DistributedTopologyConfigurationTests
     public async Task HotfixReloadPublishesRoomActorHostWithoutPlacementOverride()
     {
         var services = BuildProgramServices("battle-1");
-        var hotfixAssemblyPath = TestHotfix.FindHotfixAssemblyPath();
-        services.AddLakonaGameHotfix(
-            new Lakona.Game.Server.Hotfix.Loading.CurrentDirectoryHotfixAssemblySource(
-                Path.GetDirectoryName(hotfixAssemblyPath)!,
-                Path.GetFileName(hotfixAssemblyPath)),
-            TestHotfix.HostAssemblyNames());
+        TestHotfix.Register(services);
 
         await using var provider = services.BuildServiceProvider();
         var manager = provider.GetRequiredService<IHotfixManager>();
@@ -457,12 +447,7 @@ public sealed class DistributedTopologyConfigurationTests
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         var services = BuildProgramServices("appsettings.json");
-        var hotfixAssemblyPath = TestHotfix.FindHotfixAssemblyPath();
-        services.AddLakonaGameHotfix(
-            new Lakona.Game.Server.Hotfix.Loading.CurrentDirectoryHotfixAssemblySource(
-                Path.GetDirectoryName(hotfixAssemblyPath)!,
-                Path.GetFileName(hotfixAssemblyPath)),
-            TestHotfix.HostAssemblyNames());
+        TestHotfix.Register(services);
 
         await using var provider = services.BuildServiceProvider();
         var reload = await provider.GetRequiredService<IHotfixManager>().ReloadAsync(cancellationToken);
@@ -534,12 +519,7 @@ public sealed class DistributedTopologyConfigurationTests
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         var services = BuildProgramServices("appsettings.json");
-        var hotfixAssemblyPath = TestHotfix.FindHotfixAssemblyPath();
-        services.AddLakonaGameHotfix(
-            new Lakona.Game.Server.Hotfix.Loading.CurrentDirectoryHotfixAssemblySource(
-                Path.GetDirectoryName(hotfixAssemblyPath)!,
-                Path.GetFileName(hotfixAssemblyPath)),
-            TestHotfix.HostAssemblyNames());
+        TestHotfix.Register(services);
 
         await using var provider = services.BuildServiceProvider();
         var reload = await provider.GetRequiredService<IHotfixManager>().ReloadAsync(cancellationToken);
@@ -602,12 +582,7 @@ public sealed class DistributedTopologyConfigurationTests
         services.Replace(ServiceDescriptor.Singleton<
             IGameSessionEstablishedNotifier,
             NoopGameSessionEstablishedNotifier>());
-        var hotfixAssemblyPath = TestHotfix.FindHotfixAssemblyPath();
-        services.AddLakonaGameHotfix(
-            new Lakona.Game.Server.Hotfix.Loading.CurrentDirectoryHotfixAssemblySource(
-                Path.GetDirectoryName(hotfixAssemblyPath)!,
-                Path.GetFileName(hotfixAssemblyPath)),
-            TestHotfix.HostAssemblyNames());
+        TestHotfix.Register(services);
 
         await using var provider = services.BuildServiceProvider();
         var reload = await provider.GetRequiredService<IHotfixManager>().ReloadAsync(cancellationToken);

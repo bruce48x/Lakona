@@ -1,4 +1,6 @@
 using System.Net;
+using Lakona.Game.Server.Hotfix.Scanning;
+using Lakona.Game.Testing.Fixtures.App;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.Loader;
@@ -372,7 +374,7 @@ public sealed class LakonaGameServerTests
     public async Task Full_startup_builds_one_authoritative_runtime_graph()
     {
         EnsureDevelopmentHotfixAssemblyExists();
-        using var host = await Lakona.Game.Server.Hosting.LakonaGameServerBootstrapper.BuildAsyncForTesting(
+        using var host = await LakonaGameServer.BuildAsync(
             [],
             server =>
             {
@@ -388,7 +390,7 @@ public sealed class LakonaGameServerTests
                     }));
                 server.RegisterEndpointSerializer("messages-v2", static () => new JsonRpcSerializer());
             },
-            []);
+            typeof(BootstrapSnapshotActor).Assembly);
 
         Assert.Single(host.Services.GetServices<LakonaGameRuntimeOptions>());
         Assert.Equal(
@@ -411,7 +413,7 @@ public sealed class LakonaGameServerTests
     {
         EnsureDevelopmentHotfixAssemblyExists();
 
-        using var host = await LakonaGameServerBootstrapper.BuildAsyncForTesting(
+        using var host = await LakonaGameServer.BuildAsync(
             [],
             server =>
             {
@@ -430,7 +432,7 @@ public sealed class LakonaGameServerTests
                     }));
                 server.AddServices(static services => services.AddTestEndpointRuntimes());
             },
-            []);
+            typeof(BootstrapSnapshotActor).Assembly);
 
         Assert.Contains(host.Services.GetServices<ILakonaHealthHttpRoute>(),
             static route => route.Path == "/_lakona/health/cluster");
@@ -438,11 +440,11 @@ public sealed class LakonaGameServerTests
 
     private static Task<IHost> BuildStartupHostAsync(
         string[] args, Action<LakonaGameServerBuilder> configure, string baseDirectory) =>
-        LakonaGameServerBootstrapper.BuildAsyncForTesting(args, server =>
+        LakonaGameServer.BuildAsync(args, server =>
         {
             configure(server);
             server.AddServices(static services => services.AddTestEndpointRuntimes());
-        }, [], baseDirectory);
+        }, typeof(BootstrapSnapshotActor).Assembly, baseDirectory);
 
     private static async Task BuildAndDisposeStartupHostAsync(
         string[] args, Action<LakonaGameServerBuilder> configure, string baseDirectory)
@@ -703,14 +705,13 @@ public sealed class LakonaGameServerTests
     [Fact]
     public void Default_hotfix_host_assemblies_are_discovered_from_required_contracts()
     {
-        var names = Lakona.Game.Server.Hosting.LakonaGameServerBootstrapper.GetDefaultHotfixHostAssemblyNames(
-            [typeof(IConfiguration)]);
+        var names = HotfixApplicationContract.FromApp(typeof(BootstrapSnapshotActor).Assembly).HostAssemblyNames;
 
-        Assert.Contains(typeof(IConfiguration).Assembly.GetName().Name!, names);
+        Assert.Contains(typeof(BootstrapSnapshotActor).Assembly.GetName().Name!, names);
         Assert.DoesNotContain("Shared", names);
         Assert.DoesNotContain("Server.App", names);
         Assert.DoesNotContain("State.Contracts", names);
-        Assert.Contains(Assembly.GetEntryAssembly()!.GetName().Name!, names);
+        Assert.DoesNotContain(typeof(LakonaGameServerTests).Assembly.GetName().Name!, names);
         Assert.Contains(typeof(ILakonaGameServer).Assembly.GetName().Name!, names);
     }
 
@@ -770,7 +771,7 @@ public sealed class LakonaGameServerTests
 
         LakonaGameGeneratedServiceRegistrationDiscovery.RegisterDiscovered(
             services,
-            [typeof(GeneratedRegistrationProbe.Registration).Assembly]);
+            typeof(GeneratedRegistrationProbe.Registration).Assembly);
 
         Assert.True(GeneratedRegistrationProbe.Registered);
         Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(GeneratedRegistrationProbe));
@@ -800,15 +801,17 @@ public sealed class LakonaGameServerTests
     public void Required_contracts_come_from_app_metadata_once_per_contract()
     {
         var app = typeof(LakonaGameServerTests).Assembly;
-        var contracts = LakonaGameServerBootstrapper.DiscoverHotfixRequiredServiceContracts([app, app]);
+        var contracts = HotfixApplicationContract.FromApp(app).RequiredServices.Keys;
 
         Assert.Equal([typeof(GeneratedRequiredServiceForTest)], contracts);
     }
 
     [Fact]
-    public void Unmarked_assemblies_contribute_no_required_services()
+    public void Unmarked_assemblies_are_not_empty_apps()
     {
-        Assert.Empty(LakonaGameServerBootstrapper.DiscoverHotfixRequiredServiceContracts([typeof(HotfixManager).Assembly]));
+        var error = Assert.Throws<InvalidOperationException>(() => HotfixApplicationContract.FromApp(typeof(HotfixManager).Assembly));
+        Assert.Contains("missing [HotfixApplication]", error.Message);
+        Assert.Empty(HotfixApplicationContract.FromApp(typeof(BootstrapSnapshotActor).Assembly).RequiredServices);
     }
 
     [Fact]
@@ -1374,7 +1377,11 @@ public sealed class LakonaGameServerTests
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Distinct(StringComparer.OrdinalIgnoreCase).Select(file => MetadataReference.CreateFromFile(file));
         var compilation = CSharpCompilation.Create("StartupHotfix" + Guid.NewGuid().ToString("N"),
-            [CSharpSyntaxTree.ParseText("[assembly: Lakona.Game.Server.Hotfix.Abstractions.HotfixManifest(1, 0)]")], references,
+            [CSharpSyntaxTree.ParseText("""
+                using Lakona.Game.Server.Hotfix.Abstractions;
+                [assembly: HotfixApplication(typeof(Lakona.Game.Testing.Fixtures.App.Generated.HotfixApplicationMarker))]
+                [assembly: HotfixManifest(1, 0)]
+                """)], references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var stream = new MemoryStream();
         var result = compilation.Emit(stream);
@@ -1392,7 +1399,7 @@ public sealed class LakonaGameServerTests
             DebugWatcher = debugWatcher,
             HotfixRoot = Path.Combine(baseDirectory, "hotfix"),
             BuildTag = "test"
-        }, LakonaGameServerBootstrapper.GetDefaultHotfixHostAssemblyNames([]), []);
+        }, HotfixApplicationContract.FromApp(typeof(BootstrapSnapshotActor).Assembly));
     }
 
     private static LakonaGameRuntimeValidator CreateRuntimeValidator()
@@ -1421,8 +1428,9 @@ public sealed class LakonaGameServerTests
         }
     }
 
-    internal interface GeneratedRequiredServiceForTest
+    public interface GeneratedRequiredServiceForTest
     {
+        [RpcMethod(1)] ValueTask Run(int request);
     }
 
     private sealed class FixedHotfixRuntimeAccessor : IHotfixRuntimeAccessor

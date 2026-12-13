@@ -34,7 +34,7 @@ public sealed partial class LakonaRpcSourceGenerator : ISourceGenerator
             if (!options.GenerateClient && !options.GenerateServer && !options.GenerateGameClient)
                 return;
 
-            var services = RpcSymbolReader.FindServices(compilation);
+            var services = RpcSymbolReader.FindServices(compilation, options.IsServerApp);
             if (services.Count == 0)
                 return;
 

@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Lakona.Rpc.Analyzers/SourceGeneration/ServerAppRpcContracts.cs" Link="ServerAppRpcContracts.cs" />
     <Compile Include="../Lakona.Game.Server/Hotfix/Timers/TimerArgumentContract.cs" Link="TimerArgumentContract.cs" />
     <Compile Include="../Lakona.Game.Server/Hotfix/Runtime/Actors/ActorContractIdentity.cs" Link="ActorContractIdentity.cs" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" PrivateAssets="all" />

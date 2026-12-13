@@ -97,7 +97,7 @@ public sealed class HotfixGeneratorArchitectureRepositoryTests
 
         var manifest = Read(generatorRoot, "HotfixManifestGenerator.cs");
         Assert.Contains("internal void Emit(", manifest, StringComparison.Ordinal);
-        Assert.Contains("new HotfixRpcImplementation(context, compilation, this)", manifest, StringComparison.Ordinal);
+        Assert.Contains("new HotfixRpcImplementation(context, compilation, this, application?.ContainingAssembly)", manifest, StringComparison.Ordinal);
         Assert.Contains("rpc.ValidateRequiredServices();", manifest, StringComparison.Ordinal);
     }
 

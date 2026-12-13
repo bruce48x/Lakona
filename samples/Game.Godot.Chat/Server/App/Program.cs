@@ -3,6 +3,8 @@ using Lakona.Rpc.Serializer.MemoryPack;
 using Lakona.Rpc.Transport.WebSocket;
 using Microsoft.Extensions.Logging;
 
+[assembly: RpcContractAssembly(typeof(Shared.Contracts.RpcContractIds))]
+
 return await LakonaGameServer.RunAsync(args, static server => server
     .ConfigureLogging(static logging => logging.AddSimpleConsole(options =>
     {

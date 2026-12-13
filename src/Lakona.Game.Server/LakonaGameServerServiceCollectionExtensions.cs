@@ -91,7 +91,6 @@ public static class LakonaGameServerServiceCollectionExtensions
         });
 
         services.AddLakonaGameServerActors(actorOptions => options.Actors.ApplyTo(actorOptions));
-        LakonaGameGeneratedServiceRegistrationDiscovery.RegisterDiscovered(services);
         services.AddLakonaGameServerSessionCleanup(sessionOptions =>
         {
             options.Sessions.Cleanup.ApplyTo(sessionOptions);

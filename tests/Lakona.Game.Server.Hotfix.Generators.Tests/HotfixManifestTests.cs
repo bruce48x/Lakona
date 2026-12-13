@@ -195,6 +195,65 @@ public sealed class HotfixManifestTests
     }
 
     [Fact]
+    public void Empty_hotfix_still_names_its_app_and_ignores_unowned_requirements()
+    {
+        var options = new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "ServerApp" };
+        var result = GeneratorTestHost.RunWithGeneratedAppReference("", "", "Custom.App", "Game.Hotfix", options, Hotfix);
+        Assert.Empty(result.App.ErrorDiagnostics);
+        Assert.Empty(result.Hotfix.ErrorDiagnostics);
+        Assert.Contains("HotfixApplicationAttribute(typeof(global::Server.App.Generated.HotfixApplicationMarker))", result.Hotfix.GeneratedSource);
+
+        var unrelated = GeneratorTestHost.RunWithReference("", """
+            using Lakona.Game.Server.Hotfix.Abstractions;
+            [assembly: HotfixRequiredService(typeof(Other.IUnused), typeof(Other.Call<>))]
+            namespace Other { public interface IUnused { } public class Call<T> { } }
+            """, Hotfix);
+        Assert.Empty(unrelated.ErrorDiagnostics);
+    }
+
+    [Fact]
+    public void Hotfix_requires_one_unambiguous_compiled_app()
+    {
+        var missing = GeneratorTestHost.RunWithGeneratedAppReference("", "", "Unmarked", "Game.Hotfix", hotfixGlobalOptions: Hotfix);
+        Assert.Contains(missing.Hotfix.GeneratorDiagnostics, d => d.Id == "LAKONA20067" && d.GetMessage().Contains("Found 0"));
+
+        var ambiguous = GeneratorTestHost.RunWithReference("", """
+            using Lakona.Game.Server.Hotfix.Abstractions;
+            [assembly: HotfixApplication(typeof(Other.Marker))]
+            namespace Other { public class Marker { } }
+            """, Hotfix, "Other.App");
+        Assert.Contains(ambiguous.GeneratorDiagnostics, d => d.Id == "LAKONA20067" &&
+            d.GetMessage().Contains("Fixture.ServerApp, Other.App"));
+    }
+
+    [Theory]
+    [InlineData("Hotfix", "typeof(string)")]
+    [InlineData("ServerApp", "typeof(string[])")]
+    [InlineData("ServerApp", "null")]
+    public void Invalid_contract_import_is_an_actionable_diagnostic(string role, string marker)
+    {
+        var result = GeneratorTestHost.Run($"[assembly: Lakona.Game.Server.Hosting.RpcContractAssembly({marker})]",
+            new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = role });
+        Assert.Contains(result.GeneratorDiagnostics, d => d.Id == "LAKONA20067" && d.Location.IsInSource);
+    }
+
+    [Fact]
+    public void Hotfix_cannot_adopt_an_unowned_rpc_from_an_ordinary_reference()
+    {
+        var result = GeneratorTestHost.RunWithReference("""
+            using Lakona.Game.Server.Hotfix;
+            using Lakona.Game.Server.Hotfix.Abstractions;
+            using Shared.Contracts.Chat;
+            [HotfixService(typeof(IChatService))]
+            public sealed class Unowned
+            {
+                public System.Threading.Tasks.ValueTask BindAsync(HotfixServiceCall<ChatBindRequest> call) => default;
+            }
+            """, HotfixGeneratorTests.SharedChatServiceSource(), Hotfix);
+        Assert.Contains(result.GeneratorDiagnostics, d => d.Id == "LAKONA20065" && d.GetMessage().Contains("[RpcContractAssembly]"));
+    }
+
+    [Fact]
     public void App_requirements_are_checked_even_when_the_whole_implementation_is_missing()
     {
         var result = GeneratorTestHost.RunWithGeneratedAppReference(

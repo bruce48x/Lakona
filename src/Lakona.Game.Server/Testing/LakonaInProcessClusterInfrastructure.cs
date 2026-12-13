@@ -3,6 +3,7 @@ using System.Reflection;
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Dispatch;
+using Lakona.Game.Server.Hotfix.Loading;
 using Lakona.Game.Server.Hotfix.Scanning;
 using Lakona.Game.Server.Hosting;
 using Lakona.Game.Cluster.Membership;
@@ -98,28 +99,17 @@ public sealed class LakonaInProcessClusterInfrastructure
         Assembly hotfixAssembly,
         IConfiguration configuration)
     {
-        var referenced = hotfixAssembly.GetReferencedAssemblies().Select(Assembly.Load).ToArray();
-        ComponentStateRegistration.Register(services, referenced.Append(hotfixAssembly));
-        var manifest = HotfixContractIndex.Read(hotfixAssembly);
+        var application = HotfixApplicationContract.FromHotfix(hotfixAssembly);
+        ValidateArtifact(hotfixAssembly, application);
+
+        // Keep the test assembly's type identity for generated ActorAccess and module assertions.
+        var manifest = HotfixContractIndex.Read(hotfixAssembly, application);
+        LakonaGameServerBootstrapper.RegisterApplicationServices(services, application);
         var registration = HotfixComponentRegistration.Configure(services, manifest, configuration, roles);
         services.AddSingleton(_ => registration);
-        var appAssemblies = referenced.Where(assembly => assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .Any(attribute => attribute.Key == "LakonaProjectRole" && attribute.Value == "ServerApp")).ToArray();
-        var scan = HotfixBehaviorScanner.Bind(manifest,
-            requiredServiceContracts: LakonaGameServerBootstrapper.DiscoverHotfixRequiredServiceContracts(appAssemblies));
-        if (!scan.Succeeded)
-        {
-            throw new InvalidOperationException(string.Join(Environment.NewLine, scan.Diagnostics));
-        }
-
-        var actorTypes = scan.ActorMethods
-            .Select(static method => method.ActorType)
-            .Concat(scan.ActorLifecycles.Select(static lifecycle => lifecycle.ActorType))
-            .Concat(scan.ActorStartups.Select(static startup => startup.ActorType))
-            .Concat(scan.ActorPlacements.Select(static placement => placement.ActorType))
-            .Distinct()
-            .ToArray();
-        var roleCatalog = new NodeRoleCatalog(roles, actorTypes);
+        ComponentStateRegistration.Register(services, [application.Assembly]);
+        var scan = HotfixBehaviorScanner.Bind(manifest, application, loadContext: null);
+        var roleCatalog = new NodeRoleCatalog(roles, LakonaGameServerBootstrapper.DiscoverActorTypes(application.Assembly));
         services.RemoveAll<NodeRoleCatalog>();
         services.AddSingleton(roleCatalog);
 
@@ -140,6 +130,26 @@ public sealed class LakonaInProcessClusterInfrastructure
                 scan,
                 hotfixVersion));
         services.AddSingleton<ILakonaNodeLifecycleParticipant, InProcessComponentParticipant>();
+    }
+
+    private static void ValidateArtifact(Assembly hotfix, HotfixApplicationContract application)
+    {
+        if (string.IsNullOrEmpty(hotfix.Location))
+            throw new InvalidOperationException("UseHotfixAssembly requires a file-backed Hotfix DLL for collectible validation.");
+
+        var context = new HotfixAssemblyLoadContext(hotfix.Location, application.HostAssemblyNames);
+        try
+        {
+            var candidate = context.LoadMainAssemblyFromBytes(hotfix.Location);
+            if (candidate.ManifestModule.ModuleVersionId != hotfix.ManifestModule.ModuleVersionId)
+                throw new InvalidOperationException($"'{hotfix.Location}' changed after loading. Restart the test with the same Hotfix build.");
+            var manifest = HotfixContractIndex.Read(candidate, application);
+            HotfixBehaviorScanner.Bind(manifest, application, context, invokeStartup: false);
+        }
+        finally
+        {
+            context.Unload();
+        }
     }
 
     private sealed class InProcessComponentParticipant(IHotfixRuntimeAccessor accessor) : ILakonaNodeLifecycleParticipant

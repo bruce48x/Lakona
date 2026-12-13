@@ -23,7 +23,9 @@ await cluster.StartAsync();
 await cluster.WaitForMembershipAsync();
 ```
 
-`GameHotfixStartup` is the application's Hotfix entry type.
+`GameHotfixStartup` is a type in the file-backed Hotfix DLL. Keep the matching
+ServerApp alongside the test dependencies. The node validates the file in a
+collectible context before activating the loaded types used by your test.
 
 ## Guides
 

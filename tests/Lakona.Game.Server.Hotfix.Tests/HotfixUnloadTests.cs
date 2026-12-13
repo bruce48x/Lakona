@@ -382,9 +382,9 @@ public sealed partial class HotfixUnloadTests
 
     private static Compilation RunHotfixGenerator(CSharpCompilation compilation)
     {
+        var role = compilation.AssemblyName == "HotfixUnload.Hotfix" ? "Hotfix" : "ServerApp";
         CSharpGeneratorDriver
-            .Create([new HotfixGenerator().AsSourceGenerator()], optionsProvider:
-                compilation.AssemblyName == "HotfixUnload.Hotfix" ? new HotfixFixtureCompiler.HotfixOptions() : null)
+            .Create([new HotfixGenerator().AsSourceGenerator()], optionsProvider: new HotfixFixtureCompiler.ProjectOptions(role))
             .RunGeneratorsAndUpdateCompilation(
                 compilation,
                 out var outputCompilation,

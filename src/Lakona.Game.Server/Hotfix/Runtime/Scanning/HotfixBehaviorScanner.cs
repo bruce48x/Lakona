@@ -55,15 +55,23 @@ public static class HotfixBehaviorScanner
             : new HotfixBehaviorScanResult([], [], diagnostics);
     }
 
-    internal static HotfixBehaviorScanResult Bind(HotfixContractIndex manifest,
-        IReadOnlyList<Type> requiredServiceContracts, HotfixAssemblyLoadContext? loadContext = null) =>
-        Bind([manifest], null, requiredServiceContracts, loadContext);
+    internal static HotfixBehaviorScanResult Bind(
+        HotfixContractIndex manifest, HotfixApplicationContract? application, HotfixAssemblyLoadContext? loadContext,
+        IReadOnlyList<Type>? additionalContracts = null, bool invokeStartup = true)
+    {
+        var result = Bind([manifest], null, additionalContracts, loadContext, application, invokeStartup);
+        if (!result.Succeeded)
+            throw new InvalidOperationException(string.Join(Environment.NewLine, result.Diagnostics));
+        return result;
+    }
 
     private static HotfixBehaviorScanResult Bind(
         IReadOnlyList<HotfixContractIndex> manifests,
         IReadOnlyList<Type>? includedTypes,
         IReadOnlyList<Type>? requiredServiceContracts,
-        HotfixAssemblyLoadContext? loadContext = null)
+        HotfixAssemblyLoadContext? loadContext = null,
+        HotfixApplicationContract? application = null,
+        bool invokeStartup = true)
     {
         var methods = new List<HotfixMethodBinding>();
         var services = new List<HotfixServiceMethodBinding>();
@@ -164,6 +172,20 @@ public static class HotfixBehaviorScanner
             foreach (var serviceBinding in GetHotfixServiceContracts(index, type, diagnostics))
             {
                 var serviceContract = serviceBinding.ContractType;
+                if (application is not null)
+                {
+                    if (serviceBinding.Kind == HotfixServiceBindingKind.Service &&
+                        !application.RequiredServices.ContainsKey(serviceContract) && serviceContract.IsDefined(typeof(RpcServiceAttribute)))
+                    {
+                        diagnostics.Add($"Hotfix service '{serviceContract}' is not declared by ServerApp. Check the App's [RpcContractAssembly] declarations.");
+                        continue;
+                    }
+                    if (serviceBinding.Kind == HotfixServiceBindingKind.Lifecycle && application.RequiredServices.ContainsKey(serviceContract))
+                    {
+                        diagnostics.Add($"ServerApp RPC contract '{serviceContract}' requires [HotfixService].");
+                        continue;
+                    }
+                }
                 if (!serviceImplementations.TryGetValue(serviceContract, out var implementations))
                 {
                     implementations = [];
@@ -175,7 +197,19 @@ public static class HotfixBehaviorScanner
             }
         }
 
+        if (application is not null)
+        {
+            foreach (var binding in services)
+            {
+                if (application.RequiredServices.TryGetValue(binding.ContractType, out var expected) &&
+                    (binding.ParameterTypes[0] is not { IsGenericType: true } actual ||
+                     actual.GetGenericTypeDefinition() != expected))
+                    diagnostics.Add($"Hotfix service '{binding.ContractType}' must accept the ServerApp call type '{expected}'.");
+            }
+        }
+
         foreach (var contract in (requiredServiceContracts ?? Array.Empty<Type>())
+                     .Union(application?.RequiredServices.Keys ?? [])
                      .OrderBy(static contract => contract.FullName, StringComparer.Ordinal))
         {
             serviceImplementations.TryGetValue(contract, out var implementations);
@@ -190,7 +224,7 @@ public static class HotfixBehaviorScanner
             diagnostics.AddRange(HotfixDispatchBoundaryValidator.Validate(loadContext, methods, services, timerMethods, lifecycles, actorLifecycles.Keys));
 
         // Collect declarations for every module before executing any application configuration.
-        if (diagnostics.Count == 0)
+        if (diagnostics.Count == 0 && invokeStartup)
         {
             foreach (var hooks in startupHooks)
                 InvokeStartupHooks(hooks.Type, hooks.Actors, hooks.Services, actorStartups, actorPlacements,

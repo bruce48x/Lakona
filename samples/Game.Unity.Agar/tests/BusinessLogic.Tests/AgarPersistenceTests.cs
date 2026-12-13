@@ -28,7 +28,7 @@ public sealed class AgarPersistenceTests
             ["ConnectionStrings:AgarGamePostgres"] = "Host=localhost;Database=test;Username=test"
         }).Build();
         var services = new ServiceCollection();
-        using var registration = HotfixComponentRegistration.Configure(services, typeof(PostgresUserStore).Assembly, configuration,
+        using var registration = HotfixComponentRegistration.Configure(services, TestHotfix.ReadManifest(), configuration,
             Lakona.Game.Server.Configuration.LakonaGameNodeOptions.FromConfiguration(configuration.GetSection("Lakona:Node")).Roles);
         await using var provider = services.BuildServiceProvider();
         registration.Initialize(provider);
@@ -43,7 +43,7 @@ public sealed class AgarPersistenceTests
             ["Lakona:Node:Roles:0"] = "gateway"
         }).Build();
         var services = new ServiceCollection();
-        using var registration = HotfixComponentRegistration.Configure(services, typeof(PostgresUserStore).Assembly, configuration, ["gateway"]);
+        using var registration = HotfixComponentRegistration.Configure(services, TestHotfix.ReadManifest(), configuration, ["gateway"]);
         await using var provider = services.BuildServiceProvider();
         registration.Initialize(provider);
         Assert.Null(provider.GetService<NpgsqlDataSource>());
@@ -54,10 +54,7 @@ public sealed class AgarPersistenceTests
     public async Task Hotfix_stores_reuse_stable_resources_across_reload()
     {
         await using var root = TestHotfix.CreateRootServiceProvider();
-        var path = TestHotfix.FindHotfixAssemblyPath();
-        await using var manager = new HotfixManager(
-            new Lakona.Game.Server.Hotfix.Loading.CurrentDirectoryHotfixAssemblySource(Path.GetDirectoryName(path)!, Path.GetFileName(path)),
-            TestHotfix.HostAssemblyNames(), rootServices: root);
+        await using var manager = TestHotfix.CreateManager(root);
         var first = await manager.ReloadAsync(TestContext.Current.CancellationToken);
         Assert.True(first.Succeeded, TestHotfix.BuildReloadDiagnostics(first));
         var original = ((IHotfixRuntimeAccessor)manager).Current;

@@ -18,11 +18,12 @@ internal static class GeneratorTestHost
     public static GeneratorRunResult RunWithReference(
         string appSource,
         string referencedSource,
-        IReadOnlyDictionary<string, string>? globalOptions = null)
+        IReadOnlyDictionary<string, string>? globalOptions = null,
+        string assemblyName = "Shared")
     {
         var references = CreateDefaultReferences();
         var referencedCompilation = CSharpCompilation.Create(
-            "Shared",
+            assemblyName,
             new[] { CSharpSyntaxTree.ParseText(referencedSource) },
             references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -168,6 +169,8 @@ internal static class GeneratorTestHost
             references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
+        if (globalOptions?.GetValueOrDefault("build_property.LakonaProjectRole") == "Hotfix")
+            compilation = compilation.WithTestApplication();
         var generator = new HotfixGenerator();
         CreateDriver(generator, globalOptions).RunGeneratorsAndUpdateCompilation(
             compilation,
@@ -206,6 +209,8 @@ internal static class GeneratorTestHost
             references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
+        if (globalOptions?.GetValueOrDefault("build_property.LakonaProjectRole") == "Hotfix")
+            compilation = compilation.WithTestApplication();
         var generator = new HotfixGenerator();
         CreateDriver(generator, globalOptions).RunGeneratorsAndUpdateCompilation(
             compilation,

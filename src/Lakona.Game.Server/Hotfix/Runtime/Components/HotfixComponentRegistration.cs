@@ -23,13 +23,13 @@ internal sealed class HotfixComponentRegistration : IDisposable
 
     internal static async ValueTask<HotfixComponentRegistration> PrepareAsync(
         IServiceCollection services, IConfiguration configuration, IReadOnlyList<string> roles,
-        IHotfixAssemblySource source, IEnumerable<string> hostAssemblyNames)
+        IHotfixAssemblySource source, IEnumerable<string> hostAssemblyNames, HotfixApplicationContract? application = null)
     {
         var resolved = await source.ResolveAsync().ConfigureAwait(false);
         var context = new HotfixAssemblyLoadContext(resolved.AssemblyPath, hostAssemblyNames);
         try
         {
-            var manifest = HotfixContractIndex.Read(context.LoadMainAssemblyFromBytes(resolved.AssemblyPath));
+            var manifest = HotfixContractIndex.Read(context.LoadMainAssemblyFromBytes(resolved.AssemblyPath), application);
             var registration = Configure(services, manifest, configuration, roles);
             registration.initialContext = context;
             registration.initialManifest = manifest;

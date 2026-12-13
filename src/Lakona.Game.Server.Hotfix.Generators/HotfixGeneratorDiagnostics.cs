@@ -309,6 +309,10 @@ namespace Lakona.Game.Server.Hotfix.Generators
             "LAKONA20066", "Invalid Hotfix contract entry", "Hotfix declaration '{0}': {1}",
             "Lakona.Game.Hotfix", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
+        public static readonly DiagnosticDescriptor ApplicationContract = new(
+            "LAKONA20067", "Invalid application contract declaration", "{0}",
+            "Lakona.Game.Hotfix", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
         public static readonly DiagnosticDescriptor InvalidProjectRole = new DiagnosticDescriptor(
             "LAKONA20048",
             "Invalid Lakona project role",

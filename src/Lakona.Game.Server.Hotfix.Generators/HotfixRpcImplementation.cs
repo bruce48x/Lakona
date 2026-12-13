@@ -4,10 +4,10 @@ using static Lakona.Game.Server.Hotfix.Generators.HotfixManifestGenerator;
 namespace Lakona.Game.Server.Hotfix.Generators;
 
 internal sealed class HotfixRpcImplementation(
-    SourceProductionContext context, Compilation compilation, HotfixManifestGenerator manifest)
+    SourceProductionContext context, Compilation compilation, HotfixManifestGenerator manifest, IAssemblySymbol? application)
 {
     private readonly HashSet<INamedTypeSymbol> provided = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<INamedTypeSymbol, INamedTypeSymbol> requirements = RequiredServices(context, compilation);
+    private readonly Dictionary<INamedTypeSymbol, INamedTypeSymbol> requirements = RequiredServices(context, application);
     private readonly INamedTypeSymbol? callInterface = compilation.GetTypeByMetadataName(
         "Lakona.Game.Server.Hotfix.IHotfixServiceCall`1");
 
@@ -20,6 +20,11 @@ internal sealed class HotfixRpcImplementation(
             contract.IsUnboundGenericType)
         {
             Error(service, "[HotfixService] requires a closed RPC interface");
+            return;
+        }
+        if (!requirements.ContainsKey(contract) && HotfixRpcServiceGenerator.HasRpcServiceAttribute(contract))
+        {
+            Error(service, $"'{contract}' is not declared by ServerApp. Check the App's [RpcContractAssembly] declarations.");
             return;
         }
         if (!provided.Add(contract)) Error(service, $"duplicate implementation of '{contract}'");
@@ -84,26 +89,24 @@ internal sealed class HotfixRpcImplementation(
                 Error(pair.Key, $"'{pair.Value.ContainingAssembly.Name}' requires exactly one [HotfixService] implementation");
     }
 
-    private static Dictionary<INamedTypeSymbol, INamedTypeSymbol> RequiredServices(SourceProductionContext context, Compilation compilation)
+    private static Dictionary<INamedTypeSymbol, INamedTypeSymbol> RequiredServices(
+        SourceProductionContext context, IAssemblySymbol? application)
     {
         var result = new Dictionary<INamedTypeSymbol, INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        if (application is null) return result;
+        foreach (var attribute in application.GetAttributes())
         {
-            foreach (var attribute in assembly.GetAttributes())
+            if (attribute.AttributeClass?.ToDisplayString() != Abstractions + "HotfixRequiredServiceAttribute") continue;
+            if (attribute.ConstructorArguments.Length != 2 ||
+                attribute.ConstructorArguments[0].Value is not INamedTypeSymbol { TypeKind: TypeKind.Interface } contract ||
+                attribute.ConstructorArguments[1].Value is not INamedTypeSymbol { Arity: 1, TypeKind: not TypeKind.Error } call ||
+                result.ContainsKey(contract))
             {
-                if (attribute.AttributeClass?.ToDisplayString() == Abstractions + "HotfixRequiredServiceAttribute" &&
-                    attribute.ConstructorArguments.Length == 2 &&
-                    attribute.ConstructorArguments[0].Value is INamedTypeSymbol contract &&
-                    attribute.ConstructorArguments[1].Value is INamedTypeSymbol { Arity: 1 } call)
-                {
-                    if (result.TryGetValue(contract, out var other) &&
-                        !SymbolEqualityComparer.Default.Equals(other, call.OriginalDefinition))
-                        context.ReportDiagnostic(Diagnostic.Create(HotfixGeneratorDiagnostics.RpcImplementation,
-                            Location.None, contract.ToDisplayString(), $"conflicting App call types '{other}' and '{call}'"));
-                    else
-                        result[contract] = call.OriginalDefinition;
-                }
+                context.ReportDiagnostic(Diagnostic.Create(HotfixGeneratorDiagnostics.ApplicationContract, Location.None,
+                    $"Invalid or duplicate RPC requirement in '{application.Name}'. Check the shared contract references and rebuild App."));
+                continue;
             }
+            result.Add(contract, call.OriginalDefinition);
         }
         return result;
     }

@@ -107,6 +107,20 @@ provider's own internal disposal policy.
 
 ## Contract discovery
 
+Each `LakonaProjectRole=ServerApp` build emits a typed application marker, even
+when the App owns no RPCs. A `LakonaProjectRole=Hotfix` build references exactly
+one such App and records its marker in `HotfixApplicationAttribute`. Missing
+or ambiguous App references produce `LAKONA20067`. The marker keeps the App
+reference alive even when no Hotfix method mentions an App type.
+
+The default host selects the entry assembly. An embedded host supplies its
+ServerApp assembly explicitly. Only that assembly contributes stable binders,
+generated registrations, Actor types, component State and required service
+metadata. Shared RPC sources follow [the App declarations](service-binding.md#generated-binding).
+The host verifies the candidate's marker against the selected App on first
+load, validation and reload. A DLL targeting a different App cannot replace
+the active generation.
+
 The compiler for `LakonaProjectRole=Hotfix` embeds
 a version 1 contract manifest in the DLL as assembly attributes. The version
 describes the compiler metadata format independently of BuildTag and package
@@ -127,11 +141,12 @@ unresolved binding before executing configuration hooks. A failed reload keeps
 the current generation active. A type filter on the public scanner can narrow
 the declared modules only. No path discovers new entries by enumerating the DLL.
 
-Game.Server 0.55.0 drops support for unmarked DLLs so a rebuild and a reload
-use the same contract selection rules. Upgrade the host and rebuild App and
-Hotfix together with the matching Game.Server package. Ensure the compiler
-can see `LakonaProjectRole=Hotfix`, validate the new DLL and deploy the pair
-together. Keep the previous host and DLL together if a rollback is needed.
+For Game.Server 0.56.0, upgrade Rpc.Core to 0.16.13 or later, add
+`[RpcContractAssembly]` for each shared RPC source, and rebuild App and Hotfix
+together with the matching compiler. The new App identity is required even
+for DLLs that already have a version 1 manifest. When embedding a host, pass
+one `applicationAssembly` to `BuildAsync`. Validate and deploy the pair together.
+Keep the previous host and DLL together if a rollback is needed.
 
 The compiler and serializer share the timer argument rules for supported
 scalars, collection roots, field and property traversal, cycles and depth.
@@ -174,10 +189,13 @@ duplicate stable-service allow-list.
 DLL reload and `Lakona.Game.Testing.UseHotfixAssembly` share the internal
 generation composition rules: Startup registrations precede generated concrete
 component singletons, modules belong to a generation provider, and Actor roles
-and enabled HTTP services filter the dispatch table. In-process tests use an
-already loaded assembly and retire that provider when the node stops. They do
-not exercise collectible assembly loading or the reload publication transaction;
-those remain HotfixManager test responsibilities.
+and enabled HTTP services filter the dispatch table. In-process tests resolve
+the App through the Hotfix marker. A temporary collectible load of the same
+DLL validates required services and type boundaries without invoking Startup.
+The test node then uses the already loaded assembly so its generated ActorAccess
+and components have the same type identity as test code. Startup runs once.
+Publication, rollback and generation retirement across reloads remain
+HotfixManager test responsibilities.
 
 An admitted Hotfix call uses its generation's service provider and dispatch
 table for the duration of its lease. If a reload publishes a new generation
@@ -254,7 +272,7 @@ The stable host and collectible Hotfix load context share the host's runtime
 dependency closure, including third-party libraries used by stable services.
 The runtime's trusted platform assembly list identifies host assets even before
 they are loaded; assemblies subsequently loaded into the default context are
-also shared. Explicit shared assemblies include the framework, the entry assembly,
+also shared. Explicit shared assemblies include the framework, the selected App,
 and the assemblies that own generated required service contracts.
 Contract assembly identity comes from the discovered contract `Type` objects;
 the runtime must not guess project names such as `Shared`, `Server.App`, or
@@ -343,8 +361,8 @@ placement rules are defined under
 ## Component resource lifecycle
 
 The public `LakonaGameServer.BuildAsync` entry point builds this same production
-pipeline without starting or running the host. Integration tests can supply stable
-App assemblies and an artifact base directory, then own Start/Stop/disposal. See
+pipeline without starting or running the host. Integration tests can supply the stable
+App assembly and an artifact base directory, then own Start/Stop/disposal. See
 [full application host tests](../contributing/testing.md#full-application-host-tests).
 
 [Hotfix Components](./components.md) keep replaceable node-level business logic in

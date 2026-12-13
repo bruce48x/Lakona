@@ -108,12 +108,30 @@ discovered catalog with `["*"]`. `ExcludeRpcServices` removes names from that
 selection before the host binds services. `LakonaGameServer.RunAsync` discovers
 the generated `LakonaRpcServiceBinder` adapters in the application assembly.
 
-The ServerApp compiler records each required RPC interface and its exact call type in
-`HotfixRequiredServiceAttribute`. The host and the Hotfix compiler read
-the same assembly attributes directly. Contract discovery includes referenced
-`[RpcService]` interfaces regardless of assembly name. Endpoint selection
-only controls exposure. An excluded service still needs an implementation.
-During compilation, `LAKONA20065` reports missing or duplicate implementations,
+The App owns its local `[RpcService]` interfaces. To include services from a
+shared library, declare the library once in Server.App. Use any named type in
+that assembly as the marker. The generated starter uses the following declaration
+above the first statement in `Program.cs`.
+
+```csharp
+using Lakona.Game.Server.Hosting;
+
+[assembly: RpcContractAssembly(typeof(Shared.Contracts.RpcContractIds))]
+```
+
+This selects **all** RPC services in the marker's assembly. Repeat the attribute
+for additional contract assemblies. Ordinary project and package references
+contribute no services. Place unrelated services in separate assemblies when
+they should belong to different Apps. The RPC binder and Hotfix generators
+share this selection before validating service IDs or emitting notification
+helpers. An assembly name, namespace or reference order cannot change it.
+
+The ServerApp compiler records each selected interface and its exact call type
+in `HotfixRequiredServiceAttribute`. Both the Hotfix compiler and host read
+the [paired App](architecture.md#contract-discovery). Endpoint configuration
+only controls exposure. Every declared service needs an implementation even
+when a node excludes it from all endpoints.
+During compilation, `LAKONA20065` reports undeclared RPCs, missing or duplicate implementations,
 incorrect call contexts, method names, requests, results and method IDs.
 The loader looks up each generated binding by stable contract and numeric ID
 in the [contract manifest](architecture.md#contract-discovery) and verifies

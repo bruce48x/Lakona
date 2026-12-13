@@ -41,7 +41,10 @@ Generated projects should use `Lakona:Node:Id`,
 `Lakona:Sessions:ResumeWindowSeconds`, and
 `Lakona:Endpoints[]` with endpoint-local `Serializer` and `RpcServices`.
 The starter endpoint uses `"RpcServices": ["*"]` so adding a client RPC
-service needs no additional endpoint configuration.
+service needs no additional endpoint configuration. Server.App declares
+the Shared assembly once with `[RpcContractAssembly(typeof(Shared.Contracts.RpcContractIds))]`.
+See [generated binding](../hotfix/service-binding.md#generated-binding) when
+adding a separate contract library.
 Startup remains a thin composition root. The generator writes the selected
 client-facing transport and serializer registrations; users do not assemble
 unrelated framework services or select a cluster RPC stack.

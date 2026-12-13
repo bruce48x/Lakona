@@ -23,6 +23,7 @@ public sealed class HotfixManager
 
     private readonly IHotfixAssemblySource _source;
     private readonly IReadOnlyList<string> _hostAssemblyNames;
+    private readonly HotfixApplicationContract? _application;
     private readonly IReadOnlyList<Type> _requiredServiceContracts;
     private readonly IServiceProvider? _rootServices;
     private readonly ILogger? _logger;
@@ -35,6 +36,12 @@ public sealed class HotfixManager
     private int _disposeState;
     private long _nextVersion;
     private HotfixPublicationState _publication = HotfixPublicationState.Empty;
+
+    internal HotfixManager(HotfixApplicationContract application, IHotfixAssemblySource source, IServiceProvider rootServices)
+        : this(source, application.HostAssemblyNames, rootServices: rootServices)
+    {
+        _application = application;
+    }
 
     public HotfixManager(
         IHotfixAssemblySource source,
@@ -181,13 +188,9 @@ public sealed class HotfixManager
             }
 
             pendingContext ??= new HotfixAssemblyLoadContext(resolved.AssemblyPath, _hostAssemblyNames);
-            var manifest = initial?.Manifest ?? HotfixContractIndex.Read(pendingContext.LoadMainAssemblyFromBytes(resolved.AssemblyPath));
+            var manifest = initial?.Manifest ?? HotfixContractIndex.Read(pendingContext.LoadMainAssemblyFromBytes(resolved.AssemblyPath), _application);
             var assembly = manifest.Assembly;
-            var scan = HotfixBehaviorScanner.Bind(manifest, _requiredServiceContracts, pendingContext);
-            if (!scan.Succeeded)
-            {
-                throw new InvalidOperationException(string.Join(Environment.NewLine, scan.Diagnostics));
-            }
+            var scan = HotfixBehaviorScanner.Bind(manifest, _application, pendingContext, _requiredServiceContracts);
 
             cancellationToken.ThrowIfCancellationRequested();
 

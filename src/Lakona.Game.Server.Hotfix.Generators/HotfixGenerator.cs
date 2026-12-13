@@ -28,6 +28,13 @@ namespace Lakona.Game.Server.Hotfix.Generators
             });
             context.RegisterSourceOutput(options, static (output, value) =>
             {
+                if (value.GenerateStableRpcServices)
+                    output.AddSource("HotfixApplication.g.cs",
+                        "[assembly: global::Lakona.Game.Server.Hotfix.Abstractions.HotfixApplicationAttribute(typeof(global::"
+                        + value.GeneratedServerNamespace + ".HotfixApplicationMarker))]\n"
+                        + "namespace " + value.GeneratedServerNamespace + " { "
+                        + "[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)] "
+                        + "public static class HotfixApplicationMarker { } }\n");
                 if (value.GenerateStableRpcServices || value.IsHotfixProject)
                     output.AddSource("LakonaProjectRole.g.cs",
                         "[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"LakonaProjectRole\", \""

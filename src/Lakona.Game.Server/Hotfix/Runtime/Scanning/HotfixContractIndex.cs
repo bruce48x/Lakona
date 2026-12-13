@@ -24,7 +24,7 @@ internal sealed class HotfixContractIndex
     internal Type[] Modules { get; }
     internal IEnumerable<Type> LifecycleContracts(Type type) => lifecycleContracts.GetValueOrDefault(type) ?? [];
 
-    internal static HotfixContractIndex Read(Assembly assembly)
+    internal static HotfixContractIndex Read(Assembly assembly, HotfixApplicationContract? application = null)
     {
         using var scope = AssemblyLoadContext.EnterContextualReflection(assembly);
         var manifest = assembly.GetCustomAttribute<HotfixManifestAttribute>()
@@ -32,6 +32,7 @@ internal sealed class HotfixContractIndex
                 $"Hotfix assembly '{assembly.GetName().Name}' is missing [HotfixManifest]. Rebuild with the matching Lakona.Game.Server package and LakonaProjectRole=Hotfix.");
         if (manifest.Version != 1)
             throw new InvalidOperationException($"Unsupported Hotfix manifest version {manifest.Version} in '{assembly.FullName}'. Rebuild with the matching Game.Server compiler.");
+        application?.ValidateOwner(assembly);
         var modules = manifest.Modules?.ToHashSet();
         if (modules is null || modules.Count != manifest.Modules!.Length ||
             modules.Any(t => t is null || t.Assembly != assembly))

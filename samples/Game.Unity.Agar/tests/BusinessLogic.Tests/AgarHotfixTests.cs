@@ -14,7 +14,6 @@ using Shared.Gameplay;
 using Lakona.Game.Server;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Abstractions;
-using Lakona.Game.Server.Hotfix.Loading;
 using Lakona.Game.Server.Sessions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -63,7 +62,7 @@ public sealed class AgarHotfixTests
     [Fact]
     public void AgarHotfixTimers_DoNotRegisterRemovedMessageHandlers()
     {
-        var root = FindRepositoryRoot();
+        var root = TestHotfix.FindRepositoryRoot();
         var hotfixFiles = Directory.GetFiles(
             Path.Combine(root, "samples", "Game.Unity.Agar", "Server", "Hotfix"),
             "*.cs",
@@ -81,10 +80,6 @@ public sealed class AgarHotfixTests
     [Fact]
     public async Task Hotfix_reload_succeeds_without_cluster_remote_actor_services()
     {
-        var hotfixAssemblyPath = FindHotfixAssemblyPath();
-        var source = new CurrentDirectoryHotfixAssemblySource(
-            Path.GetDirectoryName(hotfixAssemblyPath)!,
-            Path.GetFileName(hotfixAssemblyPath));
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddLakonaGameServer();
@@ -92,11 +87,11 @@ public sealed class AgarHotfixTests
         services.AddGeneratedActorSelectorTestDependencies();
         await using var rootServices = services.BuildReadyServiceProvider(
             TestContext.Current.CancellationToken);
-        var manager = new HotfixManager(source, HotfixHostAssemblyNames(), rootServices: rootServices);
+        await using var manager = TestHotfix.CreateManager(rootServices);
 
         var reload = await manager.ReloadAsync(TestContext.Current.CancellationToken);
 
-        Assert.True(reload.Succeeded, BuildReloadDiagnostics(reload));
+        Assert.True(reload.Succeeded, TestHotfix.BuildReloadDiagnostics(reload));
 
         using var lease = ((IHotfixRuntimeAccessor)manager).AcquireCurrent();
         var map = lease.Services.GetRequiredService<RpcServiceExceptionHandler>();
@@ -412,7 +407,7 @@ public sealed class AgarHotfixTests
     [Fact]
     public void Hotfix_behavior_sources_do_not_use_system_class_names()
     {
-        var root = Path.Combine(FindRepositoryRoot(), "samples", "Game.Unity.Agar");
+        var root = Path.Combine(TestHotfix.FindRepositoryRoot(), "samples", "Game.Unity.Agar");
         var hotfixRoots = new[]
         {
             Path.Combine(root, "Server", "Hotfix")
@@ -429,7 +424,7 @@ public sealed class AgarHotfixTests
     [Fact]
     public void Hotfix_modules_use_constructor_injection_instead_of_service_location()
     {
-        var root = Path.Combine(FindRepositoryRoot(), "samples", "Game.Unity.Agar", "Server", "Hotfix");
+        var root = Path.Combine(TestHotfix.FindRepositoryRoot(), "samples", "Game.Unity.Agar", "Server", "Hotfix");
         var hotfixFiles = Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase));
@@ -773,84 +768,6 @@ public sealed class AgarHotfixTests
     {
         var stateField = typeof(RoomActor).GetField("State", BindingFlags.Instance | BindingFlags.NonPublic)!;
         return (RoomState)stateField.GetValue(actor)!;
-    }
-
-    private static string FindHotfixAssemblyPath(
-        string assemblyFileName = "Server.Hotfix.dll",
-        string hotfixProjectDirectoryName = "Hotfix")
-    {
-        var directCandidate = Path.Combine(AppContext.BaseDirectory, assemblyFileName);
-        if (File.Exists(directCandidate))
-        {
-            return directCandidate;
-        }
-
-        var root = FindRepositoryRoot();
-        var configuration = GetConfigurationName();
-        var candidates = new[]
-        {
-            Path.Combine(root, "samples", "Game.Unity.Agar", "Server", hotfixProjectDirectoryName, "bin", configuration, "net10.0", assemblyFileName),
-            Path.Combine(root, "samples", "Game.Unity.Agar", "Server", hotfixProjectDirectoryName, "bin", "Debug", "net10.0", assemblyFileName),
-            Path.Combine(root, "samples", "Game.Unity.Agar", "Server", hotfixProjectDirectoryName, "bin", "Release", "net10.0", assemblyFileName)
-        };
-
-        foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        throw new FileNotFoundException(
-            $"Could not locate {assemblyFileName}. Checked:{Environment.NewLine}{string.Join(Environment.NewLine, candidates.Prepend(directCandidate))}",
-            assemblyFileName);
-    }
-
-    private static string[] HotfixHostAssemblyNames()
-    {
-        return TestHotfix.HostAssemblyNames();
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "CONTRIBUTING.md")) &&
-                Directory.Exists(Path.Combine(directory.FullName, "samples", "Game.Unity.Agar")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not find repository root from '{AppContext.BaseDirectory}'.");
-    }
-
-    private static string GetConfigurationName()
-    {
-#if DEBUG
-        return "Debug";
-#else
-        return "Release";
-#endif
-    }
-
-    private static string BuildReloadDiagnostics(Lakona.Game.Server.Hotfix.Abstractions.HotfixReloadResult reload)
-    {
-        return string.Join(
-            Environment.NewLine,
-            new[]
-            {
-                $"Status: {reload.Status}",
-                $"RequestedPath: {reload.RequestedPath}",
-                $"ErrorMessage: {reload.ErrorMessage}",
-                $"ExceptionType: {reload.ExceptionType}",
-                "Diagnostics:",
-                string.Join(Environment.NewLine, reload.Diagnostics)
-            });
     }
 
     private static ClusterMembershipSnapshot CreateLeaderboardMembership()

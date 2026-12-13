@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using System.Threading;
+using Lakona.Rpc.Analyzers;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using static Lakona.Game.Server.Hotfix.Generators.GeneratorSymbolFacts;
@@ -18,45 +18,29 @@ namespace Lakona.Game.Server.Hotfix.Generators
             IncrementalGeneratorInitializationContext context,
             IncrementalValueProvider<HotfixGeneratorOptions> options)
         {
-            var services = context.CompilationProvider.Combine(options)
-                .Select(static (input, cancellationToken) =>
+            context.RegisterSourceOutput(context.CompilationProvider.Combine(options), static (output, input) =>
+            {
+                var (compilation, settings) = input;
+                if (!settings.GenerateStableRpcServices)
                 {
-                    var (compilation, generatorOptions) = input;
-                    if (!generatorOptions.GenerateStableRpcServices)
-                    {
-                        return [];
-                    }
+                    foreach (var attribute in compilation.Assembly.GetAttributes())
+                        if (attribute.AttributeClass?.ToDisplayString() == "Lakona.Game.Server.Hosting.RpcContractAssemblyAttribute")
+                            InvalidSource(output, attribute);
+                    if (settings.IsHotfixProject) return;
+                }
+                var services = DiscoverRpcServiceContracts(output, compilation, settings.GenerateStableRpcServices)
+                    .Select(contract => new HotfixRpcServiceInfo(
+                        contract, settings.GeneratedServerNamespace, settings.GeneratedServerNamespace))
+                    .ToArray();
 
-                    return DiscoverRpcServiceContracts(compilation, cancellationToken)
-                        .Select(contract => new HotfixRpcServiceInfo(
-                            contract,
-                            generatorOptions.GeneratedServerNamespace,
-                            generatorOptions.GeneratedServerNamespace))
-                        .ToArray();
-                });
-
-            context.RegisterSourceOutput(services, GenerateRpcServices);
-
-            var clientNotifications = context.CompilationProvider.Combine(options)
-                .Select(static (input, cancellationToken) =>
+                if (settings.GenerateStableRpcServices) GenerateRpcServices(output, services);
+                if (compilation.GetTypeByMetadataName("Lakona.Game.Server.Sessions.ClientNotificationTarget`1") is not null &&
+                    compilation.GetTypeByMetadataName("Lakona.Game.Server.Sessions.GeneratedClientNotificationExtensions") is null)
                 {
-                    var (compilation, generatorOptions) = input;
-                    if (compilation.GetTypeByMetadataName("Lakona.Game.Server.Sessions.ClientNotificationTarget`1") is null ||
-                        compilation.GetTypeByMetadataName("Lakona.Game.Server.Sessions.GeneratedClientNotificationExtensions") is not null)
-                    {
-                        return [];
-                    }
-
-                    return DiscoverRpcServiceContracts(compilation, cancellationToken)
-                        .Select(contract => new HotfixRpcServiceInfo(
-                            contract,
-                            generatorOptions.GeneratedServerNamespace,
-                            generatorOptions.GeneratedServerNamespace))
-                        .Where(static service => GetNotificationContract(service.Contract) is not null)
-                        .ToArray();
-                });
-
-            context.RegisterSourceOutput(clientNotifications, GenerateClientNotificationExtensions);
+                    GenerateClientNotificationExtensions(output,
+                        services.Where(static service => GetNotificationContract(service.Contract) is not null).ToArray());
+                }
+            });
         }
 
         private static void GenerateRpcServices(SourceProductionContext context, HotfixRpcServiceInfo[] services)
@@ -324,42 +308,31 @@ namespace Lakona.Game.Server.Hotfix.Generators
                 .Where(method => method.MethodKind == MethodKind.Ordinary);
         }
 
+        private static void InvalidSource(SourceProductionContext context, AttributeData attribute) =>
+            context.ReportDiagnostic(Diagnostic.Create(HotfixGeneratorDiagnostics.ApplicationContract,
+                attribute.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation(),
+                "[RpcContractAssembly] requires a named marker type and belongs in ServerApp."));
+
         private static IEnumerable<INamedTypeSymbol> DiscoverRpcServiceContracts(
-            Compilation compilation,
-            CancellationToken cancellationToken)
+            SourceProductionContext context, Compilation compilation, bool serverApp)
         {
             if (compilation.GetTypeByMetadataName("Lakona.Game.Server.Hosting.LakonaGameServerBuilder") is null)
-            {
                 yield break;
-            }
 
-            var seen = new HashSet<string>();
-            foreach (var contract in EnumerateTypes(compilation.Assembly.GlobalNamespace))
+            var sources = serverApp
+                ? ServerAppRpcContracts.Sources(compilation, attribute => InvalidSource(context, attribute))
+                : [compilation.Assembly];
+            foreach (var assembly in sources)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (HasRpcServiceAttribute(contract) &&
-                    seen.Add(contract.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))
+                foreach (var contract in ServerAppRpcContracts.EnumerateTypes(assembly.GlobalNamespace))
                 {
-                    yield return contract;
-                }
-            }
-
-            foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                foreach (var contract in EnumerateTypes(assembly.GlobalNamespace))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (HasRpcServiceAttribute(contract) &&
-                        seen.Add(contract.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))
-                    {
-                        yield return contract;
-                    }
+                    context.CancellationToken.ThrowIfCancellationRequested();
+                    if (HasRpcServiceAttribute(contract)) yield return contract;
                 }
             }
         }
 
-        private static bool HasRpcServiceAttribute(INamedTypeSymbol contract)
+        internal static bool HasRpcServiceAttribute(INamedTypeSymbol contract)
         {
             return contract.GetAttributes().Any(static attribute =>
                 attribute.AttributeClass?.ToDisplayString() == RpcServiceAttributeName);

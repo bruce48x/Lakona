@@ -96,7 +96,7 @@ public sealed class LakonaTestNodeBuilder
         return this;
     }
 
-    /// <summary>Loads one Hotfix assembly as this node's Actor application.</summary>
+    /// <summary>Checks a file-backed Hotfix DLL against its compiled ServerApp, then activates its loaded types.</summary>
     public LakonaTestNodeBuilder UseHotfixAssembly(Assembly assembly)
     {
         ArgumentNullException.ThrowIfNull(assembly);

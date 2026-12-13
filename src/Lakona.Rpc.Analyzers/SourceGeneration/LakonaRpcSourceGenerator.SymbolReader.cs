@@ -10,12 +10,12 @@ public sealed partial class LakonaRpcSourceGenerator
 {
     private static class RpcSymbolReader
     {
-        public static List<RpcServiceModel> FindServices(Compilation compilation)
+        public static List<RpcServiceModel> FindServices(Compilation compilation, bool isServerApp)
         {
             var notificationContracts = new Dictionary<string, NotificationContractModel>(StringComparer.Ordinal);
             var services = new List<RpcServiceModel>();
 
-            foreach (var type in EnumerateCandidateTypes(compilation))
+            foreach (var type in EnumerateCandidateTypes(compilation, isServerApp))
             {
                 if (type.TypeKind != TypeKind.Interface)
                     continue;
@@ -61,17 +61,18 @@ public sealed partial class LakonaRpcSourceGenerator
             return orderedServices;
         }
 
-        private static IEnumerable<INamedTypeSymbol> EnumerateCandidateTypes(Compilation compilation)
+        private static IEnumerable<INamedTypeSymbol> EnumerateCandidateTypes(Compilation compilation, bool isServerApp)
         {
-            var seenAssemblies = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default);
-            foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols.Prepend(compilation.Assembly))
+            var assemblies = isServerApp
+                ? ServerAppRpcContracts.Sources(compilation)
+                : compilation.SourceModule.ReferencedAssemblySymbols.Prepend(compilation.Assembly);
+            foreach (var assembly in assemblies)
             {
-                if (!seenAssemblies.Add(assembly))
-                    continue;
-                if (!SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly) && IsFrameworkAssembly(assembly.Identity.Name))
+                if (!isServerApp && !SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly) &&
+                    IsFrameworkAssembly(assembly.Identity.Name))
                     continue;
 
-                foreach (var type in EnumerateTypes(assembly.GlobalNamespace))
+                foreach (var type in ServerAppRpcContracts.EnumerateTypes(assembly.GlobalNamespace))
                     yield return type;
             }
         }
@@ -81,24 +82,6 @@ public sealed partial class LakonaRpcSourceGenerator
             assemblyName.StartsWith("Microsoft", StringComparison.Ordinal) ||
             string.Equals(assemblyName, "mscorlib", StringComparison.Ordinal) ||
             string.Equals(assemblyName, "netstandard", StringComparison.Ordinal);
-
-        private static IEnumerable<INamedTypeSymbol> EnumerateTypes(INamespaceOrTypeSymbol symbol)
-        {
-            foreach (var member in symbol.GetMembers())
-            {
-                if (member is INamespaceSymbol namespaceSymbol)
-                {
-                    foreach (var type in EnumerateTypes(namespaceSymbol))
-                        yield return type;
-                }
-                else if (member is INamedTypeSymbol namedType)
-                {
-                    yield return namedType;
-                    foreach (var nested in EnumerateTypes(namedType))
-                        yield return nested;
-                }
-            }
-        }
 
         private static RpcServiceModel CreateService(INamedTypeSymbol type, AttributeData attribute, int serviceId)
         {

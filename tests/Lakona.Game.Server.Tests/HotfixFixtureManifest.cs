@@ -5,6 +5,7 @@ using static Lakona.Game.Server.Tests.Actors.ActorActivationCatalogTests;
 using static Lakona.Game.Server.Tests.ActorTimerTests;
 using static Lakona.Game.Server.Tests.SessionLifecycleSelectionTests;
 
+[assembly: HotfixApplication(typeof(Lakona.Game.Server.Tests.LakonaGameServerTests))]
 [assembly: HotfixRequiredService(typeof(Lakona.Game.Server.Tests.LakonaGameServerTests.GeneratedRequiredServiceForTest), typeof(HotfixServiceCall<>))]
 
 // Each scan selects the declarations for one scenario from the shared test assembly.

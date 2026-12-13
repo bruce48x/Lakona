@@ -859,8 +859,13 @@ using var lease = cluster.Node("data-1").Services
 var actors = lease.Services.GetRequiredService<ActorAccess>();
 ```
 
-Dispose the lease before stopping the node. `UseHotfixAssembly` uses an already
-loaded assembly; it does not simulate collectible loading or reload publication.
+Dispose the lease before stopping the node. `UseHotfixAssembly` requires a
+file-backed Hotfix assembly and its matching ServerApp. The test node reads the
+generated App marker, checks that the file still matches the loaded module, and
+validates the DLL in a temporary collectible load context using the host's
+required contracts and dispatch boundary checks. It activates the already
+loaded types once. Use [full host tests](contributing/testing.md#full-application-host-tests)
+to exercise reload publication and rollback.
 
 This makes node join, graceful stop, abrupt stop, restart with a new
 incarnation, role-specific configuration, and membership convergence practical

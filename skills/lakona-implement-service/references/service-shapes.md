@@ -17,6 +17,11 @@ Server.Hotfix
   user-authored Hotfix service, resource components/registration, business decisions
 ```
 
+For Game.Server 0.56.0 and later, check the App's
+`[assembly: RpcContractAssembly(typeof(...))]` declarations when using a new
+shared library. Any marker in the library selects all its RPC interfaces.
+The generated starter already includes Shared.
+
 Adding a Shared service and a matching Hotfix implementation must not require a
 hand-written stable proxy, endpoint marker, or binding configurator.
 
