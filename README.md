@@ -70,6 +70,11 @@ that you can build and use without Hub. See the [Hub documentation](docs/tool/la
 Focused RPC examples for JSON, WebSocket, TCP, KCP, MemoryPack, and mixed
 transports are available under [`samples/Rpc.*`](samples).
 
+Before opening a repository Unity sample, close the sample editor and run
+`pwsh -File scripts/unity/restore-samples.ps1` from the repository root.
+The script builds the current Lakona packages and restores all five clients.
+See [Unity sample setup](samples/Common/README.md) for individual projects.
+
 ## What You Can Add Later 🚀
 
 Lakona keeps the first project small while leaving room for production needs:

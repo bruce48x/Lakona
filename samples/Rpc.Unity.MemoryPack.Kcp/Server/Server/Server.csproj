@@ -21,6 +21,9 @@
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
         <Compile Include="..\..\Shared\**\*.cs" />
+        <Compile Include="..\..\..\Common\RpcPlayer\*.cs" />
+        <Compile Include="..\..\..\Common\RpcMemoryPack\*.cs" />
+        <Compile Include="..\..\..\Common\Server\*.cs" />
         <ProjectReference Include="..\..\..\..\src\Lakona.Rpc.Analyzers\Lakona.Rpc.Analyzers.csproj"
                           ReferenceOutputAssembly="false"
                           OutputItemType="Analyzer"

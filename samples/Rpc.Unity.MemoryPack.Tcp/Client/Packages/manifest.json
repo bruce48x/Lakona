@@ -1,5 +1,8 @@
 {
   "dependencies": {
+    "com.lakona.samples.editor": "file:../../../Common/UnityEditor",
+    "com.lakona.samples.player": "file:../../../Common/RpcPlayer",
+    "com.lakona.samples.memorypack": "file:../../../Common/RpcMemoryPack",
     "com.github-glitchenzo.nugetforunity": "4.5.0",
     "com.samples.contracts": "file:../../Shared",
     "com.unity.ide.rider": "3.0.39",
@@ -13,6 +16,7 @@
     "com.unity.modules.uielements": "1.0.0",
     "com.unity.ugui": "1.0.0"
   },
+  "testables": ["com.lakona.samples.player"],
   "scopedRegistries": [
     {
       "name": "OpenUPM",

@@ -1,5 +1,23 @@
 {
   "dependencies": {
+    "com.lakona.samples.editor": {
+      "version": "file:../../../Common/UnityEditor",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {}
+    },
+    "com.lakona.samples.player": {
+      "version": "file:../../../Common/RpcPlayer",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {}
+    },
+    "com.lakona.samples.memorypack": {
+      "version": "file:../../../Common/RpcMemoryPack",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {}
+    },
     "com.github-glitchenzo.nugetforunity": {
       "version": "4.5.0",
       "depth": 0,

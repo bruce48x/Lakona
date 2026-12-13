@@ -17,6 +17,12 @@ If the enter-world handler throws, the client receives an `EnterWorldReply` with
 
 ## Run
 
+With Unity closed, [restore the client dependencies](../Common/README.md) from the repository root.
+
+```powershell
+pwsh -NoProfile -File scripts/unity/restore-samples.ps1 -Sample Game.Unity.MMO
+```
+
 1. Build Hotfix once so the stable host can load it:
 
    ```powershell
@@ -29,7 +35,7 @@ If the enter-world handler throws, the client receives an `EnterWorldReply` with
    dotnet run --project samples/Game.Unity.MMO/Server/App/Server.App.csproj
    ```
 
-3. Open `samples/Game.Unity.MMO/Client` with Unity 2022.3 LTS. Let NuGetForUnity restore the listed packages, then open `Assets/Scenes/World.unity`.
+3. Open `samples/Game.Unity.MMO/Client` with Unity 2022.3 LTS. Open `Assets/Scenes/World.unity`.
 4. Enter Play Mode, type a character name, and select **Enter World**.
 
 Use WASD or arrow keys to send movement intent. The perspective camera follows the local character across the large 240 × 240 world. Characters automatically swing a visible cuboid sword at the nearest monster in authoritative attack range; the client only chooses a target, while the server owns cooldown, range, damage, death, and respawn. Open a second Unity Editor or standalone build with another name to observe the same authoritative Zone.

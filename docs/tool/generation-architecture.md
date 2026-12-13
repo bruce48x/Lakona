@@ -255,6 +255,12 @@ initialization. The generated repository intentionally tracks that tree so a
 clone can compile on its first editor open without another NuGetForUnity
 restore.
 
+The five Unity clients in this repository use the same SDK resolver, package
+catalog, manifest renderer, archive staging and verification. Their
+[maintenance script](../../scripts/unity/restore-samples.ps1) builds local
+packages and invokes NuGetForUnity.Cli before opening the editor. Only these
+samples ignore the restored cache. Their dependency manifests remain tracked.
+
 ## Core Data Flow
 
 ### Parse Options

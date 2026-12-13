@@ -48,7 +48,7 @@ internal sealed class ProjectSpecFactory
         _ => throw new ArgumentOutOfRangeException(nameof(value), value, null)
     };
 
-    private static TransportKind Map(LakonaTransport value) => value switch
+    internal static TransportKind Map(LakonaTransport value) => value switch
     {
         LakonaTransport.Tcp => TransportKind.Tcp,
         LakonaTransport.WebSocket => TransportKind.WebSocket,
@@ -56,7 +56,7 @@ internal sealed class ProjectSpecFactory
         _ => throw new ArgumentOutOfRangeException(nameof(value), value, null)
     };
 
-    private static SerializerKind Map(LakonaSerializer value) => value switch
+    internal static SerializerKind Map(LakonaSerializer value) => value switch
     {
         LakonaSerializer.Json => SerializerKind.Json,
         LakonaSerializer.MemoryPack => SerializerKind.MemoryPack,

@@ -36,7 +36,7 @@ namespace Rpc.Testing
             return step.Step;
         }
 
-        public override void OnPlayerNotify(PlayerNotify notify)
+        public override void OnNotify(PlayerNotify notify)
         {
             _host.HandleNotification("player", notify.Message);
         }

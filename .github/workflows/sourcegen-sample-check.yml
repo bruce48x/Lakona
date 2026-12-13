@@ -13,7 +13,17 @@ on:
       - "src/Lakona.Rpc.Server/**"
       - "src/Lakona.Rpc.Transport.*/**"
       - "src/Lakona.Rpc.Serializer.*/**"
+      - "src/Lakona.Game.Abstractions/**"
+      - "src/Lakona.Game.Client/**"
+      - "src/Lakona.ProjectSystem/**"
+      - "samples/Common/**"
+      - "samples/Game.Unity.*/**"
       - "samples/Rpc.*/**"
+      - "scripts/unity/**"
+      - "scripts/rpc/test-unity-sample-shutdown.ps1"
+      - "tests/Unity/**"
+      - "tests/Lakona.RepositoryGuards.Tests/Unity*.cs"
+      - "tests/Lakona.ProjectSystem.Tests/Integration/ProjectSystemArchitectureScanTests.cs"
       - "scripts/rpc/sample.ps1"
       - "scripts/rpc/check-generated-code.ps1"
   pull_request:
@@ -25,7 +35,17 @@ on:
       - "src/Lakona.Rpc.Server/**"
       - "src/Lakona.Rpc.Transport.*/**"
       - "src/Lakona.Rpc.Serializer.*/**"
+      - "src/Lakona.Game.Abstractions/**"
+      - "src/Lakona.Game.Client/**"
+      - "src/Lakona.ProjectSystem/**"
+      - "samples/Common/**"
+      - "samples/Game.Unity.*/**"
       - "samples/Rpc.*/**"
+      - "scripts/unity/**"
+      - "scripts/rpc/test-unity-sample-shutdown.ps1"
+      - "tests/Unity/**"
+      - "tests/Lakona.RepositoryGuards.Tests/Unity*.cs"
+      - "tests/Lakona.ProjectSystem.Tests/Integration/ProjectSystemArchitectureScanTests.cs"
       - "scripts/rpc/sample.ps1"
       - "scripts/rpc/check-generated-code.ps1"
 
@@ -35,6 +55,29 @@ env:
 jobs:
   sourcegen-samples:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: agar_tests
+          POSTGRES_USER: lakona
+          POSTGRES_PASSWORD: lakona_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lakona -d agar_tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     defaults:
       run:
         working-directory: ${{ github.workspace }}
@@ -50,5 +93,40 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Verify clean Unity dependency restore
+        shell: pwsh
+        run: |
+          $tracked = git ls-files 'samples/*.Unity.*/Client/Assets/Packages/*' 'samples/*.Unity.*/Client/Assets/Packages.meta'
+          if ($tracked) { throw "Sample NuGet caches must not be tracked." }
+          ./scripts/unity/restore-samples.ps1 -Check
+
+      - name: Check sample structure and versions
+        run: |
+          dotnet test tests/Lakona.RepositoryGuards.Tests/Lakona.RepositoryGuards.Tests.csproj --filter FullyQualifiedName~Unity
+          dotnet test tests/Lakona.ProjectSystem.Tests/Lakona.ProjectSystem.Tests.csproj --filter "FullyQualifiedName~RpcUnitySamples|FullyQualifiedName~DependencyPlannerTests"
+
+      - name: Run Agar and MMO server tests
+        env:
+          AGAR_TEST_POSTGRES: "Host=127.0.0.1;Port=5432;Database=agar_tests;Username=lakona;Password=lakona_test_password"
+          AGAR_TEST_REDIS: "127.0.0.1:6379"
+        run: |
+          dotnet test samples/Game.Unity.Agar/tests/BusinessLogic.Tests/BusinessLogic.Tests.csproj -c Release
+          dotnet test samples/Game.Unity.MMO/tests/BusinessLogic.Tests/BusinessLogic.Tests.csproj -c Release
+
       - name: Check source-generated samples
         run: pwsh -NoProfile -File scripts/rpc/check-generated-code.ps1 -Configuration Release
+
+  unity-samples:
+    # The Unity license stays on the dedicated runner. Never run PR code there.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.LAKONA_UNITY_CI == 'true'
+    runs-on: [self-hosted, unity-2022]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: true
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Run clean EditMode and PlayMode tests
+        run: pwsh -NoProfile -File scripts/unity/test-samples.ps1

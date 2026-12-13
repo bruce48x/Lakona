@@ -4,12 +4,12 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
-## 2026-12-13 — A clearer arena and simpler startup for new projects
+## 2026-12-13 — Project startup and reproducible Unity samples
 
-**Key releases:** `Lakona.Tool 0.43.147`, `Lakona.Hub 0.18.38` and `Lakona.Rpc.Transport.Kcp 0.11.70`.
+**Key releases:** `Lakona.Tool 0.43.148`, `Lakona.Hub 0.18.39` and `Lakona.Rpc.Transport.Kcp 0.11.70`.
 
-- Unity, Tuanjie and Godot starters separate login from gameplay and reserve a compact status bar above the battlefield.
-- `lakona-tool run` builds and starts the generated server. Developers can tune arena rules in Hotfix while the server runs.
+- Unity, Tuanjie and Godot starters separate login from gameplay. `lakona-tool run` starts the server with live Hotfix tuning.
+- Five Unity samples restore source-matched packages from manifests. Generated projects keep a complete dependency snapshot.
 - The Windows KCP listener keeps accepting players after a client exits. The generated arena pauses when the last player disconnects and releases offline player state when the session expires.
 
 ## 2026-12-08 — RPC service selection in new projects

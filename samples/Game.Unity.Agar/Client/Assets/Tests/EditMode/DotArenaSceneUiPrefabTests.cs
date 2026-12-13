@@ -10,6 +10,7 @@ using TMPro;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UI;
+using NUnitAssert = NUnit.Framework.Assert;
 
 namespace SampleClient.Gameplay.Tests
 {
@@ -524,16 +525,18 @@ namespace SampleClient.Gameplay.Tests
         }
 
         [Test]
-        public void ClientAssetsDoNotContainImageFiles()
+        public void SampleAssetsDoNotContainImageFiles()
         {
             var rootPath = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             var imageFiles = Directory.EnumerateFiles(Application.dataPath, "*", SearchOption.AllDirectories)
                 .Where(path => ImageAssetExtensions.Contains(Path.GetExtension(path).ToLowerInvariant()))
                 .Select(path => Path.GetRelativePath(rootPath, path).Replace('\\', '/'))
+                // NuGetForUnity may extract vendor package icons in the ignored cache.
+                .Where(path => !path.StartsWith("Assets/Packages/", System.StringComparison.OrdinalIgnoreCase))
                 .OrderBy(path => path)
                 .ToArray();
 
-            Assert.That(imageFiles, Is.Empty, string.Join("\n", imageFiles));
+            NUnitAssert.That(imageFiles, Is.Empty, string.Join("\n", imageFiles));
         }
 
         [Test]

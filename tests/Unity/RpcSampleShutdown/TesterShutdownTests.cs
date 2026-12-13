@@ -25,6 +25,10 @@ namespace Lakona.SampleTests
         public IEnumerator Destroy_during_poll_releases_the_connection() => StopWhileWaiting(2, disableFirst: false);
 
         [UnityTest]
+        public IEnumerator Disable_during_send_cancels_the_inflight_write() =>
+            StopWhileWaiting(1, disableFirst: true, holdSend: true);
+
+        [UnityTest]
         public IEnumerator Shutdown_during_connect_disposes_after_connect_returns()
         {
             var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -58,7 +62,7 @@ namespace Lakona.SampleTests
             }
         }
 
-        private static IEnumerator StopWhileWaiting(int heldPlayerMethod, bool disableFirst)
+        private static IEnumerator StopWhileWaiting(int heldPlayerMethod, bool disableFirst, bool holdSend = false)
         {
             var peers = new List<HoldingPeer>();
             var owner = new GameObject("RPC shutdown test");
@@ -68,7 +72,7 @@ namespace Lakona.SampleTests
             tester.RequestIntervalSeconds = 0.1f;
             tester.Options = () =>
             {
-                var peer = new HoldingPeer(heldPlayerMethod);
+                var peer = new HoldingPeer(heldPlayerMethod, holdSend: holdSend);
                 peers.Add(peer);
                 return new RpcClientOptions(peer, new EmptyDtoSerializer());
             };
@@ -102,8 +106,11 @@ namespace Lakona.SampleTests
                 yield return null; // Drain the Unity-context continuations from cancellation and disposal.
                 NUnitAssert.That(peers.Count, Is.EqualTo(connections), "Startup opened another connection after shutdown.");
                 NUnitAssert.That(peers.Sum(peer => peer.Requests), Is.EqualTo(requests));
-                NUnitAssert.That(peers.All(peer => peer.RequestTokens.All(token => token.IsCancellationRequested)), Is.True,
-                    "A generated RPC call did not receive the session's cancellation.");
+                // The runtime disposes its linked write token as soon as SendFrameAsync returns.
+                // Only outstanding writes receive cancellation when a session ends.
+                if (holdSend)
+                    NUnitAssert.That(peers.All(peer => peer.HeldWrite.IsCancellationRequested), Is.True,
+                        "Shutdown did not cancel a pending request write.");
                 NUnitAssert.That(peers.All(peer => peer.Disposals == 1), Is.True);
                 NUnitAssert.That(lateMessages, Is.Empty);
             }
@@ -130,17 +137,20 @@ namespace Lakona.SampleTests
             private readonly Task pendingConnect;
             private readonly SemaphoreSlim available = new(0);
             private readonly ConcurrentQueue<TransportFrame> responses = new();
-            public readonly ConcurrentQueue<CancellationToken> RequestTokens = new();
+            private readonly bool holdSend;
+            private int requests;
+            public CancellationToken HeldWrite { get; private set; }
             private int playerPolls;
             private int disposals;
             private int holding;
 
-            public HoldingPeer(int heldPlayerMethod, Task pendingConnect = null)
+            public HoldingPeer(int heldPlayerMethod, Task pendingConnect = null, bool holdSend = false)
             {
                 this.heldPlayerMethod = heldPlayerMethod;
+                this.holdSend = holdSend;
                 this.pendingConnect = pendingConnect ?? Task.CompletedTask;
             }
-            public int Requests => RequestTokens.Count;
+            public int Requests => Volatile.Read(ref requests);
             public int Disposals => Volatile.Read(ref disposals);
             public bool Holding => Volatile.Read(ref holding) != 0;
             public bool IsConnected => Disposals == 0;
@@ -157,12 +167,14 @@ namespace Lakona.SampleTests
                 if (RpcEnvelopeCodec.PeekFrameType(frame.Span) != RpcFrameType.Request) return default;
                 using var copy = TransportFrame.CopyOf(frame.Span);
                 using var request = RpcEnvelopeCodec.DecodeRequest(copy);
-                RequestTokens.Enqueue(ct);
+                Interlocked.Increment(ref requests);
                 // Let the first complete polling round exercise every module before holding the next player poll.
                 if (request.ServiceId == 1 && request.MethodId == heldPlayerMethod &&
                     (heldPlayerMethod == 1 || Interlocked.Increment(ref playerPolls) == 2))
                 {
+                    HeldWrite = ct;
                     Volatile.Write(ref holding, 1);
+                    if (holdSend) return new ValueTask(Task.Delay(Timeout.Infinite, ct));
                 }
                 else
                 {

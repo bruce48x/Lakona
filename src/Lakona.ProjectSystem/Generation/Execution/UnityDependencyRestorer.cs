@@ -45,7 +45,8 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
                 StageResolvedPackages(bootstrapRoot, inputs.Packages);
             await RunRestoreAsync(inputs.Editor.ExecutablePath, bootstrapRoot, cancellationToken).ConfigureAwait(false);
             var packagesRoot = Path.Combine(bootstrapRoot, "Assets", "Packages");
-            VerifyPackages(plan, packagesRoot);
+            VerifyPackages(plan.Files.Single(file => file.RelativePath.Equals(
+                "Client/Assets/packages.config", StringComparison.OrdinalIgnoreCase)).Content, packagesRoot);
             return new RestoredUnityDependencies(packagesRoot, bootstrapRoot);
         }
         catch (EditorStopException ex)
@@ -88,7 +89,7 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
         File.WriteAllText(Path.Combine(editorRoot, "LakonaRestoreEntrypoint.cs"), RestoreEntrypointSource);
     }
 
-    private static void StageResolvedPackages(string root, IReadOnlyList<UnityPackage> packages)
+    internal static void StageResolvedPackages(string root, IReadOnlyList<UnityPackage> packages)
     {
         // Import the exact archives NuGet selected, even for a local or offline feed.
         var feed = Directory.CreateDirectory(Path.Combine(root, "feed")).FullName;
@@ -186,10 +187,9 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
 
     private sealed class EditorStopException(string message, Exception cause) : Exception(message, cause);
 
-    private static void VerifyPackages(GenerationPlan plan, string packagesRoot)
+    internal static void VerifyPackages(string manifestContent, string packagesRoot)
     {
-        var config = plan.Files.Single(file => file.RelativePath.Equals("Client/Assets/packages.config", StringComparison.OrdinalIgnoreCase));
-        foreach (var item in XDocument.Parse(config.Content).Root!.Elements("package"))
+        foreach (var item in XDocument.Parse(manifestContent).Root!.Elements("package"))
         {
             var id = item.Attribute("id")!.Value;
             var version = item.Attribute("version")!.Value;

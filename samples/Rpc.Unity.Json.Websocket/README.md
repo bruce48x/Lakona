@@ -9,7 +9,15 @@ Minimal RPC sample over WebSocket with JSON serialization.
 
 ## Quick Start
 
-Build or regenerate the sample from the repository root:
+With Unity closed, [restore the client dependencies](../Common/README.md) from the repository root.
+
+```powershell
+pwsh -NoProfile -File scripts/unity/restore-samples.ps1 -Sample Rpc.Unity.Json.Websocket
+```
+
+Unity and the server compile the same [player contracts](../Common/RpcPlayer) and the server uses the shared [player service](../Common/Server/PlayerService.cs).
+
+Build the server from the repository root.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\rpc\sample.ps1 -Sample Rpc.Unity.Json.Websocket

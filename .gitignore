@@ -72,7 +72,9 @@ Recordings/
 # Keep intentional Godot sample project files trackable.
 !/samples/*.Godot*/Client/*.csproj
 
-# NuGetForUnity restored packages in samples
+# NuGetForUnity caches only. Keep UPM manifests and generated project snapshots.
+/samples/*.Unity.*/Client/Assets/Packages/
+/samples/*.Unity.*/Client/Assets/Packages.meta
 
 # Generated RPC glue should not be committed.
 /samples/*/Server/*/Generated/

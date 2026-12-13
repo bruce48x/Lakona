@@ -1,5 +1,7 @@
 {
   "dependencies": {
+    "com.lakona.samples.editor": "file:../../../Common/UnityEditor",
+    "com.lakona.samples.player": "file:../../../Common/RpcPlayer",
     "com.github-glitchenzo.nugetforunity": "4.5.0",
     "com.samples.contracts": "file:../../Shared",
     "com.unity.modules.uielements": "1.0.0",
@@ -13,6 +15,7 @@
     "com.unity.modules.physics2d": "1.0.0",
     "com.unity.modules.screencapture": "1.0.0"
   },
+  "testables": ["com.lakona.samples.player"],
   "scopedRegistries": [
     {
       "name": "OpenUPM",

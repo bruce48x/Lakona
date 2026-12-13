@@ -227,6 +227,20 @@ Unity tests use NUnit and Unity Test Framework. Use `[UnityTest]` with
 `IEnumerator` for asynchronous Unity tests and alias assertions with
 `using NUnitAssert = NUnit.Framework.Assert;`.
 
+Run `pwsh -File scripts/unity/restore-samples.ps1 -Check` to verify the five
+[sample manifests](../../samples/Common/README.md) and rebuild the ignored
+caches with Unity closed. The SourceGen Sample Check workflow runs this check,
+repository guards, the four RPC server builds and both game server test suites.
+Agar uses dedicated PostgreSQL and Redis services.
+
+Run `pwsh -File scripts/unity/test-samples.ps1` with an activated Unity 2022.3
+editor to test clean copies without a previous Library or NuGet cache. Set
+`UNITY_PATH` or pass `-UnityPath` when the editor is installed elsewhere.
+EditMode covers all five clients. PlayMode checks the Agar offline game,
+MMO presentation and RPC shutdown. Logs and NUnit results stay under
+`.tmp/ut/`. On main, set the repository variable `LAKONA_UNITY_CI=true` to
+enable this job on a licensed self-hosted runner labeled `unity-2022`.
+
 Run `pwsh -File scripts/rpc/test-unity-sample-shutdown.ps1` to verify the Unity
 RPC testers when a component closes during connection, login, or polling.
 It restores the sample dependencies in isolated projects and runs the PlayMode

@@ -1,0 +1,8 @@
+{
+  "name": "Lakona.Samples.Editor",
+  "includePlatforms": [
+    "Editor"
+  ],
+  "overrideReferences": true,
+  "autoReferenced": false
+}

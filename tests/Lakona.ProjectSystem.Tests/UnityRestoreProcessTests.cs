@@ -45,6 +45,30 @@ public sealed class UnityRestoreProcessTests
         }
     }
 
+    [Fact]
+    public void Unity_package_verification_requires_matching_metadata_and_a_nonempty_runtime_assembly()
+    {
+        const string manifest = """<packages><package id="Lakona.Rpc.Core" version="1.2.3" /></packages>""";
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var package = root.CreateSubdirectory("Lakona.Rpc.Core.1.2.3");
+            var metadata = Path.Combine(package.FullName, "Lakona.Rpc.Core.nuspec");
+            var dll = Path.Combine(package.FullName, "Lakona.Rpc.Core.dll");
+            File.WriteAllText(metadata, "<package><metadata><id>Lakona.Rpc.Core</id><version>0.1.0</version></metadata></package>");
+            Assert.Throws<LakonaProjectCreationException>(() => UnityDependencyRestorer.VerifyPackages(manifest, root.FullName));
+            File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("0.1.0", "1.2.3"));
+            File.WriteAllBytes(dll, []);
+            Assert.Throws<LakonaProjectCreationException>(() => UnityDependencyRestorer.VerifyPackages(manifest, root.FullName));
+            File.WriteAllBytes(dll, [1]);
+            UnityDependencyRestorer.VerifyPackages(manifest, root.FullName);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

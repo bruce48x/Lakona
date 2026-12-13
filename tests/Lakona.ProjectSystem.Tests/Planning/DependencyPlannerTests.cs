@@ -7,6 +7,27 @@ namespace Lakona.ProjectSystem.Tests.Planning;
 public sealed class DependencyPlannerTests
 {
     [Fact]
+    public void UnityRpcSamplesOnlyBringTheSelectedSerializerAndTransport()
+    {
+        var roots = DependencyPlanner.UnityRoots([TransportKind.WebSocket], SerializerKind.Json, false, new PackageCatalog());
+        Assert.Equal(["Lakona.Rpc.Core", "Lakona.Rpc.Client", "Lakona.Rpc.Transport.WebSocket", "Lakona.Rpc.Serializer.Json"],
+            roots.Select(package => package.Id));
+    }
+
+    [Fact]
+    public void UnityGameCanCombineTransportsWithoutDuplicatingSharedPackages()
+    {
+        var roots = DependencyPlanner.UnityRoots(
+            [TransportKind.WebSocket, TransportKind.Kcp, TransportKind.WebSocket], SerializerKind.MemoryPack, true, new PackageCatalog());
+        Assert.Equal(roots.Count, roots.DistinctBy(package => package.Id).Count());
+        AssertPackage(roots, "Lakona.Game.Client");
+        AssertPackage(roots, "Lakona.Rpc.Transport.Kcp");
+        AssertPackage(roots, "Lakona.Rpc.Transport.WebSocket");
+        AssertPackage(roots, "MemoryPack.Generator");
+        AssertPackage(roots, "System.Text.Json");
+    }
+
+    [Fact]
     public void Create_SharedMemoryPack_IncludesContractDependenciesWithoutRpcAdapter()
     {
         var references = DependencyPlanner.Create(ProjectTarget.Shared, Spec(serializer: SerializerKind.MemoryPack)).PackageReferences;

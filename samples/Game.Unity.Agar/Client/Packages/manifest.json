@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "com.lakona.samples.editor": "file:../../../Common/UnityEditor",
     "com.coplaydev.unity-mcp": "10.2.0",
     "com.github-glitchenzo.nugetforunity": "4.5.0",
     "com.lakona-game.agar.unity.shared": "file:../../Shared",

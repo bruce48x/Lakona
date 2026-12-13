@@ -209,7 +209,7 @@ public sealed class ProjectSystemArchitectureScanTests
             var manifestPath = Path.Combine(sampleRoot, "Client", "Packages", "manifest.json");
 
             Assert.True(File.Exists(Path.Combine(sharedRoot, "package.json")));
-            Assert.NotEmpty(Directory.GetFiles(sharedRoot, "*.cs", SearchOption.TopDirectoryOnly));
+            Assert.True(File.Exists(Path.Combine(sharedRoot, "Game.Rpc.Contracts.asmdef")));
             Assert.Empty(Directory.Exists(oldEmbeddedContracts)
                 ? Directory.GetFiles(oldEmbeddedContracts, "*", SearchOption.AllDirectories)
                 : []);
@@ -222,23 +222,18 @@ public sealed class ProjectSystemArchitectureScanTests
                     .GetProperty("com.samples.contracts")
                     .GetString());
 
-            var clientRoot = Path.Combine(sampleRoot, "Client");
-            var editorTestProjectPath = Path.Combine(clientRoot, "Game.Rpc.Tests.Editor.csproj");
-            if (!File.Exists(editorTestProjectPath))
-                continue;
+            var dependencies = manifest.RootElement.GetProperty("dependencies");
+            Assert.Equal("file:../../../Common/RpcPlayer", dependencies.GetProperty("com.lakona.samples.player").GetString());
+            Assert.Contains(@"..\..\..\Common\RpcPlayer\*.cs", serverProject, StringComparison.Ordinal);
+            Assert.Contains(@"..\..\..\Common\Server\*.cs", serverProject, StringComparison.Ordinal);
+            var memoryPack = sampleName.Contains("MemoryPack", StringComparison.Ordinal);
+            Assert.Equal(memoryPack, dependencies.TryGetProperty("com.lakona.samples.memorypack", out _));
+            Assert.Equal(memoryPack, serverProject.Contains(@"..\..\..\Common\RpcMemoryPack\*.cs", StringComparison.Ordinal));
+            Assert.Contains(manifest.RootElement.GetProperty("testables").EnumerateArray(),
+                item => item.GetString() == "com.lakona.samples.player");
 
-            var editorTestProject = System.Xml.Linq.XDocument.Load(editorTestProjectPath);
-            var projectNamespace = editorTestProject.Root!.Name.Namespace;
-            var compileIncludes = editorTestProject
-                .Descendants(projectNamespace + "Compile")
-                .Select(static element => element.Attribute("Include")?.Value)
-                .Where(static include => !string.IsNullOrWhiteSpace(include));
-            foreach (var include in compileIncludes)
-            {
-                Assert.True(
-                    File.Exists(Path.Combine(clientRoot, include!)),
-                    $"Unity editor test project references missing source: {sampleName}/{include}");
-            }
+            Assert.False(File.Exists(Path.Combine(sharedRoot, "IPlayerService.cs")));
+            Assert.False(File.Exists(Path.Combine(sampleRoot, "Server", "Server", "Services", "PlayerService.cs")));
         }
 
     }

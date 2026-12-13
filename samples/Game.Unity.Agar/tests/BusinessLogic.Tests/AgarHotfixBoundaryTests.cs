@@ -21,7 +21,11 @@ public sealed class AgarHotfixBoundaryTests
         Assert.Contains("[ActorMethod(\"login-and-attach\")]", userBehavior, StringComparison.Ordinal);
         Assert.DoesNotContain("static behavior => behavior.LoginAsync", loginService, StringComparison.Ordinal);
         Assert.DoesNotContain("static behavior => behavior.AttachAsync", loginService, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(loginService, @"\.CallAsync\(").Cast<Match>());
+        // A previous session can leave room cleanup pending. It is separate from login and attach.
+        var calls = Regex.Matches(loginService, @"\.CallAsync\(\s*static behavior => behavior\.(\w+)")
+            .Select(match => match.Groups[1].Value).Order(StringComparer.Ordinal);
+        Assert.Equal(["FlushRoomLeavesAsync", "LoginAndAttachAsync"], calls);
+        Assert.Matches(@"if\s*\(loginResult\.HasPendingRoomLeaves\)\s*\{\s*try\s*\{\s*await _actors[^;]*\.FlushRoomLeavesAsync", loginService);
         Assert.Contains("RollbackLoginSessionAsync", loginService, StringComparison.Ordinal);
         Assert.Contains(".TerminateSessionAsync(", loginService, StringComparison.Ordinal);
         Assert.DoesNotContain(" LoginAsync(this UserActor", userBehavior, StringComparison.Ordinal);

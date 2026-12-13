@@ -4,19 +4,24 @@
 单机模式离线运行；联机模式由客户端执行确定性模拟，服务端组帧、转发输入并处理业务状态。
 
 - [设计与边界](docs/GAMEPLAY_DESIGN.md)
-- [生产上线门槛](docs/PRODUCTION_LAUNCH_PLAN.md)
 - [本地集群教程](https://bruce48x.github.io/Lakona/posts/agar/)
 
 ## 快速运行
 
-需要 Docker、PowerShell 7 和 Unity 2022 LTS。在本样例目录执行：
+首次使用或更新依赖后，关闭 Unity，在仓库根目录用 PowerShell 7 和 .NET 10 SDK [还原客户端依赖](../Common/README.md)。
+
+```powershell
+pwsh -NoProfile -File scripts/unity/restore-samples.ps1 -Sample Game.Unity.Agar
+```
+
+联机模式需要 Docker。在本样例目录启动服务端。
 
 ```powershell
 pwsh -NoProfile -File ./server-ctl.ps1 start -Topology single
 ```
 
 脚本构建镜像、启动数据库和游戏服务，并等待 readiness 成功。
-用 Unity 打开 [Client](Client)，运行 `Assets/Scenes/Game.unity`，选择联机并登录。
+用 Unity 打开 [Client](Client)，运行 `Assets/Scenes/Gameplay.unity`，选择联机并登录。
 单机模式无需启动服务端；移动使用 `W/A/S/D`。
 
 三节点运行省略 `-Topology single`。状态、日志、停止及其他参数见脚本帮助：
@@ -75,7 +80,6 @@ pwsh -NoProfile -File scripts/game/ci/test-agar-three-node.ps1
 三节点 E2E 的参数和排障见
 [专用验证 skill](../../.agents/skills/agar-three-node-e2e/SKILL.md)；
 测试只能串行运行，环境复用仍会重启和替换节点。
-完整生命周期及人工验收要求见[生产上线门槛](docs/PRODUCTION_LAUNCH_PLAN.md#验证门槛)。
 
 客户端压测从仓库根目录运行，完整参数由脚本帮助维护：
 

@@ -27,7 +27,6 @@ namespace Rpc.Testing
         {
             private readonly TcpTransport _tcp;
             private readonly Lazy<Task> _close;
-            private CancellationTokenRegistration _sessionCancellation;
 
             public SessionTcpTransport(string host, int port)
             {
@@ -37,26 +36,21 @@ namespace Rpc.Testing
 
             public bool IsConnected => _tcp.IsConnected;
 
-            public async ValueTask ConnectAsync(CancellationToken ct = default)
-            {
-                await _tcp.ConnectAsync(ct).ConfigureAwait(false);
-                // The tester passes its session lifetime here. Closing the socket interrupts a pending
-                // Mono NetworkStream read so RPC disposal can join the receive loop even without a reply.
-                _sessionCancellation = ct.Register(() => { _ = _close.Value; });
-                ct.ThrowIfCancellationRequested();
-            }
+            public ValueTask ConnectAsync(CancellationToken ct = default) => _tcp.ConnectAsync(ct);
 
             public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default) =>
                 _tcp.SendFrameAsync(frame, ct);
 
-            public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default) =>
-                _tcp.ReceiveFrameAsync(ct);
-
-            public ValueTask DisposeAsync()
+            public async ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
             {
-                _sessionCancellation.Dispose();
-                return new ValueTask(_close.Value);
+                // ConnectAsync's linked token expires after the handshake. The receive loop uses
+                // the connection lifetime. Close the socket to interrupt a pending Mono read.
+                using var cancellation = ct.Register(() => { _ = _close.Value; });
+                ct.ThrowIfCancellationRequested();
+                return await _tcp.ReceiveFrameAsync(ct).ConfigureAwait(false);
             }
+
+            public ValueTask DisposeAsync() => new ValueTask(_close.Value);
         }
     }
 }

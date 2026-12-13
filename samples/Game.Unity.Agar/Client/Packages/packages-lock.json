@@ -17,6 +17,12 @@
       },
       "url": "https://package.openupm.com"
     },
+    "com.lakona.samples.editor": {
+      "version": "file:../../../Common/UnityEditor",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {}
+    },
     "com.github-glitchenzo.nugetforunity": {
       "version": "4.5.0",
       "depth": 0,

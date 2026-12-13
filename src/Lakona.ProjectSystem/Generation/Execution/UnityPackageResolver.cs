@@ -8,10 +8,15 @@ namespace Lakona.ProjectSystem.Generation.Execution;
 
 internal static class UnityPackageResolver
 {
-    public static async Task<IReadOnlyList<UnityPackage>> ResolveAsync(
-        LakonaProjectSpec spec, CancellationToken cancellationToken)
+    public static Task<IReadOnlyList<UnityPackage>> ResolveAsync(
+        LakonaProjectSpec spec, CancellationToken cancellationToken) =>
+        ResolveAsync(DependencyPlanner.Create(ProjectTarget.UnityClient, spec).PackageReferences,
+            [PackageCatalog.UnityFeed(spec.ClientEngine)], spec.DotNetExecutablePath ?? "dotnet", cancellationToken);
+
+    internal static async Task<IReadOnlyList<UnityPackage>> ResolveAsync(
+        IReadOnlyList<PackageReferenceSpec> roots, IReadOnlyList<string> sources,
+        string dotnet, CancellationToken cancellationToken)
     {
-        var roots = DependencyPlanner.Create(ProjectTarget.UnityClient, spec).PackageReferences;
         var directory = Directory.CreateTempSubdirectory("Lakona.UnityPackages.");
         try
         {
@@ -24,11 +29,11 @@ internal static class UnityPackageResolver
                     new XAttribute("Include", item.Id), new XAttribute("Version", $"[{item.Version}]")))));
             project.Save(Path.Combine(directory.FullName, "Unity.csproj"));
             new XElement("configuration", new XElement("packageSources", new XElement("clear"),
-                new XElement("add", new XAttribute("key", "unity"),
-                    new XAttribute("value", PackageCatalog.UnityFeed(spec.ClientEngine)))))
+                sources.Select((source, index) => new XElement("add",
+                    new XAttribute("key", $"unity{index}"), new XAttribute("value", source)))))
                 .Save(Path.Combine(directory.FullName, "NuGet.Config"));
 
-            await RestoreAsync(spec.DotNetExecutablePath ?? "dotnet", directory.FullName, cancellationToken)
+            await RestoreAsync(dotnet, directory.FullName, cancellationToken)
                 .ConfigureAwait(false);
             using var assets = JsonDocument.Parse(await File.ReadAllBytesAsync(
                 Path.Combine(directory.FullName, "obj", "project.assets.json"), cancellationToken).ConfigureAwait(false));

@@ -67,25 +67,38 @@ internal static class DependencyPlanner
         return references;
     }
 
-    private static IReadOnlyList<PackageReferenceSpec> CreateUnityClientPlan(LakonaProjectSpec spec, DomainPackageCatalog catalog)
+    internal static IReadOnlyList<PackageReferenceSpec> UnityRoots(
+        IEnumerable<TransportKind> transports, SerializerKind serializer, bool includeGame, DomainPackageCatalog catalog)
     {
         var roots = new List<PackageReferenceSpec>
         {
             Unity("Lakona.Rpc.Core", catalog.LakonaRpcCore),
-            Unity("Lakona.Rpc.Client", catalog.LakonaRpcClient, manuallyInstalled: true),
-            Unity(GetTransportPackage(spec.Transport), GetTransportVersion(spec.Transport, catalog), manuallyInstalled: true),
-            Unity(GetSerializerPackage(spec.Serializer), GetSerializerVersion(spec.Serializer, catalog), manuallyInstalled: true),
-            Unity("Lakona.Game.Client", catalog.LakonaGameClient),
-            Unity("Lakona.Game.Abstractions", catalog.LakonaGameAbstractions),
-            Unity("Microsoft.Extensions.Logging.Console", catalog.MicrosoftExtensionsLoggingConsole),
-            Unity("MemoryPack", catalog.MemoryPack),
-            Unity("MemoryPack.Generator", catalog.MemoryPack)
+            Unity("Lakona.Rpc.Client", catalog.LakonaRpcClient, manuallyInstalled: true)
         };
-        // Keep the logging provider's JSON dependency on the serviced 8.x baseline.
-        // The JSON transport adapter supplies its own newer requirement.
-        if (spec.Serializer != SerializerKind.Json)
-            roots.Add(Unity("System.Text.Json", catalog.SystemTextJson));
+        foreach (var transport in transports.Distinct())
+            roots.Add(Unity(GetTransportPackage(transport), GetTransportVersion(transport, catalog), manuallyInstalled: true));
+        roots.Add(Unity(GetSerializerPackage(serializer), GetSerializerVersion(serializer, catalog), manuallyInstalled: true));
 
+        if (includeGame)
+        {
+            roots.Add(Unity("Lakona.Game.Client", catalog.LakonaGameClient));
+            roots.Add(Unity("Lakona.Game.Abstractions", catalog.LakonaGameAbstractions));
+            roots.Add(Unity("Microsoft.Extensions.Logging.Console", catalog.MicrosoftExtensionsLoggingConsole));
+        }
+        // Game contracts use MemoryPack even when the connection uses JSON.
+        if (includeGame || serializer == SerializerKind.MemoryPack)
+        {
+            roots.Add(Unity("MemoryPack", catalog.MemoryPack));
+            roots.Add(Unity("MemoryPack.Generator", catalog.MemoryPack));
+        }
+        if (includeGame && serializer != SerializerKind.Json)
+            roots.Add(Unity("System.Text.Json", catalog.SystemTextJson));
+        return roots;
+    }
+
+    private static IReadOnlyList<PackageReferenceSpec> CreateUnityClientPlan(LakonaProjectSpec spec, DomainPackageCatalog catalog)
+    {
+        var roots = UnityRoots([spec.Transport], spec.Serializer, includeGame: true, catalog);
         if (spec.UnityPackages is null) return roots;
         var manual = roots.Where(static item => item.ManuallyInstalled)
             .Select(static item => item.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);

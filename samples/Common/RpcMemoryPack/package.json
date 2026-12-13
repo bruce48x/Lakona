@@ -1,0 +1,6 @@
+{
+  "name": "com.lakona.samples.memorypack",
+  "version": "1.0.0",
+  "displayName": "Lakona RPC MemoryPack Player DTOs",
+  "unity": "2022.3"
+}

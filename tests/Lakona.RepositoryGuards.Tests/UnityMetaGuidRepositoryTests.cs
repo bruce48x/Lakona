@@ -6,19 +6,19 @@ namespace Lakona.RepositoryGuards.Tests;
 public sealed class UnityMetaGuidRepositoryTests
 {
     [Fact]
-    public void Sample_import_guard_meta_files_have_valid_unique_unity_guids()
+    public void Shared_sample_assets_have_valid_unique_unity_guids()
     {
         var repositoryRoot = FindRepositoryRoot();
         var metaPaths = Directory
             .EnumerateFiles(
-                Path.Combine(repositoryRoot, "samples"),
-                "LakonaGameNuGetPackageImportGuard.cs.meta",
+                Path.Combine(repositoryRoot, "samples", "Common"),
+                "*.meta",
                 SearchOption.AllDirectories)
             .Order(StringComparer.Ordinal)
             .ToArray();
         var guidOwners = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        Assert.True(metaPaths.Length > 0, "Expected to find sample import guard Unity meta files.");
+        Assert.Contains(metaPaths, path => Path.GetFileName(path) == "LakonaGameNuGetPackageImportGuard.cs.meta");
         foreach (var metaPath in metaPaths)
         {
             var relativePath = NormalizeRelativePath(repositoryRoot, metaPath);
