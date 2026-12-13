@@ -299,6 +299,46 @@ public class KcpTransportTests
     }
 
     [Fact]
+    public async Task KcpListener_SendToClosedClientPreservesExistingAndNewConnections()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        await using var listener = new KcpListener(new IPEndPoint(IPAddress.Loopback, 0));
+        var endpoint = (IPEndPoint)listener.LocalEndPoint!;
+        await using var survivor = new KcpTransport(endpoint.Address.ToString(), endpoint.Port);
+        await survivor.ConnectAsync(ct);
+        await using var survivorServer = (await listener.AcceptAsync(ct)).Transport;
+
+        KcpAcceptResult departed;
+        await using (var client = new KcpTransport(endpoint.Address.ToString(), endpoint.Port))
+        {
+            await client.ConnectAsync(ct);
+            departed = await listener.AcceptAsync(ct);
+        }
+
+        // Flush a late packet through the shared socket before testing the next handshake.
+        await using var departedServer = departed.Transport;
+        using var sender = new SimpleSegManager.Kcp(departed.ConversationId, departedServer, departedServer);
+        SendKcpFrame(sender, [0x01]);
+
+        using var newcomer = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        newcomer.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        newcomer.SendTo(CreateHandshakeRequest(73), endpoint);
+        var accepted = await listener.AcceptAsync(ct);
+        await using var newServer = accepted.Transport;
+        Assert.Equal(newcomer.LocalEndPoint, accepted.RemoteEndPoint);
+
+        byte[] request = [1, 2, 3];
+        byte[] reply = [4, 5];
+        await survivor.SendFrameAsync(request, ct);
+        using var inbound = await survivorServer.ReceiveFrameAsync(ct);
+        Assert.Equal(request, inbound.ToArray());
+        await survivorServer.SendFrameAsync(reply, ct);
+        using var outbound = await survivor.ReceiveFrameAsync(ct);
+        Assert.Equal(reply, outbound.ToArray());
+    }
+
+    [Fact]
     public async Task KcpListener_SameEndpointConversationsAreIndependent()
     {
         const uint firstConversationId = 41;

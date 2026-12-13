@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Lakona.Rpc.Core;
 
@@ -78,8 +79,24 @@ namespace Lakona.Rpc.Transport.Kcp
                 FullMode = BoundedChannelFullMode.Wait
             });
             _socket = new Socket(endPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-            _socket.Bind(endPoint);
-            _receiveLoop = Task.Run(ReceiveLoopAsync);
+            try
+            {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                {
+                    // One peer's ICMP Port Unreachable must not reset the shared UDP receive loop.
+                    const int SioUdpConnReset = unchecked((int)0x9800000C);
+                    _socket.IOControl(SioUdpConnReset, BitConverter.GetBytes(0), null);
+                }
+
+                _socket.Bind(endPoint);
+                _receiveLoop = Task.Run(ReceiveLoopAsync);
+            }
+            catch
+            {
+                _socket.Dispose();
+                _cts.Dispose();
+                throw;
+            }
         }
 
         private static IPEndPoint ResolveEndPoint(string host, int port)

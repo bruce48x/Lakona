@@ -152,6 +152,10 @@ or delaying unrelated connections. The listener also does not invoke arbitrary
 application admission while receiving datagrams, so new handshakes cannot hold
 up traffic for established connections.
 
+On Windows, the listener disables `SIO_UDP_CONNRESET` on its shared UDP socket.
+An ICMP Port Unreachable response from a departed peer must leave existing
+connections and new handshakes working. RPC keepalive detects silent peer loss.
+
 KCP background faults are terminal at their smallest owner. An unexpected
 listener receive-loop failure closes the listener's accept boundary with the
 original cause so endpoint supervision can stop cleanly. A scheduled update
