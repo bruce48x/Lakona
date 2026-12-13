@@ -4,11 +4,18 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
+## 2026-12-14 — Required Hotfix contract manifest
+
+**Key releases:** `Lakona.Game.Server 0.55.0`, `Lakona.Tool 0.43.150` and `Lakona.Hub 0.18.41`.
+
+- **Breaking change.** The host requires a compiler-generated manifest for every Hotfix DLL. Rebuild App and Hotfix together before upgrading. A rejected reload keeps the active generation running.
+- The host reads required RPC services directly from App metadata. Custom hosts pass `requiredServiceContracts` in place of the removed `IHotfixRequiredServiceContracts` provider. The obsolete Actor metadata keys and runtime method-key builder were removed.
+
 ## 2026-12-13 — Hotfix contract discovery and reproducible game projects
 
 **Key releases:** `Lakona.Game.Server 0.54.21`, `Lakona.Tool 0.43.149`, `Lakona.Hub 0.18.40` and `Lakona.Rpc.Transport.Kcp 0.11.70`.
 
-- Hotfix builds embed a versioned contract manifest and report missing or mismatched RPC implementations at compile time. The host binds generated Actor IDs and still accepts legacy DLLs.
+- Hotfix builds embed a versioned contract manifest and report missing or mismatched RPC implementations at compile time. The host binds generated Actor IDs.
 - Unity, Tuanjie and Godot starters separate login from gameplay. `lakona-tool run` starts the server with live Hotfix tuning. Five Unity samples restore source-matched packages from manifests. Generated projects keep a complete dependency snapshot.
 - The Windows KCP listener keeps accepting players after a client exits. The generated arena pauses when the last player disconnects and releases offline player state when the session expires.
 

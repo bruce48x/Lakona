@@ -797,23 +797,18 @@ public sealed class LakonaGameServerTests
     }
 
     [Fact]
-    public void DiscoverHotfixRequiredServiceContracts_finds_provider_types()
+    public void Required_contracts_come_from_app_metadata_once_per_contract()
     {
-        var contracts = Lakona.Game.Server.Hosting.LakonaGameServerBootstrapper.DiscoverHotfixRequiredServiceContractsForTesting([
-            typeof(GeneratedRequiredContractsForTest).Assembly
-        ]);
+        var app = typeof(LakonaGameServerTests).Assembly;
+        var contracts = LakonaGameServerBootstrapper.DiscoverHotfixRequiredServiceContracts([app, app]);
 
-        Assert.Contains(typeof(GeneratedRequiredServiceForTest), contracts);
+        Assert.Equal([typeof(GeneratedRequiredServiceForTest)], contracts);
     }
 
     [Fact]
-    public void DiscoverHotfixRequiredServiceContractProviders_finds_provider_types_for_di_registration()
+    public void Unmarked_assemblies_contribute_no_required_services()
     {
-        var providers = Lakona.Game.Server.Hosting.LakonaGameServerBootstrapper.DiscoverHotfixRequiredServiceContractProvidersForTesting([
-            typeof(GeneratedRequiredContractsForTest).Assembly
-        ]);
-
-        Assert.Contains(typeof(GeneratedRequiredContractsForTest), providers);
+        Assert.Empty(LakonaGameServerBootstrapper.DiscoverHotfixRequiredServiceContracts([typeof(HotfixManager).Assembly]));
     }
 
     [Fact]
@@ -830,10 +825,7 @@ public sealed class LakonaGameServerTests
             await File.WriteAllTextAsync(assemblyPath, "dll", TestContext.Current.CancellationToken);
 
             var services = new ServiceCollection().AddTestEndpointRuntimes();
-            Lakona.Game.Server.Hosting.LakonaGameServerBootstrapper.ConfigureDefaultHotfixForTesting(
-                services,
-                root,
-                buildTag: "test");
+            ConfigureDefaultHotfix(services, root, "Off");
             using var provider = services.BuildServiceProvider();
 
             var source = Assert.IsType<VersionPointerHotfixAssemblySource>(
@@ -1382,7 +1374,7 @@ public sealed class LakonaGameServerTests
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Distinct(StringComparer.OrdinalIgnoreCase).Select(file => MetadataReference.CreateFromFile(file));
         var compilation = CSharpCompilation.Create("StartupHotfix" + Guid.NewGuid().ToString("N"),
-            [CSharpSyntaxTree.ParseText("public static class EmptyHotfix {}")], references,
+            [CSharpSyntaxTree.ParseText("[assembly: Lakona.Game.Server.Hotfix.Abstractions.HotfixManifest(1, 0)]")], references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var stream = new MemoryStream();
         var result = compilation.Emit(stream);
@@ -1395,22 +1387,12 @@ public sealed class LakonaGameServerTests
         string baseDirectory,
         string debugWatcher)
     {
-        var method = typeof(Lakona.Game.Server.Hosting.LakonaGameServerBootstrapper).GetMethod(
-            "ConfigureDefaultHotfix",
-            BindingFlags.NonPublic | BindingFlags.Static)!;
-        method.Invoke(
-            null,
-            [
-                services,
-                baseDirectory,
-                new HotfixAdminOptions
-                {
-                    DebugWatcher = debugWatcher,
-                    HotfixRoot = Path.Combine(baseDirectory, "hotfix"),
-                    BuildTag = "test"
-                },
-                null // Use the default host assembly policy.
-            ]);
+        LakonaGameServerBootstrapper.ConfigureDefaultHotfix(services, baseDirectory, new HotfixAdminOptions
+        {
+            DebugWatcher = debugWatcher,
+            HotfixRoot = Path.Combine(baseDirectory, "hotfix"),
+            BuildTag = "test"
+        }, LakonaGameServerBootstrapper.GetDefaultHotfixHostAssemblyNames([]), []);
     }
 
     private static LakonaGameRuntimeValidator CreateRuntimeValidator()
@@ -1439,16 +1421,7 @@ public sealed class LakonaGameServerTests
         }
     }
 
-    private sealed class GeneratedRequiredContractsForTest :
-        Lakona.Game.Server.Hotfix.Abstractions.IHotfixRequiredServiceContracts
-    {
-        public IReadOnlyList<Type> ServiceContracts { get; } =
-        [
-            typeof(GeneratedRequiredServiceForTest)
-        ];
-    }
-
-    private interface GeneratedRequiredServiceForTest
+    internal interface GeneratedRequiredServiceForTest
     {
     }
 

@@ -281,7 +281,7 @@ public sealed class HotfixActivationRetryTests
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
             using (var dll = File.Create(Path.Combine(directory, "Server.Hotfix.dll")))
             {
-                var emitted = compilation.Emit(dll, cancellationToken: Token);
+                var emitted = HotfixFixtureCompiler.Generate(compilation).Emit(dll, cancellationToken: Token);
                 Assert.True(emitted.Success, string.Join("; ", emitted.Diagnostics));
             }
             await File.WriteAllTextAsync(Path.Combine(directory, "hotfix.json"), JsonSerializer.Serialize(

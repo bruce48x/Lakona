@@ -169,7 +169,7 @@ public sealed class HotfixManager
         {
             cancellationToken.ThrowIfCancellationRequested();
             var initial = publish && ReferenceEquals(source, _source)
-                ? _rootServices?.GetService<HotfixComponentRegistration>()?.TakeInitialAssembly()
+                ? _rootServices?.GetService<HotfixComponentRegistration>()?.TakeInitialManifest()
                 : null;
             pendingContext = initial?.Context;
             resolved = initial?.Source ?? await source.ResolveAsync(cancellationToken).ConfigureAwait(false);
@@ -181,8 +181,9 @@ public sealed class HotfixManager
             }
 
             pendingContext ??= new HotfixAssemblyLoadContext(resolved.AssemblyPath, _hostAssemblyNames);
-            var assembly = initial?.Assembly ?? pendingContext.LoadMainAssemblyFromBytes(resolved.AssemblyPath);
-            var scan = HotfixBehaviorScanner.ScanCandidate(assembly, _requiredServiceContracts, pendingContext);
+            var manifest = initial?.Manifest ?? HotfixContractIndex.Read(pendingContext.LoadMainAssemblyFromBytes(resolved.AssemblyPath));
+            var assembly = manifest.Assembly;
+            var scan = HotfixBehaviorScanner.Bind(manifest, _requiredServiceContracts, pendingContext);
             if (!scan.Succeeded)
             {
                 throw new InvalidOperationException(string.Join(Environment.NewLine, scan.Diagnostics));
@@ -195,7 +196,7 @@ public sealed class HotfixManager
             var table = HotfixRuntimeComposition.CreateDispatchTable(scan, tableVersion, _rootServices);
             pendingTable = table;
             table.ValidateMethodShapes();
-            hotfixProvider = HotfixRuntimeComposition.BuildProvider(scan.StartupServices, assembly, table.ModuleTypes, _rootServices, dependencyWarnings, scan.Manifest);
+            hotfixProvider = HotfixRuntimeComposition.BuildProvider(scan.StartupServices, manifest, table.ModuleTypes, _rootServices, dependencyWarnings);
             table.ValidateModuleActivation(hotfixProvider);
             table.ValidateTypedDispatchDelegates();
             var snapshot = new HotfixSnapshot(

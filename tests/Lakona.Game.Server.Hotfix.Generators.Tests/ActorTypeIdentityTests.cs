@@ -64,7 +64,7 @@ public sealed class ActorTypeIdentityTests
 
     private static void AssertGeneratedMethodsResolve(string source, int expectedCount)
     {
-        var generated = GeneratorTestHost.RunAndEmit(source);
+        var generated = GeneratorTestHost.RunAndEmit(source, new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "Hotfix" });
         Assert.Empty(generated.Result.ErrorDiagnostics);
         var scan = HotfixBehaviorScanner.Scan(generated.Assembly);
         Assert.True(scan.Succeeded, string.Join(Environment.NewLine, scan.Diagnostics));

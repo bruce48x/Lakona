@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Reflection.Emit;
 using Lakona.Game.Server.Actors;
 using LakonaHttpCall = Lakona.Game.Server.Http.LakonaHttpCall;
 using LakonaHttpEndpoint = Lakona.Game.Server.Http.LakonaHttpEndpointAttribute;
@@ -19,47 +18,6 @@ namespace Lakona.Game.Server.Hotfix.Tests;
 
 public sealed class HotfixBehaviorScannerTests
 {
-    [Fact]
-    public void Scanner_rejects_caller_cancellation_parameter()
-    {
-        var fixture = TwoAssemblyHotfixFixture.Create(
-            """
-            using Lakona.Game.Server.Actors;
-            namespace StableGame;
-            public sealed class UserActor : Actor<string> { }
-            public sealed record PingRequest(string Text);
-            """,
-            """
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Lakona.Game.Server.Hotfix.Abstractions;
-            using StableGame;
-            namespace HotfixGame;
-            [HotfixBehaviorOf(typeof(UserActor))]
-            public sealed partial class UserBehavior
-            {
-                public ValueTask PingAsync(UserActor self, PingRequest request, CancellationToken cancellationToken) => default;
-            }
-            """);
-
-        var scan = HotfixBehaviorScanner.Scan(fixture.HotfixAssembly);
-        Assert.False(scan.Succeeded);
-        Assert.Empty(scan.ActorMethods);
-        Assert.Contains(scan.Diagnostics, diagnostic => diagnostic.Contains("no CancellationToken", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void Actor_api_metadata_uses_canonical_key_names()
-    {
-        Assert.Equal("lakona-game.actor-api.version", HotfixActorApiMetadata.VersionKey);
-        Assert.Equal("lakona-game.actor-api.actor-type", HotfixActorApiMetadata.ActorTypeKey);
-        Assert.Equal("lakona-game.actor-api.method", HotfixActorApiMetadata.MethodKey);
-        Assert.Equal("lakona-game.actor-api.request-type", HotfixActorApiMetadata.RequestTypeKey);
-        Assert.Equal("lakona-game.actor-api.result-type", HotfixActorApiMetadata.ResultTypeKey);
-        Assert.Equal("lakona-game.actor-api.method-key", HotfixActorApiMetadata.MethodKeyKey);
-        Assert.Equal("void", HotfixActorApiMetadata.VoidResultType);
-    }
-
     [Fact]
     public void Scanner_reads_hotfix_startup_actor_registrations()
     {
@@ -150,19 +108,6 @@ public sealed class HotfixBehaviorScannerTests
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Empty(result.ActorStartups);
         Assert.Empty(result.StartupServices);
-    }
-
-    [Fact]
-    public void Scanner_rejects_startup_method_attributes_without_hotfix_startup_type()
-    {
-        var result = HotfixBehaviorScanner.Scan(
-            typeof(MissingStartupTypeAttributeFixture.GameStartup).Assembly,
-            [typeof(MissingStartupTypeAttributeFixture.GameStartup)]);
-
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Contains("HotfixStartup", StringComparison.Ordinal) &&
-            diagnostic.Contains("HotfixConfigureActors", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -414,141 +359,9 @@ public sealed class HotfixBehaviorScannerTests
             binding => binding.Key.MethodName == "NormalizeForComposition");
     }
 
-    [Fact]
-    public void Scanner_rejects_an_empty_actor_method_wire_name()
-    {
-        var fixture = TwoAssemblyHotfixFixture.Create(
-            """
-            using Lakona.Game.Server.Actors;
-
-            namespace StableGame;
-
-            public sealed class UserActor : Actor<string> { }
-            public sealed record PingRequest(string Text);
-            """,
-            """
-            using System.Threading.Tasks;
-            using Lakona.Game.Server.Actors;
-            using Lakona.Game.Server.Hotfix.Abstractions;
-            using StableGame;
-
-            namespace HotfixGame;
-
-            [HotfixBehaviorOf(typeof(UserActor))]
-            public sealed partial class UserBehavior
-            {
-                [ActorMethod("")]
-                public ValueTask PingAsync(UserActor self, PingRequest request)
-                {
-                    return default;
-                }
-            }
-            """);
-
-        var scan = HotfixBehaviorScanner.Scan(fixture.HotfixAssembly);
-
-        Assert.False(scan.Succeeded);
-        Assert.Empty(scan.ActorMethods);
-        Assert.Contains(
-            scan.Diagnostics,
-            diagnostic => diagnostic.Contains("non-empty", StringComparison.OrdinalIgnoreCase)
-                && diagnostic.Contains("PingAsync", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void Scanner_rejects_actor_method_and_actor_ignore_on_the_same_method()
-    {
-        var fixture = TwoAssemblyHotfixFixture.Create(
-            """
-            using Lakona.Game.Server.Actors;
-
-            namespace StableGame;
-
-            public sealed class UserActor : Actor<string> { }
-            public sealed record PingRequest(string Text);
-            """,
-            """
-            using System.Threading.Tasks;
-            using Lakona.Game.Server.Actors;
-            using Lakona.Game.Server.Hotfix.Abstractions;
-            using StableGame;
-
-            namespace HotfixGame;
-
-            [HotfixBehaviorOf(typeof(UserActor))]
-            public sealed partial class UserBehavior
-            {
-                [ActorMethod("ping")]
-                [ActorIgnore]
-                public ValueTask PingAsync(UserActor self, PingRequest request)
-                {
-                    return default;
-                }
-            }
-            """);
-
-        var scan = HotfixBehaviorScanner.Scan(fixture.HotfixAssembly);
-
-        Assert.False(scan.Succeeded);
-        Assert.Empty(scan.ActorMethods);
-        Assert.Contains(
-            scan.Diagnostics,
-            diagnostic => diagnostic.Contains("both", StringComparison.OrdinalIgnoreCase)
-                && diagnostic.Contains("ActorMethod", StringComparison.Ordinal)
-                && diagnostic.Contains("ActorIgnore", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void Scanner_rejects_hotfix_local_actor_request_dto()
-    {
-        var fixture = TwoAssemblyHotfixFixture.Create(
-            """
-            using Lakona.Game.Server.Actors;
-
-            namespace StableGame;
-
-            public sealed class UserActor : Actor<string>
-            {
-            }
-
-            public sealed record PingReply(string Text);
-            """,
-            """
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Lakona.Game.Server.Hotfix.Abstractions;
-            using StableGame;
-
-            namespace HotfixGame;
-
-            public sealed record PingRequest(string Text);
-
-            [HotfixBehaviorOf(typeof(UserActor))]
-            public sealed partial class UserBehavior
-            {
-                public ValueTask<PingReply> PingAsync(
-                    UserActor self,
-                    PingRequest request)
-                {
-                    return new ValueTask<PingReply>(new PingReply(request.Text));
-                }
-            }
-            """);
-
-        var scan = HotfixBehaviorScanner.Scan(fixture.HotfixAssembly);
-
-        Assert.False(scan.Succeeded);
-        Assert.Empty(scan.ActorMethods);
-        Assert.Contains(scan.Diagnostics, diagnostic =>
-            diagnostic.Contains("request", StringComparison.OrdinalIgnoreCase) &&
-            diagnostic.Contains("hotfix", StringComparison.OrdinalIgnoreCase) &&
-            diagnostic.Contains("PingRequest", StringComparison.Ordinal) &&
-            diagnostic.Contains("behavior", StringComparison.OrdinalIgnoreCase));
-    }
-
     public static class StartupScanFixture
     {
-        public sealed class RoomActor : IActor
+        public sealed class RoomActor : Actor<string>
         {
         }
 
@@ -584,7 +397,7 @@ public sealed class HotfixBehaviorScannerTests
 
     public static class AttributedStartupFixture
     {
-        public sealed class RoomActor : IActor
+        public sealed class RoomActor : Actor<string>
         {
         }
 
@@ -626,7 +439,7 @@ public sealed class HotfixBehaviorScannerTests
             SecondInvocations = 0;
         }
 
-        public sealed class RoomActor : IActor
+        public sealed class RoomActor : Actor<string>
         {
         }
 
@@ -679,18 +492,6 @@ public sealed class HotfixBehaviorScannerTests
         }
     }
 
-    public static class MissingStartupTypeAttributeFixture
-    {
-        public static class GameStartup
-        {
-            [HotfixConfigureActors]
-            public static void Actors(ActorHostBuilder actors)
-            {
-                actors.RegisterStartup<DuplicateStartupActorFixture.RoomActor, string>();
-            }
-        }
-    }
-
     public static class NonStaticStartupFixture
     {
         [HotfixStartup]
@@ -704,7 +505,7 @@ public sealed class HotfixBehaviorScannerTests
         }
     }
 
-    private static class NonPublicStartupFixture
+    internal static class NonPublicStartupFixture
     {
         [HotfixStartup]
         public static class HotfixStartup
@@ -743,7 +544,7 @@ public sealed class HotfixBehaviorScannerTests
 
     public static class LifecycleFixture
     {
-        public sealed class RoomActor : IActor
+        public sealed class RoomActor : Actor<string>
         {
         }
 
@@ -769,153 +570,23 @@ public sealed class HotfixBehaviorScannerTests
     }
 
     [Fact]
-    public void Scanner_rejects_hotfix_local_actor_result_dto()
-    {
-        var fixture = TwoAssemblyHotfixFixture.Create(
-            """
-            using Lakona.Game.Server.Actors;
-
-            namespace StableGame;
-
-            public sealed class UserActor : Actor<string>
-            {
-            }
-
-            public sealed record PingRequest(string Text);
-            """,
-            """
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Lakona.Game.Server.Hotfix.Abstractions;
-            using StableGame;
-
-            namespace HotfixGame;
-
-            public sealed record PingReply(string Text);
-
-            [HotfixBehaviorOf(typeof(UserActor))]
-            public sealed partial class UserBehavior
-            {
-                public ValueTask<PingReply> PingAsync(
-                    UserActor self,
-                    PingRequest request)
-                {
-                    return new ValueTask<PingReply>(new PingReply(request.Text));
-                }
-            }
-            """);
-
-        var scan = HotfixBehaviorScanner.Scan(fixture.HotfixAssembly);
-
-        Assert.False(scan.Succeeded);
-        Assert.Empty(scan.ActorMethods);
-        Assert.Contains(scan.Diagnostics, diagnostic =>
-            diagnostic.Contains("result", StringComparison.OrdinalIgnoreCase) &&
-            diagnostic.Contains("hotfix", StringComparison.OrdinalIgnoreCase) &&
-            diagnostic.Contains("PingReply", StringComparison.Ordinal) &&
-            diagnostic.Contains("behavior", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
-    public void Scanner_rejects_hotfix_local_actor_dto_nested_in_closed_generic()
-    {
-        var fixture = TwoAssemblyHotfixFixture.Create(
-            """
-            using System.Collections.Generic;
-            using Lakona.Game.Server.Actors;
-
-            namespace StableGame;
-
-            public sealed class UserActor : Actor<string>
-            {
-            }
-
-            public sealed record PingReply(string Text);
-            """,
-            """
-            using System.Collections.Generic;
-            using System.Threading.Tasks;
-            using Lakona.Game.Server.Hotfix.Abstractions;
-            using StableGame;
-
-            namespace HotfixGame;
-
-            public sealed record PingRequest(string Text);
-
-            [HotfixBehaviorOf(typeof(UserActor))]
-            public sealed partial class UserBehavior
-            {
-                public ValueTask<PingReply> PingAsync(
-                    UserActor self,
-                    List<PingRequest> request)
-                {
-                    return new ValueTask<PingReply>(new PingReply(request[0].Text));
-                }
-            }
-            """);
-
-        var scan = HotfixBehaviorScanner.Scan(fixture.HotfixAssembly);
-
-        Assert.False(scan.Succeeded);
-        Assert.Empty(scan.ActorMethods);
-        Assert.Contains(scan.Diagnostics, diagnostic =>
-            diagnostic.Contains("request", StringComparison.OrdinalIgnoreCase) &&
-            diagnostic.Contains("hotfix", StringComparison.OrdinalIgnoreCase) &&
-            diagnostic.Contains("System.Collections.Generic.List", StringComparison.Ordinal) &&
-            diagnostic.Contains("behavior", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
     public void Scanner_does_not_treat_spoofed_lakona_actor_type_as_actor_api()
     {
-        var fixture = TwoAssemblyHotfixFixture.Create(
-            """
+        var scan = ScanRawAssembly("""
+            using Lakona.Game.Server.Hotfix.Abstractions;
+            [assembly: HotfixManifest(1, 0, typeof(UserBehavior))]
             namespace Lakona.Game.Server.Actors
             {
-                public interface IActor
-                {
-                }
-
-                public abstract class Actor : IActor
-                {
-                }
-
-                public abstract class Actor<TKey> : Actor
-                {
-                }
+                public abstract class Actor<TKey> { }
             }
-
-            namespace StableGame
-            {
-                public sealed class UserActor : Lakona.Game.Server.Actors.Actor<string>
-                {
-                }
-            }
-            """,
-            """
-            using System.Threading.Tasks;
-            using Lakona.Game.Server.Hotfix.Abstractions;
-            using StableGame;
-
-            namespace HotfixGame;
-
-            public sealed record HotfixLocalRequest(string Text);
-
-            [HotfixBehaviorOf(typeof(UserActor))]
-            public sealed partial class UserBehavior
-            {
-                public ValueTask PingAsync(UserActor self, HotfixLocalRequest request)
-                {
-                    return default;
-                }
-            }
+            public sealed class UserActor : Lakona.Game.Server.Actors.Actor<string> { }
+            [HotfixBehaviorOf(typeof(UserActor))] public sealed class UserBehavior { }
             """);
 
-        var scan = HotfixBehaviorScanner.Scan(fixture.HotfixAssembly);
-
-        Assert.True(scan.Succeeded, string.Join(Environment.NewLine, scan.Diagnostics));
+        Assert.False(scan.Succeeded);
         Assert.Empty(scan.ActorMethods);
-        Assert.Single(scan.Methods);
+        Assert.Empty(scan.Methods);
+        Assert.Contains(scan.Diagnostics, message => message.Contains("must target a Lakona actor"));
     }
 
     [Fact]
@@ -970,96 +641,62 @@ public sealed class HotfixBehaviorScannerTests
         Assert.Empty(exposedGenerationLocalReferences);
     }
 
-    [Fact]
-    public void Scan_discovers_hotfix_behavior_methods()
+    [Theory]
+    [InlineData("", "missing [HotfixManifest]")]
+    [InlineData("[assembly: HotfixManifest(1, 0, typeof(Startup), typeof(Startup))]", "module list")]
+    [InlineData("[assembly: HotfixManifest(1, 0, typeof(int))]", "module list")]
+    [InlineData("[assembly: HotfixManifest(1, 1, typeof(Startup))]", "Incomplete Hotfix manifest")]
+    [InlineData("[assembly: HotfixManifest(1, 1)]" + Configure, "Invalid Hotfix manifest entry")]
+    [InlineData(Header + Configure + Configure, "duplicate Hotfix manifest method")]
+    [InlineData(Header + "[assembly: HotfixEntry(typeof(Startup), HotfixEntryKind.ConfigureActors, \"Configure\", typeof(IServiceCollection))]", "Invalid ConfigureActors")]
+    [InlineData(Header + "[assembly: HotfixEntry(typeof(Startup), HotfixEntryKind.ConfigureServices, \"Missing\")]", "Missing or duplicate")]
+    [InlineData(Header + "[assembly: HotfixEntry(typeof(Startup), HotfixEntryKind.ConfigureServices, \"Generic\", typeof(IServiceCollection))]", "Missing or duplicate")]
+    [InlineData(Header + "[assembly: HotfixEntry(typeof(Startup), HotfixEntryKind.ConfigureServices, \"ByRef\", typeof(IServiceCollection))]", "Missing or duplicate")]
+    public void Invalid_manifest_is_rejected_before_startup(string attributes, string diagnostic)
     {
-        var assembly = CreateAssembly(nameof(Scan_discovers_hotfix_behavior_methods), module =>
-        {
-            CreateHotfixBehaviorType(module, "ChatRoomBehavior", typeof(ChatRoomActor), methodName: "JoinAsync");
-        });
-
-        var result = HotfixBehaviorScanner.Scan(assembly);
-
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        var method = Assert.Single(result.Methods);
-        Assert.Equal(typeof(ChatRoomActor).FullName, method.Key.StateTypeName);
-        Assert.Equal("JoinAsync", method.Key.MethodName);
-        Assert.Equal(typeof(int).FullName, method.Key.ReturnTypeName);
-        Assert.Equal([typeof(int).FullName!], method.Key.ParameterTypeNames);
-    }
-
-    [Fact]
-    public void Scan_reports_behavior_name_for_non_static_behavior_type()
-    {
-        var assembly = CreateAssembly(nameof(Scan_reports_behavior_name_for_non_static_behavior_type), module =>
-        {
-            DefineBehaviorType(
-                    module,
-                    "InvalidChatRoomBehavior",
-                    typeof(ChatRoomActor),
-                    TypeAttributes.Public | TypeAttributes.Class)
-                .CreateType();
-        });
-
-        var result = HotfixBehaviorScanner.Scan(assembly);
-
+        var result = ScanFixture(attributes);
         Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Contains("Hotfix behavior", StringComparison.Ordinal));
+        Assert.Contains(diagnostic, Assert.Single(result.Diagnostics));
+        Assert.Empty(result.StartupServices);
     }
 
     [Fact]
-    public void Scan_rejects_duplicate_method_keys()
+    public void Manifest_does_not_expose_unlisted_types_or_methods()
     {
-        var assembly = CreateAssembly(nameof(Scan_rejects_duplicate_method_keys), module =>
-        {
-            CreateHotfixBehaviorType(module, "DuplicateStateBehaviorA", typeof(DuplicateState), methodName: "Add");
-            CreateHotfixBehaviorType(module, "DuplicateStateBehaviorB", typeof(DuplicateState), methodName: "Add");
-        });
-
-        var result = HotfixBehaviorScanner.Scan(assembly);
-
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Contains("Duplicate hotfix method key", StringComparison.Ordinal));
+        var result = ScanFixture("[assembly: HotfixManifest(1, 0, typeof(Startup))]");
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Empty(result.StartupServices);
     }
 
-    [Fact]
-    public void Scan_rejects_generic_extension_methods()
+    private const string Header = "[assembly: HotfixManifest(1, 1, typeof(Startup))]";
+    private const string Configure = "[assembly: HotfixEntry(typeof(Startup), HotfixEntryKind.ConfigureServices, \"Configure\", typeof(IServiceCollection))]";
+
+    private static HotfixBehaviorScanResult ScanFixture(string attributes)
     {
-        var assembly = CreateAssembly(nameof(Scan_rejects_generic_extension_methods), module =>
-        {
-            CreateGenericHotfixBehaviorType(module, typeof(GenericState));
-        });
-
-        var result = HotfixBehaviorScanner.Scan(assembly);
-
-        Assert.Empty(result.Methods);
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Contains("must not be generic", StringComparison.Ordinal));
+        var source = $$"""
+            using Lakona.Game.Server.Hotfix.Abstractions;
+            using Microsoft.Extensions.DependencyInjection;
+            {{attributes}}
+            [HotfixStartup] public static class Startup
+            {
+                [HotfixConfigureServices] public static void Configure(IServiceCollection services) => throw new System.Exception("unexpected startup");
+                [HotfixConfigureServices] public static void Generic<T>(IServiceCollection services) { }
+                [HotfixConfigureServices] public static void ByRef(ref IServiceCollection services) { }
+            }
+            [HotfixStartup] public static class Unlisted { }
+            """;
+        return ScanRawAssembly(source);
     }
 
-    [Fact]
-    public void Scan_rejects_out_parameter_extension_methods()
+    private static HotfixBehaviorScanResult ScanRawAssembly(string source)
     {
-        var assembly = CreateAssembly(nameof(Scan_rejects_out_parameter_extension_methods), module =>
-        {
-            CreateOutParameterHotfixBehaviorType(module, typeof(OutParameterState));
-        });
-
-        var result = HotfixBehaviorScanner.Scan(assembly);
-
-        Assert.Empty(result.Methods);
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Contains("must not use by-ref, out, or pointer parameter types", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void Scanner_rejects_behavior_extension_methods_that_do_not_target_actor_state()
-    {
-        var result = HotfixBehaviorScanner.Scan(typeof(GeneratedWrapperIgnoredBehavior).Assembly, [typeof(GeneratedWrapperIgnoredBehavior)]);
-
-        Assert.Contains(
-            result.Diagnostics,
-            diagnostic => diagnostic.Contains(
-                "GeneratedWrapperIgnoredBehavior.PingAsync",
-                StringComparison.Ordinal));
-        Assert.Contains(result.Methods, binding => binding.Method.Name == nameof(GeneratedWrapperIgnoredBehavior.ActorPingAsync));
+        var compilation = CSharpCompilation.Create("ManifestProbe" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(source)], HotfixTestMetadataReferences.CreateDefaultReferences(typeof(IServiceCollection)),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var bytes = new MemoryStream();
+        var emit = compilation.Emit(bytes);
+        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
+        return HotfixBehaviorScanner.Scan(Assembly.Load(bytes.ToArray()));
     }
 
     [Fact]
@@ -1285,19 +922,6 @@ public sealed class HotfixBehaviorScannerTests
     }
 
     [Fact]
-    public void Scanner_rejects_static_service_entry_method()
-    {
-        var scan = HotfixBehaviorScanner.Scan(
-            typeof(ConstructorDependencyServiceContract).Assembly,
-            [typeof(StaticRawDtoService)]);
-
-        Assert.False(scan.Succeeded);
-        Assert.Contains(scan.Diagnostics, diagnostic =>
-            diagnostic.Contains(nameof(StaticRawDtoService), StringComparison.Ordinal) &&
-            diagnostic.Contains("instance entry methods only", StringComparison.Ordinal));
-    }
-
-    [Fact]
     public void Scanner_rejects_open_generic_hotfix_service_type()
     {
         var scan = HotfixBehaviorScanner.Scan(
@@ -1330,159 +954,6 @@ public sealed class HotfixBehaviorScannerTests
             [typeof(MarkedConstructorService)]);
 
         Assert.True(scan.Succeeded, string.Join(Environment.NewLine, scan.Diagnostics));
-    }
-
-    private static Assembly CreateAssembly(string name, Action<ModuleBuilder> build)
-    {
-        var assembly = AssemblyBuilder.DefineDynamicAssembly(
-            new AssemblyName($"{name}_{Guid.NewGuid():N}"),
-            AssemblyBuilderAccess.Run);
-        var module = assembly.DefineDynamicModule($"{name}Module");
-
-        build(module);
-
-        return assembly;
-    }
-
-    private static Type CreateHotfixBehaviorType(ModuleBuilder module, string typeName, Type stateType, string methodName)
-    {
-        var behaviorType = DefineBehaviorType(module, typeName, stateType);
-        var method = DefineExtensionMethod(behaviorType, methodName, typeof(int), [stateType, typeof(int)]);
-        var il = method.GetILGenerator();
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Ret);
-
-        return behaviorType.CreateType();
-    }
-
-    private static Type CreateGenericHotfixBehaviorType(ModuleBuilder module, Type stateType)
-    {
-        var behaviorType = DefineBehaviorType(module, "GenericStateBehavior", stateType);
-        var method = behaviorType.DefineMethod(
-            "Generic",
-            MethodAttributes.Public);
-        var genericParameter = method.DefineGenericParameters("T")[0];
-        method.SetReturnType(genericParameter);
-        method.SetParameters(stateType, genericParameter);
-        var il = method.GetILGenerator();
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Ret);
-
-        return behaviorType.CreateType();
-    }
-
-    private static Type CreateOutParameterHotfixBehaviorType(ModuleBuilder module, Type stateType)
-    {
-        var behaviorType = DefineBehaviorType(module, "OutParameterStateBehavior", stateType);
-        var method = DefineExtensionMethod(behaviorType, "TryRead", typeof(bool), [stateType, typeof(int).MakeByRefType()]);
-        method.DefineParameter(2, ParameterAttributes.Out, "value");
-
-        var il = method.GetILGenerator();
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stind_I4);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Ret);
-
-        return behaviorType.CreateType();
-    }
-
-    private static TypeBuilder DefineBehaviorType(
-        ModuleBuilder module,
-        string typeName,
-        Type stateType,
-        TypeAttributes attributes = TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class)
-    {
-        var behaviorType = module.DefineType(
-            typeName,
-            attributes);
-
-        var attributeConstructor = typeof(HotfixBehaviorOfAttribute).GetConstructor([typeof(Type)])!;
-        behaviorType.SetCustomAttribute(new CustomAttributeBuilder(attributeConstructor, [stateType]));
-        behaviorType.DefineDefaultConstructor(MethodAttributes.Public);
-
-        return behaviorType;
-    }
-
-    private static MethodBuilder DefineExtensionMethod(TypeBuilder behaviorType, string name, Type returnType, Type[] parameterTypes)
-    {
-        var method = behaviorType.DefineMethod(
-            name,
-            MethodAttributes.Public,
-            returnType,
-            parameterTypes);
-
-        return method;
-    }
-
-    private static void AddExtensionAttribute(MethodBuilder method)
-    {
-        var attributeConstructor = typeof(System.Runtime.CompilerServices.ExtensionAttribute).GetConstructor(Type.EmptyTypes)!;
-        method.SetCustomAttribute(new CustomAttributeBuilder(attributeConstructor, []));
-    }
-
-    private sealed record TwoAssemblyHotfixFixture(Assembly StableAssembly, Assembly HotfixAssembly)
-    {
-        public static TwoAssemblyHotfixFixture Create(string stableSource, string hotfixSource)
-        {
-            var references = CreateDefaultReferences();
-            var stableAssemblyName = "StableGame_" + Guid.NewGuid().ToString("N");
-            var hotfixAssemblyName = "HotfixGame_" + Guid.NewGuid().ToString("N");
-            var stableBytes = Compile(stableAssemblyName, stableSource, references);
-            var stableAssembly = Assembly.Load(stableBytes);
-            var hotfixReferences = references
-                .Concat([MetadataReference.CreateFromImage(stableBytes)])
-                .ToArray();
-            var hotfixBytes = Compile(hotfixAssemblyName, hotfixSource, hotfixReferences);
-
-            return new TwoAssemblyHotfixFixture(stableAssembly, Assembly.Load(hotfixBytes));
-        }
-
-        private static byte[] Compile(
-            string assemblyName,
-            string source,
-            IReadOnlyList<MetadataReference> references)
-        {
-            var compilation = CSharpCompilation.Create(
-                assemblyName,
-                [CSharpSyntaxTree.ParseText(source)],
-                references,
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-            using var stream = new MemoryStream();
-            var emit = compilation.Emit(stream);
-            if (!emit.Success)
-            {
-                throw new InvalidOperationException(string.Join(Environment.NewLine, emit.Diagnostics));
-            }
-
-            return stream.ToArray();
-        }
-
-        private static MetadataReference[] CreateDefaultReferences()
-        {
-            return HotfixTestMetadataReferences.CreateDefaultReferences(
-                typeof(Actor<>),
-                typeof(HotfixBehaviorOfAttribute),
-                typeof(ValueTask),
-                typeof(CancellationToken));
-        }
-    }
-
-    public sealed class ChatRoomActor
-    {
-    }
-
-    public sealed class DuplicateState
-    {
-    }
-
-    public sealed class GenericState
-    {
-    }
-
-    public sealed class OutParameterState
-    {
     }
 
     [RpcService(201)]
@@ -1660,15 +1131,6 @@ public sealed class HotfixBehaviorScannerTests
     }
 
     [HotfixService(typeof(ConstructorDependencyServiceContract))]
-    public sealed class StaticRawDtoService
-    {
-        public static ValueTask PingAsync(ConstructorDependencyRequest request)
-        {
-            return default;
-        }
-    }
-
-    [HotfixService(typeof(ConstructorDependencyServiceContract))]
     public sealed class GenericHotfixService<T>
     {
         public ValueTask PingAsync(HotfixServiceCall<ConstructorDependencyRequest> call)
@@ -1710,27 +1172,5 @@ public sealed class HotfixBehaviorScannerTests
         {
             return default;
         }
-    }
-}
-
-public sealed class GeneratedWrapperIgnoredState
-{
-}
-
-public readonly struct GeneratedWrapperIgnoredRef
-{
-}
-
-[HotfixBehaviorOf(typeof(GeneratedWrapperIgnoredState))]
-public sealed partial class GeneratedWrapperIgnoredBehavior
-{
-    public int ActorPingAsync(GeneratedWrapperIgnoredState self)
-    {
-        return 1;
-    }
-
-    public int PingAsync(GeneratedWrapperIgnoredRef self)
-    {
-        return 2;
     }
 }

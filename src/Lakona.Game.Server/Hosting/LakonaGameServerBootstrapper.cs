@@ -82,18 +82,11 @@ internal static class LakonaGameServerBootstrapper
         // Hotfix
         var hotfixBuildTag = HotfixBuildTag.Get(Assembly.GetEntryAssembly() ?? typeof(LakonaGameServer).Assembly);
         var hotfixAdminOptions = CreateDefaultHotfixAdminOptions(builder.Configuration, baseDirectory, hotfixBuildTag);
-        foreach (var providerType in DiscoverHotfixRequiredServiceContractProviders(applicationAssemblies))
-        {
-            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton(
-                typeof(IHotfixRequiredServiceContracts),
-                providerType));
-        }
-
-        var hostAssemblyNames = GetDefaultHotfixHostAssemblyNames(
-                DiscoverHotfixRequiredServiceContracts(applicationAssemblies))
+        var requiredContracts = DiscoverHotfixRequiredServiceContracts(applicationAssemblies);
+        var hostAssemblyNames = GetDefaultHotfixHostAssemblyNames(requiredContracts)
             .Concat(applicationAssemblies.Select(assembly => assembly.GetName().Name!))
             .Distinct(StringComparer.Ordinal).ToArray();
-        ConfigureDefaultHotfix(builder.Services, baseDirectory, hotfixAdminOptions, hostAssemblyNames);
+        ConfigureDefaultHotfix(builder.Services, baseDirectory, hotfixAdminOptions, hostAssemblyNames, requiredContracts);
         builder.Services.AddLakonaGameHotfixAdmin(options => CopyHotfixAdminOptions(hotfixAdminOptions, options));
 
         // Gateway (registers RpcServersHostedService)
@@ -235,48 +228,12 @@ internal static class LakonaGameServerBootstrapper
         return LakonaRpcServiceCatalog.FromTypes(binderTypes);
     }
 
-    internal static IReadOnlyList<Type> DiscoverHotfixRequiredServiceContractProvidersForTesting(
-        IReadOnlyList<Assembly> assemblies)
-    {
-        return DiscoverHotfixRequiredServiceContractProviders(assemblies);
-    }
-
-    internal static IReadOnlyList<Type> DiscoverHotfixRequiredServiceContractsForTesting(
-        IReadOnlyList<Assembly> assemblies)
-    {
-        return DiscoverHotfixRequiredServiceContracts(assemblies);
-    }
-
-    internal static IReadOnlyList<Type> DiscoverHotfixRequiredServiceContracts(
-        IReadOnlyList<Assembly> assemblies)
-    {
-        var providerTypes = DiscoverHotfixRequiredServiceContractProviders(assemblies);
-
-        var contracts = new List<Type>();
-        foreach (var providerType in providerTypes)
-        {
-            var provider = (IHotfixRequiredServiceContracts)Activator.CreateInstance(providerType)!;
-            contracts.AddRange(provider.ServiceContracts);
-        }
-
-        return contracts
+    internal static IReadOnlyList<Type> DiscoverHotfixRequiredServiceContracts(IReadOnlyList<Assembly> assemblies) =>
+        assemblies.SelectMany(static assembly => assembly.GetCustomAttributes<HotfixRequiredServiceAttribute>())
+            .Select(static requirement => requirement.Contract)
             .Distinct()
             .OrderBy(static type => type.FullName, StringComparer.Ordinal)
             .ToArray();
-    }
-
-    private static IReadOnlyList<Type> DiscoverHotfixRequiredServiceContractProviders(
-        IReadOnlyList<Assembly> assemblies)
-    {
-        return assemblies
-            .SelectMany(GetLoadableTypes)
-            .Where(static type => typeof(IHotfixRequiredServiceContracts).IsAssignableFrom(type)
-                && !type.IsAbstract
-                && !type.IsInterface
-                && type.GetConstructor(Type.EmptyTypes) is not null)
-            .OrderBy(static type => type.FullName, StringComparer.Ordinal)
-            .ToArray();
-    }
 
     private static IReadOnlyList<Assembly> DiscoverApplicationAssemblies()
     {
@@ -353,12 +310,6 @@ internal static class LakonaGameServerBootstrapper
         return false;
     }
 
-    internal static IReadOnlyList<string> GetDefaultHotfixHostAssemblyNames()
-    {
-        return GetDefaultHotfixHostAssemblyNames(
-            DiscoverHotfixRequiredServiceContracts(DiscoverApplicationAssemblies()));
-    }
-
     internal static IReadOnlyList<string> GetDefaultHotfixHostAssemblyNames(
         IReadOnlyList<Type> requiredContractTypes)
     {
@@ -390,31 +341,16 @@ internal static class LakonaGameServerBootstrapper
         }
     }
 
-    internal static void ConfigureDefaultHotfixForTesting(
-        IServiceCollection services,
-        string baseDirectory,
-        string buildTag)
-    {
-        ConfigureDefaultHotfix(
-            services,
-            baseDirectory,
-            new HotfixAdminOptions
-            {
-                DebugWatcher = "Off",
-                HotfixRoot = Path.Combine(baseDirectory, "hotfix"),
-                BuildTag = buildTag
-            });
-    }
-
-    private static void ConfigureDefaultHotfix(
+    internal static void ConfigureDefaultHotfix(
         IServiceCollection services,
         string baseDirectory,
         HotfixAdminOptions adminOptions,
-        IReadOnlyList<string>? hostAssemblyNames = null)
+        IReadOnlyList<string> hostAssemblyNames,
+        IReadOnlyList<Type> requiredContracts)
     {
         var hotfixDirectory = Path.Combine(baseDirectory, "hotfix");
         var source = CreateDefaultHotfixAssemblySource(baseDirectory, adminOptions);
-        services.AddLakonaGameHotfix(source, hostAssemblyNames: hostAssemblyNames ?? GetDefaultHotfixHostAssemblyNames());
+        services.AddLakonaGameHotfix(source, hostAssemblyNames, requiredContracts);
         if (IsDebugWatcherEnabled(adminOptions))
         {
             services.AddLakonaGameHotfixFileWatcher(options =>

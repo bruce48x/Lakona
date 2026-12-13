@@ -193,14 +193,6 @@ namespace Lakona.Game.Server.Hotfix.Generators
                 AppendEndpointRpcServiceBinder(builder, service);
             }
 
-            builder.AppendLine("internal sealed class GeneratedHotfixRequiredServiceContracts :");
-            builder.AppendLine("    global::Lakona.Game.Server.Hotfix.Abstractions.IHotfixRequiredServiceContracts");
-            builder.AppendLine("{");
-            builder.AppendLine("    public global::System.Collections.Generic.IReadOnlyList<global::System.Type> ServiceContracts { get; } =");
-            builder.AppendLine("        global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Select(");
-            builder.AppendLine("            global::System.Reflection.CustomAttributeExtensions.GetCustomAttributes<global::Lakona.Game.Server.Hotfix.Abstractions.HotfixRequiredServiceAttribute>(");
-            builder.AppendLine("                typeof(GeneratedHotfixRequiredServiceContracts).Assembly), entry => entry.Contract));");
-            builder.AppendLine("}");
             return builder.ToString();
         }
 

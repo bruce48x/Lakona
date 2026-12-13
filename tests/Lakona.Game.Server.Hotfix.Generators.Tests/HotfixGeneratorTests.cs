@@ -1863,7 +1863,7 @@ public sealed class HotfixGeneratorTests
         Assert.Empty(result.ErrorDiagnostics);
         Assert.DoesNotContain("ChatServiceProxy", result.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("ChatServiceEndpointBinder", result.GeneratedSource, StringComparison.Ordinal);
-        Assert.DoesNotContain("GeneratedHotfixRequiredServiceContracts", result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("HotfixRequiredServiceAttribute(", result.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("ChatServiceCall<global::Shared.Contracts.Chat.ChatBindRequest", result.GeneratedSource, StringComparison.Ordinal);
     }
 
@@ -1880,7 +1880,7 @@ public sealed class HotfixGeneratorTests
         Assert.Empty(result.ErrorDiagnostics);
         Assert.Contains("internal sealed class ChatServiceProxy : global::Shared.Contracts.Chat.IChatService", result.GeneratedSource, StringComparison.Ordinal);
         Assert.Contains("internal sealed class ChatServiceEndpointBinder : global::Lakona.Game.Server.Hosting.LakonaRpcServiceBinder", result.GeneratedSource, StringComparison.Ordinal);
-        Assert.Contains("GeneratedHotfixRequiredServiceContracts", result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("HotfixRequiredServiceAttribute(", result.GeneratedSource, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2054,7 +2054,7 @@ public sealed class HotfixGeneratorTests
         Assert.Contains("ChatServiceProxy", result.App.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("ChatServiceProxy", result.Hotfix.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("ChatServiceEndpointBinder", result.Hotfix.GeneratedSource, StringComparison.Ordinal);
-        Assert.DoesNotContain("GeneratedHotfixRequiredServiceContracts", result.Hotfix.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("HotfixRequiredServiceAttribute(", result.Hotfix.GeneratedSource, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2091,7 +2091,7 @@ public sealed class HotfixGeneratorTests
             result.GeneratedSource,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
-            "IHotfixRequiredServiceContracts",
+            "HotfixRequiredServiceAttribute(",
             result.GeneratedSource,
             StringComparison.Ordinal);
     }
@@ -2267,8 +2267,8 @@ public sealed class HotfixGeneratorTests
 
         var generated = result.GeneratedSource;
 
-        Assert.Contains("GeneratedHotfixRequiredServiceContracts", generated);
-        Assert.Contains("IHotfixRequiredServiceContracts", generated);
+        Assert.Contains("HotfixRequiredServiceAttribute(", generated);
+        Assert.DoesNotContain("GeneratedHotfixRequiredServiceContracts", generated);
         Assert.Contains("GetCurrentSessionAsync(_connectionId, global::System.Threading.CancellationToken.None)", generated);
         Assert.Contains("var currentSessionItems = currentSession is { } sessionKey", generated);
         Assert.Contains("GetSessionItemsAsync(sessionKey, global::System.Threading.CancellationToken.None)", generated);

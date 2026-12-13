@@ -14,16 +14,22 @@ public sealed class HttpEndpointDiscoveryTests
 {
     [Theory]
     [MemberData(nameof(HttpEndpointDiscoveryCases.Cases), MemberType = typeof(HttpEndpointDiscoveryCases))]
-    public async Task Runtime_enforces_same_contract_and_preserves_manifest_and_dispatch(string name, string members, bool hasEndpoint, string? error)
+    public async Task Compiled_endpoints_preserve_manifest_and_dispatch(string name, string members, bool hasEndpoint, string? error)
     {
-        // Compile without analyzers: runtime validation must independently reject
-        // malformed modules, including ones built without the framework generator.
         var compilation = CSharpCompilation.Create("HttpDiscovery_" + Guid.NewGuid().ToString("N"),
             [CSharpSyntaxTree.ParseText(HttpEndpointDiscoveryCases.Source(members, hasEndpoint), cancellationToken: TestContext.Current.CancellationToken)],
             HotfixTestMetadataReferences.CreateDefaultReferences(typeof(LakonaHttpCall)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var generated = HotfixFixtureCompiler.Generate(compilation, out var errors);
+        if (error is not null)
+        {
+            Assert.Contains(errors, diagnostic => diagnostic.Id == error);
+            return;
+        }
+
+        Assert.Empty(errors);
         using var bytes = new MemoryStream();
-        var emit = compilation.Emit(bytes, cancellationToken: TestContext.Current.CancellationToken);
+        var emit = generated.Emit(bytes, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
         bytes.Position = 0;
         var context = new AssemblyLoadContext("http-discovery", isCollectible: true);
@@ -31,20 +37,7 @@ public sealed class HttpEndpointDiscoveryTests
         {
             var assembly = context.LoadFromStream(bytes);
             var scan = HotfixBehaviorScanner.Scan(assembly);
-            Assert.True((error is null) == scan.Succeeded, $"{name}: {string.Join(Environment.NewLine, scan.Diagnostics)}");
-            if (!hasEndpoint)
-            {
-                Assert.Empty(scan.HttpEndpoints);
-                Assert.Contains(scan.Diagnostics, message => message.Contains("at least one valid endpoint", StringComparison.Ordinal));
-            }
-            if (error is not null)
-            {
-                if (error == "LAKONA20043")
-                    Assert.Contains(scan.Diagnostics, message => message.Contains("must declare [LakonaHttpEndpoint]", StringComparison.Ordinal)
-                        || message.Contains("must be a public instance non-generic method", StringComparison.Ordinal));
-                return;
-            }
-
+            Assert.True(scan.Succeeded, $"{name}: {string.Join(Environment.NewLine, scan.Diagnostics)}");
             var binding = Assert.Single(scan.HttpEndpoints);
             Assert.Equal("discovery", binding.Endpoint.Service);
             Assert.Equal("POST", binding.Endpoint.Method);

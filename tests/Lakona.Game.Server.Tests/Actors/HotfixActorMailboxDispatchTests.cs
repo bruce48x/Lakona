@@ -217,7 +217,8 @@ public sealed class HotfixActorMailboxDispatchTests
             Catalog = services.GetRequiredService<ActorActivationCatalog>();
             var method = tell ? nameof(CallBehavior.TellAsync) : nameof(CallBehavior.AskAsync);
             descriptor = new HotfixActorMethodDescriptor("admission/" + method, typeof(CallBehavior), typeof(TestActor),
-                method, typeof(CallControl), tell ? null : typeof(int), typeof(CallBehavior).GetMethod(method)!);
+                method, typeof(CallControl), tell ? null : typeof(int), typeof(CallBehavior).GetMethod(method)!,
+                HotfixActorApiMetadata.CreateMethodId("admission/" + method));
             table = new HotfixDispatchTable(1, [], [], [descriptor]);
             table.ValidateModuleActivation(services);
             accessor = new Accessor(new HotfixRuntimeSnapshot(new HotfixServiceInvoker(table), services, table,
@@ -278,7 +279,8 @@ public sealed class HotfixActorMailboxDispatchTests
     public async Task Accepted_post_transfers_release_to_callback(bool inline, bool fail)
     {
         var descriptor = new HotfixActorMethodDescriptor("admission/post", typeof(Behavior), typeof(TestActor),
-            nameof(Behavior.PostAsync), typeof(bool), null, typeof(Behavior).GetMethod(nameof(Behavior.PostAsync))!);
+            nameof(Behavior.PostAsync), typeof(bool), null, typeof(Behavior).GetMethod(nameof(Behavior.PostAsync))!,
+            HotfixActorApiMetadata.CreateMethodId("admission/post"));
         await using var table = new HotfixDispatchTable(1, [], [], [descriptor]);
         await using var services = new ServiceCollection().BuildServiceProvider();
         table.ValidateModuleActivation(services);

@@ -105,8 +105,7 @@ public sealed class HotfixDependencyCycleTests
         var compilation = CSharpCompilation.Create("DependencyHotfix", [CSharpSyntaxTree.ParseText(source)],
             HotfixTestMetadataReferences.CreateDefaultReferences(typeof(HotfixManager), typeof(IServiceCollection), typeof(ServiceCollectionServiceExtensions)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        CSharpGeneratorDriver.Create(new HotfixGenerator()).RunGeneratorsAndUpdateCompilation(compilation, out var generated, out var diagnostics);
-        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        var generated = HotfixFixtureCompiler.Generate(compilation);
         var emit = generated.Emit(Path.Combine(directory, "Hotfix.dll"));
         Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
     }

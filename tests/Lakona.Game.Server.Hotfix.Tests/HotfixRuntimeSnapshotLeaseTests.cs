@@ -520,7 +520,7 @@ public sealed class HotfixRuntimeSnapshotLeaseTests
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
             await using var stream = File.Create(assemblyPath);
-            var emit = compilation.Emit(stream, cancellationToken: cancellationToken);
+            var emit = HotfixFixtureCompiler.Generate(compilation).Emit(stream, cancellationToken: cancellationToken);
             if (!emit.Success)
             {
                 var diagnostics = string.Join(Environment.NewLine, emit.Diagnostics);

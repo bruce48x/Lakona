@@ -377,7 +377,7 @@ public sealed class HotfixCleanupTests
         var compilation = CSharpCompilation.Create("CleanupHotfix", [CSharpSyntaxTree.ParseText(source)],
             HotfixTestMetadataReferences.CreateDefaultReferences(typeof(HotfixManager), typeof(IServiceCollection)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var result = compilation.Emit(Path.Combine(directory, "Hotfix.dll"));
+        var result = HotfixFixtureCompiler.Generate(compilation).Emit(Path.Combine(directory, "Hotfix.dll"));
         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
     }
 }

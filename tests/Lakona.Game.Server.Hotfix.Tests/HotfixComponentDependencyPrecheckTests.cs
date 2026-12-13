@@ -51,14 +51,9 @@ public sealed class HotfixComponentDependencyPrecheckTests
             var compilation = CSharpCompilation.Create("BusinessErrorsHotfix", [CSharpSyntaxTree.ParseText(source, cancellationToken: TestContext.Current.CancellationToken)],
                 HotfixTestMetadataReferences.CreateDefaultReferences(typeof(HotfixManager), typeof(IServiceCollection)),
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-            Compilation candidate = compilation;
-            // Mis-marked candidates model older binaries built without the updated compiler checks.
-            if (!marked)
-            {
-                CSharpGeneratorDriver.Create(new HotfixGenerator()).RunGeneratorsAndUpdateCompilation(compilation, out candidate, out var diagnostics, TestContext.Current.CancellationToken);
-                Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-                Assert.DoesNotContain(candidate.SyntaxTrees, tree => tree.ToString().Contains("TryAddSingleton"));
-            }
+            // Keep malformed declarations to test the loader's independent component checks.
+            var candidate = HotfixFixtureCompiler.Generate(compilation, allowInvalid: marked);
+            Assert.DoesNotContain(candidate.SyntaxTrees, tree => tree.ToString().Contains("TryAddSingleton"));
             var emit = candidate.Emit(Path.Combine(directory.FullName, "Hotfix.dll"), cancellationToken: TestContext.Current.CancellationToken);
             Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
             await using var manager = new HotfixManager(new CurrentDirectoryHotfixAssemblySource(directory.FullName, "Hotfix.dll"), participants: []);
@@ -267,7 +262,7 @@ public sealed class HotfixComponentDependencyPrecheckTests
         var compilation = CSharpCompilation.Create("LazyComponentHotfix", [CSharpSyntaxTree.ParseText(source)],
             HotfixTestMetadataReferences.CreateDefaultReferences(typeof(HotfixManager), typeof(IServiceCollection), typeof(ServiceCollectionServiceExtensions)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        CSharpGeneratorDriver.Create(new HotfixGenerator()).RunGeneratorsAndUpdateCompilation(compilation, out var generated, out _);
+        var generated = HotfixFixtureCompiler.Generate(compilation);
         var emit = generated.Emit(Path.Combine(directory, "Hotfix.dll"));
         Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
     }

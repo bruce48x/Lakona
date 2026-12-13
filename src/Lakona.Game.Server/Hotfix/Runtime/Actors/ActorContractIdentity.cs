@@ -1,6 +1,6 @@
 namespace Lakona.Game.Server.Hotfix;
 
-// Linked into the compiler extension as well as the runtime compatibility API.
+// Shared by the generator and host for validating contract IDs.
 internal static class ActorContractIdentity
 {
     internal static string Key(string actor, string method, string request, string result) =>

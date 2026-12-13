@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Lakona.Game.Server.Hotfix.Loading;
+using Lakona.Game.Server.Hotfix.Scanning;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Configuration;
@@ -32,7 +33,7 @@ public sealed class ComponentServiceRegistrationTests
             """);
         var services = new ServiceCollection();
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["value"] = "configured" }).Build();
-        using var registration = HotfixComponentRegistration.Configure(services, assembly, config, [role]);
+        using var registration = HotfixComponentRegistration.Configure(services, HotfixContractIndex.Read(assembly), config, [role]);
         RegistrationProbe[] resources;
         using (var root = services.BuildServiceProvider())
         {
@@ -48,13 +49,22 @@ public sealed class ComponentServiceRegistrationTests
     }
 
     [Theory]
+    [InlineData("public sealed class A { [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) {} }")]
+    [InlineData("[ComponentState] public sealed class A { [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) {} }")]
+    [InlineData("[HotfixComponent] public sealed class A { [ComponentConfigureServices] public static void Register<T>(IServiceCollection services, IConfiguration config) {} }")]
+    [InlineData("[HotfixComponent] public sealed class A { [ComponentConfigureServices] public static void Register(ref IServiceCollection services, IConfiguration config) {} }")]
+    public void Compiler_rejects_unrepresentable_registration_hooks(string source)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => Compile(source));
+        Assert.Contains("LAKONA20066", error.Message);
+    }
+
+    [Theory]
     [InlineData("public void Register(IServiceCollection services, IConfiguration config) {}")]
     [InlineData("private static void Register(IServiceCollection services, IConfiguration config) {}")]
     [InlineData("public static int Register(IServiceCollection services, IConfiguration config) => 0;")]
-    [InlineData("public static void Register<T>(IServiceCollection services, IConfiguration config) {}")]
     [InlineData("public static void Register(IServiceCollection services) {}")]
     [InlineData("public static void Register(IConfiguration config, IServiceCollection services) {}")]
-    [InlineData("public static void Register(ref IServiceCollection services, IConfiguration config) {}")]
     [InlineData("public static void Register(IServiceCollection services, IConfiguration config = null) {}")]
     [InlineData("public static async void Register(IServiceCollection services, IConfiguration config) { await Task.Yield(); }")]
     public void Invalid_hook_is_rejected_before_configuration_even_when_its_role_is_disabled(string method)
@@ -66,19 +76,17 @@ public sealed class ComponentServiceRegistrationTests
             }
             """ + "[HotfixComponent, NodeRole(\"data\")] public sealed class Z { [ComponentConfigureServices] " + method + " }");
         var error = Assert.Throws<InvalidOperationException>(() => HotfixComponentRegistration.Configure(
-            new ServiceCollection(), assembly, new ConfigurationBuilder().Build(), ["gateway"]));
+            new ServiceCollection(), HotfixContractIndex.Read(assembly), new ConfigurationBuilder().Build(), ["gateway"]));
         Assert.Contains("public static", error.Message);
         Assert.DoesNotContain("USER_CODE_EXECUTED", error.Message);
     }
 
     [Theory]
-    [InlineData("public sealed class A { [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) {} }")]
-    [InlineData("[ComponentState] public sealed class A { [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) {} }")]
     [InlineData("[HotfixComponent] public sealed class A { [ComponentConfigureServices] public static void First(IServiceCollection services, IConfiguration config) {} [ComponentConfigureServices] public static void Second(IServiceCollection services, IConfiguration config) {} }")]
     public void Configuration_requires_one_method_on_a_hotfix_component(string source)
     {
         var error = Assert.Throws<InvalidOperationException>(() => HotfixComponentRegistration.Configure(
-            new ServiceCollection(), Compile(source), new ConfigurationBuilder().Build(), []));
+            new ServiceCollection(), HotfixContractIndex.Read(Compile(source)), new ConfigurationBuilder().Build(), []));
         Assert.Contains("HotfixComponent", error.Message);
     }
 
@@ -94,7 +102,7 @@ public sealed class ComponentServiceRegistrationTests
     {
         var assembly = Compile("[HotfixComponent] public sealed class A { [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) { " + body + " } }");
         var error = Assert.Throws<InvalidOperationException>(() => HotfixComponentRegistration.Configure(
-            new ServiceCollection(), assembly, new ConfigurationBuilder().Build(), []));
+            new ServiceCollection(), HotfixContractIndex.Read(assembly), new ConfigurationBuilder().Build(), []));
         Assert.Contains("unkeyed singleton of closed stable types", error.Message);
     }
 
@@ -105,7 +113,7 @@ public sealed class ComponentServiceRegistrationTests
     {
         var assembly = Compile("[HotfixComponent] public sealed class A { [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) { " + body + " } }");
         var services = new ServiceCollection();
-        using var registration = HotfixComponentRegistration.Configure(services, assembly, new ConfigurationBuilder().Build(), []);
+        using var registration = HotfixComponentRegistration.Configure(services, HotfixContractIndex.Read(assembly), new ConfigurationBuilder().Build(), []);
         using var root = services.BuildServiceProvider();
         var error = Assert.Throws<InvalidOperationException>(() => registration.Initialize(root));
         Assert.Contains("stable resource", error.Message);
@@ -125,13 +133,42 @@ public sealed class ComponentServiceRegistrationTests
             }
             """);
         var services = new ServiceCollection();
-        using var registration = HotfixComponentRegistration.Configure(services, assembly, new ConfigurationBuilder().Build(), []);
+        using var registration = HotfixComponentRegistration.Configure(services, HotfixContractIndex.Read(assembly), new ConfigurationBuilder().Build(), []);
         var root = services.BuildServiceProvider();
         var error = Assert.Throws<ArgumentException>(() => registration.Initialize(root));
         Assert.Equal("broken root resource", error.Message);
         var created = root.GetRequiredService<RegistrationProbe>();
         root.Dispose();
         Assert.Equal(1, created.Disposals);
+    }
+
+    [Fact]
+    public async Task Missing_manifest_stops_initial_load_before_component_registration()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var bytes = CompileBytes("""
+                [HotfixComponent] public sealed class Probe
+                {
+                    [ComponentConfigureServices]
+                    public static void Configure(IServiceCollection services, IConfiguration config) =>
+                        throw new InvalidOperationException("USER_CODE_EXECUTED");
+                }
+                """, runGenerator: false);
+            File.WriteAllBytes(Path.Combine(directory.FullName, "Hotfix.dll"), bytes);
+            var source = new CurrentDirectoryHotfixAssemblySource(directory.FullName, "Hotfix.dll");
+            var services = new ServiceCollection();
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                using var registration = await HotfixComponentRegistration.PrepareAsync(
+                    services, new ConfigurationBuilder().Build(), [], source, []);
+            });
+            Assert.Contains("missing [HotfixManifest]", error.Message);
+            Assert.DoesNotContain("USER_CODE_EXECUTED", error.Message);
+            Assert.Empty(services);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]
@@ -199,13 +236,11 @@ public sealed class ComponentServiceRegistrationTests
             [ComponentConfigureServices] public static void Configure(IServiceCollection services, IConfiguration config) =>
                 services.AddSingleton(provider => { provider.GetRequiredService<RegistrationCounter>().FactoryCalls++; return new RegistrationProbe("{{version}}"); });
         }
-        public sealed class GeneratedRegistration : IHotfixGeneratedServiceRegistration
-        { public void Register(IServiceCollection services) => services.AddSingleton<A>(); }
         """;
 
     private static Assembly Compile(string declarations) => AssemblyLoadContext.Default.LoadFromStream(new MemoryStream(CompileBytes(declarations)));
 
-    private static byte[] CompileBytes(string declarations)
+    private static byte[] CompileBytes(string declarations, bool runGenerator = true)
     {
         var source = """
             using System;
@@ -225,7 +260,8 @@ public sealed class ComponentServiceRegistrationTests
         var compilation = CSharpCompilation.Create("ComponentRegistration" + Guid.NewGuid().ToString("N"),
             [CSharpSyntaxTree.ParseText(source)], references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var stream = new MemoryStream();
-        var result = compilation.Emit(stream);
+        var candidate = runGenerator ? HotfixFixtureCompiler.Generate(compilation) : compilation;
+        var result = candidate.Emit(stream);
         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
         return stream.ToArray();
     }

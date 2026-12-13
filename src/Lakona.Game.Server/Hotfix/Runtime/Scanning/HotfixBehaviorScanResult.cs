@@ -15,8 +15,6 @@ public sealed record HotfixBehaviorScanResult(
     IReadOnlyList<ServiceDescriptor> StartupServices,
     IReadOnlyList<string> Diagnostics)
 {
-    internal HotfixContractIndex? Manifest { get; init; }
-
     public IReadOnlyList<HotfixLifecycleBinding> Lifecycles { get; init; } = [];
 
     public IReadOnlyList<HotfixHttpEndpointMethodBinding> HttpEndpoints { get; init; } =

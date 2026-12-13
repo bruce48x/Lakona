@@ -1108,6 +1108,22 @@ public sealed class HotfixManagerTests
     }
 
     [Fact]
+    public async Task Service_registration_passes_required_contracts_to_candidate_validation()
+    {
+        using var compiled = new CompiledHotfixFixture(TestContext.Current.CancellationToken);
+        var stable = Assembly.LoadFrom(compiled.StableAssemblyPath);
+        var contract = stable.GetType("StableContracts.IManagerService", throwOnError: true)!;
+        var services = new ServiceCollection();
+        services.AddLakonaGameHotfix(new FixedAssemblySource(compiled.HotfixAssemblyPath),
+            [stable.GetName().Name!], requiredServiceContracts: [contract]);
+        await using var provider = services.BuildServiceProvider();
+        var manager = provider.GetRequiredService<IHotfixManager>();
+        var result = await manager.ReloadAsync(TestContext.Current.CancellationToken);
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, d => d.Contains("IManagerService") && d.Contains("found 0"));
+    }
+
+    [Fact]
     public async Task Reload_fails_when_state_type_is_defined_in_hotfix_assembly()
     {
         using var compiled = new CompiledHotfixFixture(TestContext.Current.CancellationToken);
@@ -1133,7 +1149,7 @@ public sealed class HotfixManagerTests
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Contains("must resolve from a shared AssemblyLoadContext", StringComparison.Ordinal));
+            diagnostic.Contains("result DTOs must live outside hotfix code", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1149,7 +1165,7 @@ public sealed class HotfixManagerTests
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Contains("must resolve from a shared AssemblyLoadContext", StringComparison.Ordinal));
+            diagnostic.Contains("request DTOs must live outside hotfix code", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1182,7 +1198,7 @@ public sealed class HotfixManagerTests
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Contains("does not match a method on contract", StringComparison.Ordinal));
+            diagnostic.Contains("RPC method id 7", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -1385,7 +1401,7 @@ public sealed class HotfixManagerTests
             .AddSingleton<IRootOnlyMarker, RootOnlyMarker>()
             .BuildServiceProvider();
         var services = HotfixRuntimeComposition.BuildProvider(
-            [], typeof(GeneratedHotfixServiceRegistrationForTest).Assembly, [], rootServices);
+            [], HotfixContractIndex.Read(typeof(GeneratedHotfixServiceRegistrationForTest).Assembly), [], rootServices);
         try
         {
             Assert.IsType<GeneratedHotfixRegistrationMarker>(
@@ -1404,7 +1420,7 @@ public sealed class HotfixManagerTests
     {
         var services = HotfixRuntimeComposition.BuildProvider(
             [ServiceDescriptor.Singleton<IStartupConfiguredMarker, StartupConfiguredMarker>()],
-            typeof(HotfixManagerTests).Assembly, [], rootServices: null);
+            HotfixContractIndex.Read(typeof(HotfixManagerTests).Assembly), [], rootServices: null);
         try
         {
             Assert.IsType<StartupConfiguredMarker>(
@@ -1644,11 +1660,11 @@ public sealed class HotfixManagerTests
                 using Lakona.Rpc.Core;
 
                 [NodeRole("arena")]
-                public sealed class ArenaSimulation
+                public sealed class ArenaSimulation : Lakona.Game.Server.Actors.Actor<string>
                 {
                 }
 
-                public sealed class ManagerTestState
+                public sealed class ManagerTestState : Lakona.Game.Server.Actors.Actor<string>
                 {
                 }
 
@@ -1683,12 +1699,9 @@ public sealed class HotfixManagerTests
                 namespace HotfixLogic;
 
                 [HotfixBehaviorOf(typeof(ArenaSimulation))]
-                public sealed class ArenaSimulationSystem
+                public sealed partial class ArenaSimulationSystem
                 {
-                    public int Tick(ArenaSimulation self, int delta)
-                    {
-                        return delta;
-                    }
+                    public System.Threading.Tasks.ValueTask<int> Tick(ArenaSimulation self, int delta) => new(delta);
                 }
                 """,
                 () => [MetadataReference.CreateFromFile(StableAssemblyPath), AbstractionsReference]);
@@ -1704,12 +1717,9 @@ public sealed class HotfixManagerTests
                 namespace HotfixLogicV2;
 
                 [HotfixBehaviorOf(typeof(ArenaSimulation))]
-                public sealed class ArenaSimulationSystem
+                public sealed partial class ArenaSimulationSystem
                 {
-                    public int Tick(ArenaSimulation self, int delta)
-                    {
-                        return delta + 1;
-                    }
+                    public System.Threading.Tasks.ValueTask<int> Tick(ArenaSimulation self, int delta) => new(delta + 1);
                 }
 
                 public sealed class GenerationTwoMarker : IGenerationMarker
@@ -1739,23 +1749,8 @@ public sealed class HotfixManagerTests
 
         public string InvalidHotfixAssemblyPath =>
             Emit("invalid", "InvalidHotfixLogic",
-                $$"""
-                using StableContracts;
-                using Lakona.Game.Server.Hotfix.Abstractions;
-
-                namespace InvalidHotfixLogic;
-
-                [HotfixBehaviorOf(typeof(ArenaSimulation))]
-                public sealed class ArenaSimulationSystem
-                {
-                    public bool TryRead(ArenaSimulation self, out int value)
-                    {
-                        value = 0;
-                        return true;
-                    }
-                }
-                """,
-                () => [MetadataReference.CreateFromFile(StableAssemblyPath), AbstractionsReference]);
+                "public sealed class MissingManifest { }",
+                () => [AbstractionsReference]);
 
         public string HotfixOwnedStateAssemblyPath =>
             Emit("hotfix-owned-state", "HotfixOwnedState",
@@ -1764,17 +1759,14 @@ public sealed class HotfixManagerTests
 
                 namespace HotfixOwnedState;
 
-                public sealed class OwnedState
+                public sealed class OwnedState : Lakona.Game.Server.Actors.Actor<string>
                 {
                 }
 
                 [HotfixBehaviorOf(typeof(OwnedState))]
-                public sealed class OwnedStateSystem
+                public sealed partial class OwnedStateSystem
                 {
-                    public int Tick(OwnedState self)
-                    {
-                        return 1;
-                    }
+                    public System.Threading.Tasks.ValueTask<int> Tick(OwnedState self, int request) => new(1);
                 }
                 """,
                 () => [AbstractionsReference]);
@@ -1785,6 +1777,10 @@ public sealed class HotfixManagerTests
                 using StableContracts;
                 using Lakona.Game.Server.Hotfix.Abstractions;
 
+                [assembly: HotfixManifest(1, 1, typeof(HotfixOwnedReturn.ArenaSimulationSystem))]
+                [assembly: HotfixEntry(typeof(HotfixOwnedReturn.ArenaSimulationSystem), HotfixEntryKind.Actor, "Tick",
+                    typeof(ArenaSimulation), typeof(int), WireName = "Tick",
+                    ActorKey = "actor:ArenaSimulation|method:Tick|request:int|result:OwnedResult", ActorId = 9645816767239706841UL)]
                 namespace HotfixOwnedReturn;
 
                 public sealed class OwnedResult
@@ -1792,12 +1788,9 @@ public sealed class HotfixManagerTests
                 }
 
                 [HotfixBehaviorOf(typeof(ArenaSimulation))]
-                public sealed class ArenaSimulationSystem
+                public sealed partial class ArenaSimulationSystem
                 {
-                    public OwnedResult Tick(ArenaSimulation self)
-                    {
-                        return new OwnedResult();
-                    }
+                    public System.Threading.Tasks.ValueTask<OwnedResult> Tick(ArenaSimulation self, int request) => new(new OwnedResult());
                 }
                 """,
                 () => [MetadataReference.CreateFromFile(StableAssemblyPath), AbstractionsReference]);
@@ -1808,6 +1801,10 @@ public sealed class HotfixManagerTests
                 using StableContracts;
                 using Lakona.Game.Server.Hotfix.Abstractions;
 
+                [assembly: HotfixManifest(1, 1, typeof(HotfixOwnedArgument.ArenaSimulationSystem))]
+                [assembly: HotfixEntry(typeof(HotfixOwnedArgument.ArenaSimulationSystem), HotfixEntryKind.Actor, "Tick",
+                    typeof(ArenaSimulation), typeof(HotfixOwnedArgument.OwnedCommand), WireName = "Tick",
+                    ActorKey = "actor:ArenaSimulation|method:Tick|request:OwnedCommand|result:int", ActorId = 3538982912556815343UL)]
                 namespace HotfixOwnedArgument;
 
                 public sealed class OwnedCommand
@@ -1815,12 +1812,9 @@ public sealed class HotfixManagerTests
                 }
 
                 [HotfixBehaviorOf(typeof(ArenaSimulation))]
-                public sealed class ArenaSimulationSystem
+                public sealed partial class ArenaSimulationSystem
                 {
-                    public int Tick(ArenaSimulation self, OwnedCommand command)
-                    {
-                        return 1;
-                    }
+                    public System.Threading.Tasks.ValueTask<int> Tick(ArenaSimulation self, OwnedCommand command) => new(1);
                 }
                 """,
                 () => [MetadataReference.CreateFromFile(StableAssemblyPath), AbstractionsReference]);
@@ -1836,12 +1830,9 @@ public sealed class HotfixManagerTests
                 namespace HotfixLogic;
 
                 [HotfixBehaviorOf(typeof(ManagerTestState))]
-                public sealed class ManagerTestStateSystem
+                public sealed partial class ManagerTestStateSystem
                 {
-                    public int Add(ManagerTestState state, int value)
-                    {
-                        return value;
-                    }
+                    public System.Threading.Tasks.ValueTask<int> Add(ManagerTestState state, int value) => new(value);
                 }
 
                 public sealed class GenerationOneMarker : IGenerationMarker
@@ -1894,12 +1885,9 @@ public sealed class HotfixManagerTests
                 namespace HotfixWithPrivateDep;
 
                 [HotfixBehaviorOf(typeof(ArenaSimulation))]
-                public sealed class ArenaSimulationSystem
+                public sealed partial class ArenaSimulationSystem
                 {
-                    public int Tick(ArenaSimulation self, int delta)
-                    {
-                        return InternalHelper.Transform(delta);
-                    }
+                    public System.Threading.Tasks.ValueTask<int> Tick(ArenaSimulation self, int delta) => new(InternalHelper.Transform(delta));
                 }
                 """,
                 () => [MetadataReference.CreateFromFile(StableAssemblyPath), AbstractionsReference, MetadataReference.CreateFromFile(PrivateDependencyAssemblyPath)],
@@ -1913,6 +1901,9 @@ public sealed class HotfixManagerTests
                 using Lakona.Game.Server.Hotfix;
                 using Lakona.Game.Server.Hotfix.Abstractions;
 
+                [assembly: HotfixManifest(1, 1, typeof(HotfixOwnedServiceReturn.ManagerService))]
+                [assembly: HotfixEntry(typeof(HotfixOwnedServiceReturn.ManagerService), HotfixEntryKind.Rpc,
+                    "LoginAsync", typeof(HotfixServiceCall<ServiceRequest>), RpcMethodId = 7)]
                 namespace HotfixOwnedServiceReturn;
 
                 public sealed record OwnedReply(int Value);
@@ -1936,6 +1927,9 @@ public sealed class HotfixManagerTests
                 using Lakona.Game.Server.Hotfix;
                 using Lakona.Game.Server.Hotfix.Abstractions;
 
+                [assembly: HotfixManifest(1, 1, typeof(HotfixOwnedServiceArgument.ManagerService))]
+                [assembly: HotfixEntry(typeof(HotfixOwnedServiceArgument.ManagerService), HotfixEntryKind.Rpc,
+                    "LoginAsync", typeof(HotfixServiceCall<HotfixOwnedServiceArgument.OwnedRequest>), RpcMethodId = 7)]
                 namespace HotfixOwnedServiceArgument;
 
                 public sealed record OwnedRequest(int Value);
@@ -2303,12 +2297,17 @@ public sealed class HotfixManagerTests
                 var path = Path.Combine(output.FullName, assemblyName + ".dll");
                 var compilation = CSharpCompilation.Create(assemblyName,
                     [CSharpSyntaxTree.ParseText(source, cancellationToken: cancellationToken)],
-                    PlatformReferences.Concat(references()).DistinctBy(reference => reference.Display, StringComparer.OrdinalIgnoreCase),
+                    PlatformReferences.Concat(references()).Append(DependencyInjectionAbstractionsReference).DistinctBy(reference => reference.Display, StringComparer.OrdinalIgnoreCase),
                     new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
                 using (var stream = File.Create(path))
                 {
-                    var result = compilation.Emit(stream, cancellationToken: cancellationToken);
+                    // Negative fixtures either omit the marker or supply deliberately stale signatures.
+                    Compilation candidate = directory is "stable" or "private-dep" or "invalid" ||
+                        source.Contains("[assembly: HotfixManifest", StringComparison.Ordinal)
+                        ? compilation
+                        : HotfixFixtureCompiler.Generate(compilation);
+                    var result = candidate.Emit(stream, cancellationToken: cancellationToken);
                     if (!result.Success)
                     {
                         var diagnostics = string.Join(Environment.NewLine, result.Diagnostics);

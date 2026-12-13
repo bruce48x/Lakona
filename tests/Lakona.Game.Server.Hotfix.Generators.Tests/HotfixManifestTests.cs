@@ -82,6 +82,17 @@ public sealed class HotfixManifestTests
                 Assert.Equal(42, await lease.Invoker.InvokeAsync<IManifestProbe, HotfixServiceCall<int>, int>(37, default, token));
             }
             var version = manager.Current.DispatchTableVersion;
+            GeneratorTestHost.RunAndEmit(Source, outputPath: path);
+            var invalid = await manager.ValidateAsync(token);
+            Assert.False(invalid.Succeeded);
+            Assert.Contains(invalid.Diagnostics, d => d.Contains("missing [HotfixManifest]"));
+            var missing = await manager.ReloadAsync(token);
+            Assert.False(missing.Succeeded);
+            Assert.Contains(missing.Diagnostics, d => d.Contains("LakonaProjectRole=Hotfix"));
+            Assert.Equal(version, manager.Current.DispatchTableVersion);
+            using (var lease = ((IHotfixRuntimeAccessor)manager).AcquireCurrent())
+                Assert.Equal(42, await lease.Invoker.InvokeAsync<IManifestProbe, HotfixServiceCall<int>, int>(37, default, token));
+
             GeneratorTestHost.RunAndEmit("""
                 using Lakona.Game.Server.Hotfix.Abstractions;
                 [assembly: HotfixManifest(99, 0)]
@@ -95,26 +106,22 @@ public sealed class HotfixManifestTests
     }
 
     [Fact]
-    public void Manifest_and_legacy_DLLs_bind_the_same_overloads_without_exposing_helpers_or_hooks()
+    public void Manifest_binds_overloads_without_exposing_helpers_or_hooks()
     {
         var source = Source.Replace("public int Helper() => 42;", """
             public int Helper() => 42;
             public ValueTask Echo(TypeIdentityActor actor, IdentityOuter<int>.Inner<string[]> input) => default;
             """);
         var current = GeneratorTestHost.RunAndEmit(source, Hotfix);
-        var legacy = GeneratorTestHost.RunAndEmit(source);
         Assert.Empty(current.Result.ErrorDiagnostics);
-        Assert.Empty(legacy.Result.ErrorDiagnostics);
-        Assert.Null(legacy.Assembly.GetCustomAttribute<HotfixManifestAttribute>());
-        var oldScan = HotfixBehaviorScanner.Scan(legacy.Assembly);
-        var newScan = HotfixBehaviorScanner.Scan(current.Assembly);
-        Assert.True(oldScan.Succeeded, string.Join(Environment.NewLine, oldScan.Diagnostics));
-        Assert.True(newScan.Succeeded, string.Join(Environment.NewLine, newScan.Diagnostics));
-        Assert.Equal(2, newScan.ActorMethods.Count);
-        Assert.Equal(oldScan.ActorMethods.Select(m => (m.MethodId, m.MethodKey, m.RequestType)).OrderBy(m => m.MethodId),
-            newScan.ActorMethods.Select(m => (m.MethodId, m.MethodKey, m.RequestType)).OrderBy(m => m.MethodId));
-        Assert.Single(newScan.TimerMethods);
-        Assert.Single(newScan.ActorLifecycles);
+        var scan = HotfixBehaviorScanner.Scan(current.Assembly);
+        Assert.True(scan.Succeeded, string.Join(Environment.NewLine, scan.Diagnostics));
+        Assert.Equal(2, scan.ActorMethods.Count);
+        Assert.Contains(scan.ActorMethods, m => m.RequestType == typeof(int[]) && m.MethodName == "echo");
+        Assert.Contains(scan.ActorMethods, m => m.RequestType == typeof(IdentityOuter<int>.Inner<string[]>) && m.MethodName == "Echo");
+        Assert.Equal(2, scan.ActorMethods.Select(m => m.MethodId).Distinct().Count());
+        Assert.Single(scan.TimerMethods);
+        Assert.Single(scan.ActorLifecycles);
     }
 
     [Fact]
@@ -149,11 +156,42 @@ public sealed class HotfixManifestTests
     [InlineData("HotfixServiceCall<int>", "HotfixServiceCall<string>")]
     [InlineData("ValueTask<int>", "ValueTask<long>")]
     [InlineData("public ValueTask<int> ReadAsync", "private ValueTask<int> ReadAsync")]
+    [InlineData("public ValueTask<int> ReadAsync", "public static ValueTask<int> ReadAsync")]
     public void Service_mismatch_is_a_compiler_error(string before, string after)
     {
         var result = GeneratorTestHost.Run(Source.Replace(before, after), Hotfix);
         Assert.DoesNotContain(result.CompilationDiagnostics, d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
         Assert.Contains(result.GeneratorDiagnostics, d => d.Id == "LAKONA20065" && d.Location.IsInSource);
+    }
+
+    [Theory]
+    [InlineData("[ActorMethod(\"\")]", "LAKONA20046")]
+    [InlineData("[ActorMethod(\"wire\"), ActorIgnore]", "LAKONA20047")]
+    [InlineData("public ValueTask Call(TypeIdentityActor self, int input, System.Threading.CancellationToken token) => default;", "LAKONA20028")]
+    [InlineData("public ValueTask Call(TypeIdentityActor self, Behavior input) => default;", "LAKONA20027")]
+    [InlineData("public ValueTask<Behavior> Call(TypeIdentityActor self, int input) => default;", "LAKONA20027")]
+    [InlineData("public ValueTask Call(TypeIdentityActor self, System.Collections.Generic.List<Behavior> input) => default;", "LAKONA20027")]
+    public void Invalid_actor_declarations_are_rejected_before_manifest_publication(string declaration, string diagnostic)
+    {
+        var result = GeneratorTestHost.Run(Source.Replace("[ActorMethod(\"echo\")]", declaration), Hotfix);
+        Assert.Contains(result.GeneratorDiagnostics, d => d.Id == diagnostic && d.Location.IsInSource);
+    }
+
+    [Theory]
+    [InlineData("public static void Configure<T>(IServiceCollection services) { }")]
+    [InlineData("public static void Configure(ref IServiceCollection services) { }")]
+    [InlineData("public static void Configure(in IServiceCollection services) { }")]
+    public void Unrepresentable_startup_hooks_are_compiler_errors(string method)
+    {
+        var result = GeneratorTestHost.Run(Source.Replace("public static void Configure(IServiceCollection services) { }", method), Hotfix);
+        Assert.Contains(result.GeneratorDiagnostics, d => d.Id == "LAKONA20066");
+    }
+
+    [Fact]
+    public void Startup_hooks_require_a_root()
+    {
+        var result = GeneratorTestHost.Run(Source.Replace("[HotfixStartup]", ""), Hotfix);
+        Assert.Contains(result.GeneratorDiagnostics, d => d.Id == "LAKONA20066");
     }
 
     [Fact]
@@ -188,16 +226,23 @@ public sealed class HotfixManifestTests
     }
 
     [Fact]
-    public void Invalid_candidates_do_not_execute_startup_in_either_format()
+    public void Missing_manifest_rejects_even_a_filtered_scan_before_startup()
     {
-        foreach (var options in new[] { Hotfix, null })
-        {
-            var generated = GeneratorTestHost.RunAndEmit(Source.Replace("services) { }",
-                "services) => throw new System.Exception(\"should not run\");"), options);
-            var scan = HotfixBehaviorScanner.Scan(generated.Assembly, requiredServiceContracts: [typeof(IDisposable)]);
-            Assert.Contains(scan.Diagnostics, d => d.Contains("requires exactly one"));
-            Assert.DoesNotContain(scan.Diagnostics, d => d.Contains("should not run") || d.Contains("get_Label"));
-        }
+        var generated = GeneratorTestHost.RunAndEmit(Source.Replace("services) { }",
+            "services) => throw new System.Exception(\"should not run\");"));
+        Assert.Null(generated.Assembly.GetCustomAttribute<HotfixManifestAttribute>());
+        var scan = HotfixBehaviorScanner.Scan(generated.Assembly, [generated.Assembly.GetType("Startup")!]);
+        Assert.Contains("missing [HotfixManifest]", Assert.Single(scan.Diagnostics));
+        Assert.Empty(scan.StartupServices);
+    }
+
+    [Fact]
+    public void Invalid_contract_prevents_startup()
+    {
+        var generated = GeneratorTestHost.RunAndEmit(Source.Replace("services) { }",
+            "services) => throw new System.Exception(\"should not run\");"), Hotfix);
+        var scan = HotfixBehaviorScanner.Scan(generated.Assembly, requiredServiceContracts: [typeof(IDisposable)]);
+        Assert.Contains("requires exactly one", Assert.Single(scan.Diagnostics));
     }
 
     [Fact]

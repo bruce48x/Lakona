@@ -1094,7 +1094,8 @@ public sealed partial class HotfixActorClusterHandlerTests
             typeof(PingReply),
             typeof(HotfixActorClusterHandlerTests).GetMethod(
                 nameof(PingAsync),
-                BindingFlags.Public | BindingFlags.Instance)!);
+                BindingFlags.Public | BindingFlags.Instance)!,
+            HotfixActorApiMetadata.CreateMethodId(PingMethodKey));
     }
 
     private static HotfixActorMethodDescriptor CreateNotifyDescriptor(string method = nameof(NotifyAsync))
@@ -1108,7 +1109,8 @@ public sealed partial class HotfixActorClusterHandlerTests
             null,
             typeof(HotfixActorClusterHandlerTests).GetMethod(
                 method,
-                BindingFlags.Public | BindingFlags.Instance)!);
+                BindingFlags.Public | BindingFlags.Instance)!,
+            HotfixActorApiMetadata.CreateMethodId(NotifyMethodKey));
     }
 
     private static HotfixActorMethodDescriptor CreateThrowDescriptor()
@@ -1122,7 +1124,8 @@ public sealed partial class HotfixActorClusterHandlerTests
             typeof(PingReply),
             typeof(HotfixActorClusterHandlerTests).GetMethod(
                 nameof(ThrowAsync),
-                BindingFlags.Public | BindingFlags.Instance)!);
+                BindingFlags.Public | BindingFlags.Instance)!,
+            HotfixActorApiMetadata.CreateMethodId(ThrowMethodKey));
     }
 
     public ValueTask<PingReply> PingAsync(

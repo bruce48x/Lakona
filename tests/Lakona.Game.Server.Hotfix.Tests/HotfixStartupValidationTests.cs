@@ -13,9 +13,6 @@ public sealed class HotfixStartupValidationTests
     [Theory]
     [InlineData("public static int Configure(IServiceCollection services) => 1;")]
     [InlineData("public static async void Configure(IServiceCollection services) { await Task.Yield(); }")]
-    [InlineData("public static void Configure<T>(IServiceCollection services) {}")]
-    [InlineData("public static void Configure(ref IServiceCollection services) {}")]
-    [InlineData("public static void Configure(in IServiceCollection services) {}")]
     [InlineData("private static void Configure(IServiceCollection services) {}")]
     [InlineData("public static void Configure() {}")]
     [InlineData("[HotfixConfigureActors] public static void Configure(IServiceCollection services) {}")]
@@ -45,7 +42,11 @@ public sealed class HotfixStartupValidationTests
     [Theory]
     [InlineData("[HotfixStartup] public static class Startup<T> {}")]
     [InlineData("public class Container<T> { [HotfixStartup] public static class Startup {} }")]
-    public void Rejects_open_generic_roots(string declaration) => Scan(declaration);
+    public void Compiler_rejects_open_generic_roots(string declaration)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => Scan(declaration));
+        Assert.Contains("LAKONA20066", error.Message);
+    }
 
     private static void Scan(string declaration)
     {
@@ -60,7 +61,7 @@ public sealed class HotfixStartupValidationTests
             HotfixTestMetadataReferences.CreateDefaultReferences(typeof(HotfixStartupAttribute), typeof(IServiceCollection)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var stream = new MemoryStream();
-        var emitted = compilation.Emit(stream);
+        var emitted = HotfixFixtureCompiler.Generate(compilation).Emit(stream);
         Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
         stream.Position = 0;
         var context = new AssemblyLoadContext("startup-validation", isCollectible: true);

@@ -1,4 +1,3 @@
-using System.Reflection;
 using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Hotfix.Abstractions;
 using Lakona.Game.Server.Hotfix.Dispatch;
@@ -121,18 +120,16 @@ internal static class HotfixRuntimeComposition
 
     internal static IServiceProvider BuildProvider(
         IReadOnlyList<ServiceDescriptor> startupServices,
-        Assembly hotfixAssembly,
+        HotfixContractIndex manifest,
         IReadOnlyList<Type> moduleTypes,
         IServiceProvider? rootServices,
-        List<string>? dependencyWarnings = null,
-        HotfixContractIndex? manifest = null)
+        List<string>? dependencyWarnings = null)
     {
         ArgumentNullException.ThrowIfNull(startupServices);
-        ArgumentNullException.ThrowIfNull(hotfixAssembly);
+        ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(moduleTypes);
 
-        var types = manifest?.Modules ?? hotfixAssembly.GetTypes();
-        var registrations = DiscoverGeneratedServiceRegistrations(types);
+        var registrations = DiscoverGeneratedServiceRegistrations(manifest.Modules);
         var rawServices = new ServiceCollection();
         foreach (var descriptor in startupServices)
         {
@@ -153,8 +150,8 @@ internal static class HotfixRuntimeComposition
             }
         }
 
-        var components = HotfixComponentCatalog.Compose(rawServices, hotfixAssembly, startupServices, rootServices, types, manifest);
-        var warnings = HotfixComponentDependencyPrecheck.Validate(rawServices.ToArray(), hotfixAssembly, rootServices,
+        var components = HotfixComponentCatalog.Compose(rawServices, manifest, startupServices, rootServices);
+        var warnings = HotfixComponentDependencyPrecheck.Validate(rawServices.ToArray(), rootServices,
             components.Ordered.Select(component => component.Type));
         dependencyWarnings?.AddRange(warnings);
         rawServices.AddSingleton(components);

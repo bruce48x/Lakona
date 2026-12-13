@@ -90,7 +90,7 @@ public sealed class ActorActivationContextTests
             using Microsoft.Extensions.DependencyInjection;
 
             [HotfixBehaviorOf(typeof(ActorActivationContextTests.ProbeActor))]
-            public sealed class ProbeBehavior
+            public sealed partial class ProbeBehavior
             {
                 [ActorStart]
                 public ValueTask StartAsync(ActorActivationContextTests.ProbeActor self, ActorStartCall call)
@@ -114,7 +114,7 @@ public sealed class ActorActivationContextTests
             [CSharpSyntaxTree.ParseText(source)],
             references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var result = compilation.Emit(Path.Combine(directory, "ActivationProbe.dll"));
+        var result = HotfixFixtureCompiler.Generate(compilation).Emit(Path.Combine(directory, "ActivationProbe.dll"));
         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
     }
 

@@ -103,14 +103,11 @@ framework-generated code.
 
 Generated selectors and the [Hotfix manifest](hotfix/architecture.md#contract-discovery)
 use the same Actor method keys and IDs. The loader verifies the key hash before
-registering the generated ID. Legacy DLLs derive keys from reflected types.
+registering the generated ID.
 Array identities preserve their rank and use the element type's assembly; nested
 generic identities include all enclosing type arguments, from outermost to
-innermost. This applies to both request and result types. The generator and
-runtime use the same existing method-key and hash format. Rebuild Hotfix with
-the compiler bundled in Game.Server 0.54.1 or later to correct previously
-unresolvable generated IDs for arrays and nested generic types. This identity
-contract does not imply that every such type is supported by the wire serializer.
+innermost. This applies to both request and result types. The wire serializer
+determines which of these types can be sent over the network.
 
 Behavior methods mutate only their target Actor's state. Calls to another
 Actor go through generated selectors so routing and placement intent remain

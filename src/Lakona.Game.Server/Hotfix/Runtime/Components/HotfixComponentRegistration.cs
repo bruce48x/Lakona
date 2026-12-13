@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Lakona.Game.Server.Hotfix.Abstractions;
 using Lakona.Game.Server.Hotfix.Loading;
+using Lakona.Game.Server.Hotfix.Scanning;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -14,7 +15,7 @@ internal sealed class HotfixComponentRegistration : IDisposable
     private readonly List<(Type Service, SingletonFactory Factory)> factories = [];
     private readonly object gate = new();
     private HotfixAssemblyLoadContext? initialContext;
-    private Assembly? initialAssembly;
+    private HotfixContractIndex? initialManifest;
     private HotfixAssemblySourceResult? initialSource;
     private int initialized;
 
@@ -28,21 +29,20 @@ internal sealed class HotfixComponentRegistration : IDisposable
         var context = new HotfixAssemblyLoadContext(resolved.AssemblyPath, hostAssemblyNames);
         try
         {
-            var assembly = context.LoadMainAssemblyFromBytes(resolved.AssemblyPath);
-            var registration = Configure(services, assembly, configuration, roles);
+            var manifest = HotfixContractIndex.Read(context.LoadMainAssemblyFromBytes(resolved.AssemblyPath));
+            var registration = Configure(services, manifest, configuration, roles);
             registration.initialContext = context;
-            registration.initialAssembly = assembly;
+            registration.initialManifest = manifest;
             registration.initialSource = resolved;
             return registration;
         }
         catch { context.Unload(); throw; }
     }
 
-    internal static HotfixComponentRegistration Configure(IServiceCollection services, Assembly assembly,
+    internal static HotfixComponentRegistration Configure(IServiceCollection services, HotfixContractIndex manifest,
         IConfiguration configuration, IReadOnlyList<string> roles)
     {
-        var manifest = Scanning.HotfixContractIndex.Read(assembly, out var types);
-        var hooks = ValidateHooks(assembly, types, manifest);
+        var hooks = ValidateHooks(manifest);
         var original = services.ToHashSet();
         var registration = new HotfixComponentRegistration();
         try
@@ -75,18 +75,16 @@ internal sealed class HotfixComponentRegistration : IDisposable
     }
 
     // Every candidate checks declarations without rerunning application registration.
-    internal static IReadOnlyList<(Type Type, MethodInfo Method)> ValidateHooks(Assembly assembly, Type[] types, Scanning.HotfixContractIndex? manifest)
+    internal static IReadOnlyList<(Type Type, MethodInfo Method)> ValidateHooks(HotfixContractIndex manifest)
     {
         var hooks = new List<(Type, MethodInfo)>();
-        foreach (var type in types.OrderBy(type => type.FullName, StringComparer.Ordinal))
+        foreach (var type in manifest.Modules.OrderBy(type => type.FullName, StringComparer.Ordinal))
         {
-            var methods = manifest?.Methods(type, HotfixEntryKind.ComponentConfigureServices).ToArray() ?? type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance
-                    | BindingFlags.Static | BindingFlags.DeclaredOnly)
-                .Where(method => method.IsDefined(typeof(ComponentConfigureServicesAttribute), false)).ToArray();
-            if (methods.Length == 0) continue;
-            if (!HotfixComponentCatalog.IsComponent(type) || methods.Length != 1 || !type.IsPublic || !type.IsSealed
+            var methods = manifest.Methods(type, HotfixEntryKind.ComponentConfigureServices);
+            if (methods.Count == 0) continue;
+            if (!HotfixComponentCatalog.IsComponent(type) || methods.Count != 1 || !type.IsPublic || !type.IsSealed
                 || type.IsAbstract || type.IsGenericType || type.GetConstructors().Length != 1
-                || (!assembly.IsCollectible && !IsHotfixAssembly(assembly)))
+                || (!manifest.Assembly.IsCollectible && !IsHotfixAssembly(manifest.Assembly)))
                 throw new InvalidOperationException($"'{type.FullName}' must be a HotfixComponent in Hotfix with at most one ComponentConfigureServices method.");
             var method = methods[0];
             var parameters = method.GetParameters();
@@ -114,15 +112,15 @@ internal sealed class HotfixComponentRegistration : IDisposable
         finally { foreach (var (_, factory) in factories) factory.Clear(); }
     }
 
-    internal (HotfixAssemblySourceResult Source, HotfixAssemblyLoadContext Context, Assembly Assembly)? TakeInitialAssembly()
+    internal (HotfixAssemblySourceResult Source, HotfixAssemblyLoadContext Context, HotfixContractIndex Manifest)? TakeInitialManifest()
     {
         lock (gate)
         {
             if (initialContext is null) return null;
-            var result = (initialSource!, initialContext, initialAssembly!);
+            var result = (initialSource!, initialContext, initialManifest!);
             initialSource = null;
             initialContext = null;
-            initialAssembly = null;
+            initialManifest = null;
             return result;
         }
     }
@@ -130,7 +128,7 @@ internal sealed class HotfixComponentRegistration : IDisposable
     public void Dispose()
     {
         foreach (var (_, factory) in factories) factory.Clear();
-        var initial = TakeInitialAssembly();
+        var initial = TakeInitialManifest();
         initial?.Context.Unload();
     }
 

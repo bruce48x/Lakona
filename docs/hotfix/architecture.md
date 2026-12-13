@@ -107,7 +107,7 @@ provider's own internal disposal policy.
 
 ## Contract discovery
 
-With Game.Server 0.54.21, the compiler for `LakonaProjectRole=Hotfix` embeds
+The compiler for `LakonaProjectRole=Hotfix` embeds
 a version 1 contract manifest in the DLL as assembly attributes. The version
 describes the compiler metadata format independently of BuildTag and package
 generation. No application registry or extra deployment file is required.
@@ -121,11 +121,17 @@ DI activation, state ownership, live-session compatibility and publication
 still require runtime validation. Initial root component registration retains
 its separate pre-Build lifetime. Manifest data stays with its generation.
 
-A DLL without manifest metadata uses compatibility discovery. Unsupported
-versions, missing entries and unresolved bindings reject a candidate without
-retrying discovery. Upgrade the host before deploying new Hotfix builds. Rebuild
-App and Hotfix together to enable compile-time checks of the complete required
-service set. The public scanner also accepts legacy assemblies and type subsets.
+The host requires this manifest on initial load, validation and reload. It
+rejects a missing manifest, unsupported version, inconsistent entry count or
+unresolved binding before executing configuration hooks. A failed reload keeps
+the current generation active. A type filter on the public scanner can narrow
+the declared modules only. No path discovers new entries by enumerating the DLL.
+
+Game.Server 0.55.0 drops support for unmarked DLLs so a rebuild and a reload
+use the same contract selection rules. Upgrade the host and rebuild App and
+Hotfix together with the matching Game.Server package. Ensure the compiler
+can see `LakonaProjectRole=Hotfix`, validate the new DLL and deploy the pair
+together. Keep the previous host and DLL together if a rollback is needed.
 
 The compiler and serializer share the timer argument rules for supported
 scalars, collection roots, field and property traversal, cycles and depth.
@@ -154,9 +160,8 @@ methods must be public static non-generic synchronous `void` methods with one
 by-value `ActorHostBuilder` or `IServiceCollection` parameter respectively.
 `async void` and combining both configuration attributes on one method are
 rejected. Zero configuration methods and publicly visible nested roots remain
-valid; partial declarations form a single root. Runtime scanning preserves
-these checks for assemblies built without analyzers and validates both entry
-declarations before executing either configuration method.
+valid. Partial declarations form a single root. The loader validates both
+manifest entries against the loaded root before executing either method.
 
 Stable-service access is intentionally layered. The current generation
 provider owns reloadable dependencies and resolves first; the stable root

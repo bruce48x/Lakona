@@ -41,10 +41,8 @@ public sealed class HotfixHttpTypeIdentityTests
         {
             var scan = HotfixBehaviorScanner.Scan(context.LoadMainAssemblyFromBytes(fixture.Path));
             Assert.Empty(scan.HttpEndpoints);
-            if (typeName == "LakonaHttpServiceAttribute")
-                Assert.True(scan.Succeeded, string.Join(Environment.NewLine, scan.Diagnostics));
-            else
-                Assert.False(scan.Succeeded);
+            Assert.False(scan.Succeeded);
+            Assert.DoesNotContain(scan.Diagnostics, message => message.Contains("missing [HotfixManifest]"));
         }
         finally
         {
@@ -104,7 +102,7 @@ public sealed class HotfixHttpTypeIdentityTests
                 HotfixTestMetadataReferences.CreateDefaultReferences(typeof(HotfixManager)),
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
             using var bytes = new MemoryStream();
-            var emit = compilation.Emit(bytes);
+            var emit = HotfixFixtureCompiler.Generate(compilation).Emit(bytes);
             Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
             Directory.CreateDirectory(_directory);
             Path = System.IO.Path.Combine(_directory, "Hotfix.dll");

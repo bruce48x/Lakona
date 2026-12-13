@@ -10,7 +10,7 @@ public sealed class HotfixTimerArgsValidationTests
 {
     [Theory]
     [MemberData(nameof(TimerArgsValidationCases.Cases), MemberType = typeof(TimerArgsValidationCases))]
-    public async Task Candidate_validation_rejects_invalid_args_without_running_analyzers(string argsType, string? expectedCode)
+    public async Task Candidate_validation_checks_timer_args_even_if_compiler_diagnostics_are_ignored(string argsType, string? expectedCode)
     {
         var directory = Path.Combine(Path.GetTempPath(), "lakona-timer-args-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -43,7 +43,7 @@ public sealed class HotfixTimerArgsValidationTests
             [CSharpSyntaxTree.ParseText(TimerArgsValidationCases.Source(argsType))],
             HotfixTestMetadataReferences.CreateDefaultReferences(typeof(ValidationActor)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var emit = compilation.Emit(path);
+        var emit = HotfixFixtureCompiler.Generate(compilation, allowInvalid: true).Emit(path);
         Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
     }
 }

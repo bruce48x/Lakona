@@ -10,12 +10,11 @@ internal sealed class HotfixComponentCatalog(IReadOnlyList<HotfixComponentDescri
 {
     internal IReadOnlyList<HotfixComponentDescriptor> Ordered { get; } = ordered;
 
-    internal static HotfixComponentCatalog Compose(ServiceCollection services, Assembly assembly,
-        IReadOnlyList<ServiceDescriptor> customServices, IServiceProvider? root,
-        Type[] modules, Scanning.HotfixContractIndex? manifest)
+    internal static HotfixComponentCatalog Compose(ServiceCollection services, Scanning.HotfixContractIndex manifest,
+        IReadOnlyList<ServiceDescriptor> customServices, IServiceProvider? root)
     {
-        var all = modules.Where(IsComponent).OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
-        HotfixComponentRegistration.ValidateHooks(assembly, modules, manifest);
+        var all = manifest.Modules.Where(IsComponent).OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
+        HotfixComponentRegistration.ValidateHooks(manifest);
         var exceptions = all.Where(type => typeof(Exception).IsAssignableFrom(type)).ToArray();
         if (exceptions.Length != 0)
             throw new InvalidOperationException($"HotfixComponent cannot mark exception types ({string.Join(", ", exceptions.Select(type => type.FullName))}); remove the attribute.");
@@ -104,7 +103,7 @@ internal sealed class HotfixComponentCatalog(IReadOnlyList<HotfixComponentDescri
 
         // Also enforce ownership and concrete injection for Behavior/HTTP/service consumers.
         foreach (var type in services.Where(item => !item.IsKeyedService).Select(item => item.ImplementationType)
-                     .OfType<Type>().Where(type => type.Assembly == assembly))
+                     .OfType<Type>().Where(type => type.Assembly == manifest.Assembly))
         foreach (var parameter in type.GetConstructors().SelectMany(constructor => constructor.GetParameters()))
         {
             var dependency = parameter.ParameterType;
@@ -118,13 +117,6 @@ internal sealed class HotfixComponentCatalog(IReadOnlyList<HotfixComponentDescri
             if ((all.Contains(dependency) && !local.Contains(dependency))
                 || (!all.Contains(dependency) && RefersToComponent(dependency)))
                 throw new InvalidOperationException($"'{type}' must inject an enabled concrete component, not '{dependency}'.");
-        }
-        if (manifest is null)
-        {
-            foreach (var method in modules.Where(type => !IsComponent(type)).SelectMany(type =>
-                         type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)))
-                if (method.IsDefined(typeof(ComponentStartAttribute)) || method.IsDefined(typeof(ComponentStopAttribute)))
-                    throw new InvalidOperationException($"Component lifecycle method '{method}' must belong to a HotfixComponent.");
         }
 
         var order = new List<HotfixComponentDescriptor>();
@@ -153,11 +145,10 @@ internal sealed class HotfixComponentCatalog(IReadOnlyList<HotfixComponentDescri
 
     internal static bool IsComponent(Type type) => type.IsDefined(typeof(HotfixComponentAttribute), false);
 
-    private static MethodInfo? Hook<T>(Type type, Scanning.HotfixContractIndex? manifest, HotfixEntryKind kind) where T : Attribute
+    private static MethodInfo? Hook<T>(Type type, Scanning.HotfixContractIndex manifest, HotfixEntryKind kind) where T : Attribute
     {
-        var methods = manifest?.Methods(type, kind).ToArray() ?? type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
-            .Where(method => method.IsDefined(typeof(T), false)).ToArray();
-        if (methods.Length > 1) throw new InvalidOperationException($"Component '{type}' has duplicate {typeof(T).Name} hooks.");
+        var methods = manifest.Methods(type, kind);
+        if (methods.Count > 1) throw new InvalidOperationException($"Component '{type}' has duplicate {typeof(T).Name} hooks.");
         var method = methods.SingleOrDefault();
         if (method is null) return null;
         var parameters = method.GetParameters();

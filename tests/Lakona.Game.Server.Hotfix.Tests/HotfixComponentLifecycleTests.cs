@@ -188,7 +188,7 @@ public sealed class HotfixComponentLifecycleTests
                 }
                 [ComponentStop] public ValueTask End(CancellationToken token) => throw new Exception("failed component must not stop");
             }
-            """, "services.AddSingleton<A>(); services.AddSingleton<B>(); services.AddSingleton<C>();");
+            """);
         var reload = fixture.Manager.ReloadAsync(fixture.Cancellation.Token).AsTask();
         var failed = await reload.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.False(failed.Succeeded);
@@ -272,16 +272,25 @@ public sealed class HotfixComponentLifecycleTests
     }
 
     [Theory]
+    [InlineData("public ValueTask Run(ref CancellationToken token) => default;")]
+    [InlineData("public ValueTask Run<T>(CancellationToken token) => default;")]
+    public void Compiler_rejects_unrepresentable_hooks(string method)
+    {
+        using var fixture = new Fixture();
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            fixture.Compile("[HotfixComponent] public sealed class A { [ComponentStart] " + method + " }"));
+        Assert.Contains("LAKONA20066", error.Message);
+    }
+
+    [Theory]
     [InlineData("public Task Run(CancellationToken token) => Task.CompletedTask;")]
     [InlineData("private ValueTask Run(CancellationToken token) => default;")]
     [InlineData("public static ValueTask Run(CancellationToken token) => default;")]
     [InlineData("public ValueTask Run(CancellationToken token = default) => default;")]
-    [InlineData("public ValueTask Run(ref CancellationToken token) => default;")]
-    [InlineData("public ValueTask Run<T>(CancellationToken token) => default;")]
     public async Task Runtime_rejects_invalid_hook_before_activation(string method)
     {
         using var fixture = new Fixture();
-        fixture.Compile("[HotfixComponent] public sealed class A { [ComponentStart] " + method + " }", "services.AddSingleton<A>();");
+        fixture.Compile("[HotfixComponent] public sealed class A { [ComponentStart] " + method + " }");
         await using var manager = fixture.Manager;
         var result = await manager.ReloadAsync(TestContext.Current.CancellationToken);
         Assert.False(result.Succeeded);
@@ -296,13 +305,13 @@ public sealed class HotfixComponentLifecycleTests
             [HotfixComponent, NodeRole("data")] public sealed class Data
             { public Data() => throw new Exception("must not construct"); }
             [HotfixComponent] public sealed class All { }
-            """, "services.AddSingleton<Data>(); services.AddSingleton<All>();");
+            """);
         await using var manager = fixture.Manager;
         Assert.True((await manager.ReloadAsync(TestContext.Current.CancellationToken)).Succeeded);
         fixture.Compile("""
             [HotfixComponent, NodeRole("data")] public sealed class Data { }
             [HotfixComponent] public sealed class All(Data data) { }
-            """, "services.AddSingleton<Data>(); services.AddSingleton<All>();");
+            """);
         var failure = await manager.ReloadAsync(TestContext.Current.CancellationToken);
         Assert.False(failure.Succeeded);
         Assert.Contains("disabled", failure.ErrorMessage);
@@ -391,7 +400,7 @@ public sealed class HotfixComponentLifecycleTests
                 [ComponentStart] public ValueTask Begin(CancellationToken token) { a.Record("start:D"); return default; }
                 [ComponentStop] public ValueTask End(CancellationToken token) { a.Record("stop:D"); return default; }
             }
-            """, "services.AddSingleton<A>(); services.AddSingleton<B>(); services.AddSingleton<C>(); services.AddSingleton<D>();");
+            """);
         var result = await fixture.Manager.ReloadAsync(TestContext.Current.CancellationToken);
         Assert.True(result.Succeeded, result.ErrorMessage);
         var state = fixture.Root.GetRequiredService<ComponentProbeState>();
@@ -401,45 +410,45 @@ public sealed class HotfixComponentLifecycleTests
 
     [Theory]
     [InlineData("[HotfixComponent] public sealed class A(ComponentRegistrationResource resource) {}",
-        "services.AddSingleton<A>();", "custom ServerApp dependencies")]
+        "", "custom ServerApp dependencies")]
     [InlineData("[HotfixComponent] public sealed class A(Func<ComponentRegistrationResource> resource) {}",
-        "services.AddSingleton<A>();", "custom ServerApp dependencies")]
+        "", "custom ServerApp dependencies")]
     [InlineData("[HotfixComponent] public sealed class A(object resource) {}",
-        "services.AddSingleton<A>();", "object and unmarked App")]
+        "", "object and unmarked App")]
     [InlineData("[HotfixComponent] public sealed class A(ComponentProbeState first, ComponentProbeState second) {}",
-        "services.AddSingleton<A>();", "at most one state")]
+        "", "at most one state")]
     [InlineData("[HotfixComponent] public sealed class A(ComponentProbeState[] states) {}",
-        "services.AddSingleton<A>();", "state collections and wrappers")]
+        "", "state collections and wrappers")]
     [InlineData("[HotfixComponent] public sealed class A(System.Collections.Generic.IEnumerable<ComponentProbeState> states) {}",
-        "services.AddSingleton<A>();", "state collections and wrappers")]
+        "", "state collections and wrappers")]
     [InlineData("[HotfixComponent] public sealed class A(Func<ComponentProbeState> state) {}",
-        "services.AddSingleton<A>();", "state collections and wrappers")]
+        "", "state collections and wrappers")]
     [InlineData("[HotfixComponent] public sealed class A(Lazy<System.Collections.Generic.IEnumerable<ComponentProbeState[]>> state) {}",
-        "services.AddSingleton<A>();", "state collections and wrappers")]
+        "", "state collections and wrappers")]
     [InlineData("[HotfixComponent] public sealed class A(ComponentProbeState state) { private readonly ComponentProbeState _a = state, _b = state; }",
-        "services.AddSingleton<A>();", "at most one field")]
+        "", "at most one field")]
     [InlineData("[HotfixComponent] public sealed class A(ComponentProbeState state) { private readonly ComponentProbeState _a = state; private ComponentProbeState B { get; } = state; }",
-        "services.AddSingleton<A>();", "at most one field")]
+        "", "at most one field")]
     [InlineData("[HotfixComponent] public sealed class A(ComponentProbeState state) { private readonly ComponentProbeState _a = state; public void Read() => state.Events.Add(\"read\"); }",
-        "services.AddSingleton<A>();", "at most one field")]
+        "", "at most one field")]
     [InlineData("[HotfixComponent] public sealed class A(ComponentProbeState state) { private readonly ComponentProbeState[] _states = [state]; }",
-        "services.AddSingleton<A>();", "without state collections or wrappers")]
+        "", "without state collections or wrappers")]
     [InlineData("[HotfixComponent] public sealed class A { private readonly ComponentProbeState _state; }",
-        "services.AddSingleton<A>();", "directly injected concrete ComponentState")]
+        "", "directly injected concrete ComponentState")]
     [InlineData("[HotfixComponent] public sealed class A {} public sealed class Consumer(Func<ComponentProbeState> state) {}",
-        "services.AddSingleton<A>(); services.AddSingleton<Consumer>();", "ComponentState through collections or wrappers")]
+        "services.AddSingleton<Consumer>();", "ComponentState through collections or wrappers")]
     [InlineData("[HotfixComponent] public sealed class A(ComponentProbeState state) {} [HotfixComponent] public sealed class B(ComponentProbeState state) {}",
-        "services.AddSingleton<A>(); services.AddSingleton<B>();", "multiple owners")]
+        "", "multiple owners")]
     [InlineData("[HotfixComponent] public sealed class A(ComponentProbeState state) {}",
-        "services.AddSingleton<A>(); services.AddSingleton<ComponentProbeState>();", "cannot be registered")]
+        "services.AddSingleton<ComponentProbeState>();", "cannot be registered")]
     [InlineData("[HotfixComponent] public sealed class A {}",
-        "services.AddSingleton<A>(); services.AddSingleton<Func<A>>(_ => () => new A());", "cannot be overridden or aliased")]
+        "services.AddSingleton<Func<A>>(_ => () => new A());", "cannot be overridden or aliased")]
     [InlineData("[HotfixComponent] public sealed class A {}",
-        "services.AddSingleton<A>(); services.AddSingleton<A[]>(Array.Empty<A>());", "cannot be overridden or aliased")]
+        "services.AddSingleton<A[]>(Array.Empty<A>());", "cannot be overridden or aliased")]
     [InlineData("[HotfixComponent] public sealed class A { [ComponentStart] [ComponentStop] public ValueTask Run(CancellationToken token) => default; }",
-        "services.AddSingleton<A>();", "both lifecycle")]
+        "", "both lifecycle")]
     [InlineData("[HotfixComponent] public sealed class A { [ComponentStart] public ValueTask One(CancellationToken token) => default; [ComponentStart] public ValueTask Two(CancellationToken token) => default; }",
-        "services.AddSingleton<A>();", "duplicate")]
+        "", "duplicate")]
     public async Task Invalid_ownership_and_duplicate_hooks_fail_before_start(string source, string registrations, string error)
     {
         using var fixture = new Fixture();
@@ -457,7 +466,7 @@ public sealed class HotfixComponentLifecycleTests
         fixture.Compile("""
             [NodeRole("gateway")] [HotfixComponent] public sealed class A(ComponentProbeState state) { }
             [NodeRole("data")] [HotfixComponent] public sealed class B(ComponentProbeState state) { }
-            """, "services.AddSingleton<A>(); services.AddSingleton<B>();");
+            """);
         var result = await fixture.Manager.ReloadAsync(TestContext.Current.CancellationToken);
         Assert.False(result.Succeeded);
         Assert.Contains("multiple owners", result.ErrorMessage);
@@ -491,7 +500,7 @@ public sealed class HotfixComponentLifecycleTests
                     return default;
                 }
             }
-            """, "services.AddSingleton<A>();");
+            """);
         var result = await fixture.Manager.ReloadAsync(TestContext.Current.CancellationToken);
         Assert.True(result.Succeeded, result.ErrorMessage);
         Assert.Equal(["started"], fixture.Root.GetRequiredService<ComponentProbeState>().Events);
@@ -511,7 +520,7 @@ public sealed class HotfixComponentLifecycleTests
             {
                 [ComponentStart] public ValueTask Begin(CancellationToken token) { options.Value.ShutdownTimeout = TimeSpan.MaxValue; cancellation.Cancel(); token.ThrowIfCancellationRequested(); return default; }
             }
-            """, "services.AddSingleton<A>(); services.AddSingleton<B>();");
+            """);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Manager.ReloadAsync(fixture.Cancellation.Token).AsTask());
         Assert.Equal(["started", "rolled-back"], fixture.Root.GetRequiredService<ComponentProbeState>().Events);
     }
@@ -558,7 +567,7 @@ public sealed class HotfixComponentLifecycleTests
                 }
                 """;
             if (extra) source += "[HotfixComponent] public sealed class C { }";
-            Compile(source, "services.AddSingleton<A>();" + (second ? "services.AddSingleton<B>();" : "") + (extra ? "services.AddSingleton<C>();" : ""));
+            Compile(source);
         }
 
         public void WriteActorTimer(int version, bool otherActorEntries = false, string componentRole = "data")
@@ -567,7 +576,7 @@ public sealed class HotfixComponentLifecycleTests
                 [HotfixComponent, NodeRole("{{componentRole}}")]
                 public sealed class DataComponent { public int Value => {{version}}; }
                 [HotfixBehaviorOf(typeof(RoleFilteredTimerActor))]
-                public sealed class DataBehavior(DataComponent component)
+                public sealed partial class DataBehavior(DataComponent component)
                 {
                     [ActorTimer]
                     public ValueTask TickAsync(RoleFilteredTimerActor self,
@@ -579,10 +588,10 @@ public sealed class HotfixComponentLifecycleTests
                     [ActorStop] public ValueTask StopAsync(RoleFilteredTimerActor self, ActorStopCall call) => default;
                     """ : "")}}
                 }
-                """, "services.AddSingleton<DataComponent>();");
+                """);
         }
 
-        public void Compile(string declarations, string registrations)
+        public void Compile(string declarations, string registrations = "")
         {
             var source = """
                 using System;
@@ -602,7 +611,7 @@ public sealed class HotfixComponentLifecycleTests
                 .Distinct(StringComparer.OrdinalIgnoreCase).Select(TestAssemblyReferences.FromFile);
             var compilation = CSharpCompilation.Create("Components", [CSharpSyntaxTree.ParseText(source)], references,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-            var result = compilation.Emit(Path.Combine(directory, "Components.dll"));
+            var result = HotfixFixtureCompiler.Generate(compilation).Emit(Path.Combine(directory, "Components.dll"));
             Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
         }
 

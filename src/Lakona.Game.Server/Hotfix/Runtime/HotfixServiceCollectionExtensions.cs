@@ -9,14 +9,21 @@ namespace Lakona.Game.Server.Hotfix;
 
 public static class HotfixServiceCollectionExtensions
 {
+    /// <summary>
+    /// Registers Hotfix for a custom host. Pass the stable interfaces that every
+    /// candidate must implement in <paramref name="requiredServiceContracts"/>.
+    /// The standard game host supplies them from the App assembly metadata.
+    /// </summary>
     public static IServiceCollection AddLakonaGameHotfix(
         this IServiceCollection services,
         IHotfixAssemblySource source,
-        IEnumerable<string>? hostAssemblyNames = null)
+        IEnumerable<string>? hostAssemblyNames = null,
+        IEnumerable<Type>? requiredServiceContracts = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(source);
         var hostNames = (hostAssemblyNames ?? Array.Empty<string>()).ToArray();
+        var requiredContracts = requiredServiceContracts?.ToArray() ?? [];
         services.RemoveAll<IHotfixAssemblySource>();
         services.RemoveAll<IHotfixManager>();
         services.RemoveAll<IHotfixServiceProviderAccessor>();
@@ -25,20 +32,11 @@ public static class HotfixServiceCollectionExtensions
         services.AddSingleton(source);
         services.TryAddSingleton<IHotfixServiceInvoker, HotfixServiceInvoker>();
         services.TryAddSingleton<HotfixActorLifecycleInvoker>();
-        services.AddSingleton<HotfixManager>(provider =>
-        {
-            var requiredContracts = provider
-                .GetServices<IHotfixRequiredServiceContracts>()
-                .SelectMany(static item => item.ServiceContracts)
-                .Distinct()
-                .ToArray();
-
-            return new HotfixManager(
-                provider.GetRequiredService<IHotfixAssemblySource>(),
-                hostNames,
-                requiredContracts,
-                provider);
-        });
+        services.AddSingleton(provider => new HotfixManager(
+            provider.GetRequiredService<IHotfixAssemblySource>(),
+            hostNames,
+            requiredContracts,
+            provider));
         services.AddSingleton<IHotfixManager>(provider => provider.GetRequiredService<HotfixManager>());
         services.AddSingleton<IHotfixServiceProviderAccessor>(provider => provider.GetRequiredService<HotfixManager>());
         services.AddSingleton<IHotfixRuntimeAccessor>(provider => provider.GetRequiredService<HotfixManager>());

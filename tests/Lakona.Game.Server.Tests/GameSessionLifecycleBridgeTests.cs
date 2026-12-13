@@ -15,20 +15,6 @@ namespace Lakona.Game.Server.Tests;
 public sealed class GameSessionLifecycleBridgeTests
 {
     [Fact]
-    public void AddSessionHotfixLifecycleDoesNotRequireGlobalContract()
-    {
-        var services = new ServiceCollection();
-        services.AddLakonaGameSessionHotfixLifecycle();
-
-        using var provider = services.BuildServiceProvider();
-
-        var contracts = provider.GetServices<IHotfixRequiredServiceContracts>()
-            .SelectMany(static item => item.ServiceContracts)
-            .ToArray();
-        Assert.DoesNotContain(typeof(IGameSessionLifecycle), contracts);
-    }
-
-    [Fact]
     public async Task SessionHotfixLifecycleNoopsWhenHotfixRuntimeIsMissing()
     {
         var services = new ServiceCollection();

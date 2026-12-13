@@ -181,7 +181,7 @@ public sealed class HotfixDispatchTests
     {
         public static List<string> Events { get; } = [];
 
-        public sealed class RoomActor : IActor
+        public sealed class RoomActor : Actor<string>
         {
         }
 
@@ -759,54 +759,6 @@ public sealed class HotfixDispatchTests
                 }
             }
             """);
-    }
-
-    private sealed record TwoAssemblyHotfixFixture(Assembly StableAssembly, Assembly HotfixAssembly)
-    {
-        public static TwoAssemblyHotfixFixture Create(string stableSource, string hotfixSource)
-        {
-            var references = CreateDefaultReferences();
-            var stableAssemblyName = "StableGame_" + Guid.NewGuid().ToString("N");
-            var hotfixAssemblyName = "HotfixGame_" + Guid.NewGuid().ToString("N");
-            var stableBytes = Compile(stableAssemblyName, stableSource, references);
-            var stableAssembly = Assembly.Load(stableBytes);
-            var hotfixReferences = references
-                .Concat([MetadataReference.CreateFromImage(stableBytes)])
-                .ToArray();
-            var hotfixBytes = Compile(hotfixAssemblyName, hotfixSource, hotfixReferences);
-
-            return new TwoAssemblyHotfixFixture(stableAssembly, Assembly.Load(hotfixBytes));
-        }
-
-        private static byte[] Compile(
-            string assemblyName,
-            string source,
-            IReadOnlyList<MetadataReference> references)
-        {
-            var compilation = CSharpCompilation.Create(
-                assemblyName,
-                [CSharpSyntaxTree.ParseText(source)],
-                references,
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-            using var stream = new MemoryStream();
-            var emit = compilation.Emit(stream);
-            if (!emit.Success)
-            {
-                throw new InvalidOperationException(string.Join(Environment.NewLine, emit.Diagnostics));
-            }
-
-            return stream.ToArray();
-        }
-
-        private static MetadataReference[] CreateDefaultReferences()
-        {
-            return HotfixTestMetadataReferences.CreateDefaultReferences(
-                typeof(Actor<>),
-                typeof(HotfixBehaviorOfAttribute),
-                typeof(ValueTask),
-                typeof(CancellationToken));
-        }
     }
 }
 

@@ -105,32 +105,30 @@ actor startup, cluster RPC selection, or generated RPC binding calls.
 Generated hotfix-backed RPC services are selected by endpoint-local
 `RpcServices`. An endpoint can list individual names or select the entire
 discovered catalog with `["*"]`. `ExcludeRpcServices` removes names from that
-selection before the host binds services. The generator emits `LakonaRpcServiceBinder` adapters and
-`IHotfixRequiredServiceContracts` providers; `LakonaGameServer.RunAsync`
-discovers both automatically from the application assembly.
+selection before the host binds services. `LakonaGameServer.RunAsync` discovers
+the generated `LakonaRpcServiceBinder` adapters in the application assembly.
 
 The ServerApp compiler records each required RPC interface and its exact call type in
-`HotfixRequiredServiceAttribute`. The generated provider and the paired
-Hotfix compiler read that list. Contract discovery includes referenced
+`HotfixRequiredServiceAttribute`. The host and the Hotfix compiler read
+the same assembly attributes directly. Contract discovery includes referenced
 `[RpcService]` interfaces regardless of assembly name. Endpoint selection
 only controls exposure. An excluded service still needs an implementation.
 During compilation, `LAKONA20065` reports missing or duplicate implementations,
 incorrect call contexts, method names, requests, results and method IDs.
 The loader looks up each generated binding by stable contract and numeric ID
-and verifies the signature against the deployed interface. Legacy assemblies
-without a manifest retain method-name and request matching.
+in the [contract manifest](architecture.md#contract-discovery) and verifies
+the signature against the deployed interface.
 
 Stable service proxy generation is app-side only. The same hotfix generator
 package may run in both `Server.App` and `Server.Hotfix`, but
 `Server.Hotfix` must not emit another `*ServiceProxy`, endpoint binder, or
-`IHotfixRequiredServiceContracts` provider for shared RPC contracts. Hotfix
+required service declaration for shared RPC contracts. Hotfix
 projects compile the replaceable `[HotfixService]` and `[HotfixLifecycle]`
 implementations plus behavior-derived actor refs and generic call helpers;
 stable RPC binding remains in `Server.App`.
 
-There is no user-authored `.UseGeneratedHotfixServices()` step in generated
-projects. Generated binders and required-contract providers are framework
-discovery artifacts, not fluent host calls that users copy into `Program.cs`.
+Generated projects use `LakonaGameServer.RunAsync` for both discovery and
+registration. No service list needs to be copied into `Program.cs`.
 
 When a user adds a new shared `[RpcService]` interface and implements a matching
 hotfix `[HotfixService]`, no stable proxy file, binding configurator, endpoint
