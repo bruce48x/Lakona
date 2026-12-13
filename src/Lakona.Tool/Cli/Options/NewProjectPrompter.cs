@@ -69,7 +69,7 @@ internal sealed class NewProjectPrompter(global::ToolText text, global::ICliTerm
                 Transport = PromptChoice(
                     text.TransportPrompt,
                     [LakonaTransport.Tcp, LakonaTransport.WebSocket, LakonaTransport.Kcp],
-                    LakonaTransport.Kcp),
+                    options.Transport),
                 Presence = options.Presence | NewProjectOptionPresence.Transport
             };
         }
@@ -81,7 +81,7 @@ internal sealed class NewProjectPrompter(global::ToolText text, global::ICliTerm
                 Serializer = PromptChoice(
                     text.SerializerPrompt,
                     [LakonaSerializer.Json, LakonaSerializer.MemoryPack],
-                    LakonaSerializer.MemoryPack),
+                    options.Serializer),
                 Presence = options.Presence | NewProjectOptionPresence.Serializer
             };
         }

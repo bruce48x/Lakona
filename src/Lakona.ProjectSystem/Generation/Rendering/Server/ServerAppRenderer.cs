@@ -33,6 +33,10 @@ internal sealed class ServerAppRenderer : IPlanContributor
 
     private static string RenderProject(LakonaProjectSpec spec)
     {
+        var arguments = spec.ServerRunArguments;
+        var runArguments = arguments.Length == 0
+            ? string.Empty
+            : $"\n    <RunArguments>{string.Join(' ', arguments)}</RunArguments>";
         var packageReferences = PackageReferenceRenderer.RenderSdkPackageReferences(
             DependencyPlanner.Create(ProjectTarget.ServerApp, spec).PackageReferences);
 
@@ -41,7 +45,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
           <Import Project="..\BuildTag.props" />
 
           <PropertyGroup>
-            <OutputType>Exe</OutputType>
+            <OutputType>Exe</OutputType>{{runArguments}}
             <TargetFramework>net10.0</TargetFramework>
             <ImplicitUsings>enable</ImplicitUsings>
             <Nullable>enable</Nullable>
@@ -152,14 +156,12 @@ internal sealed class ServerAppRenderer : IPlanContributor
         };
         return $$"""
         using Lakona.Game.Server.Hosting;
-        {{membershipUsing}}
-        {{serializerUsing}}
+        {{(membershipUsing is null ? "" : membershipUsing + "\n")}}{{serializerUsing}}
         {{transportUsing}}
         using Microsoft.Extensions.Logging;
 
         return await LakonaGameServer.RunAsync(args, static server => server
-            {{membershipRegistration}}
-            .ConfigureLogging(static logging => logging.AddSimpleConsole(options =>
+            {{(membershipRegistration is null ? "" : membershipRegistration + "\n    ")}}.ConfigureLogging(static logging => logging.AddSimpleConsole(options =>
             {
                 options.SingleLine = true;
                 options.TimestampFormat = "HH:mm:ss ";
@@ -177,7 +179,6 @@ internal sealed class ServerAppRenderer : IPlanContributor
         using Lakona.Game.Server;
         using Lakona.Game.Server.Actors;
         using Lakona.Game.Server.Hotfix.Timers;
-        using Shared.Contracts.Game;
 
         namespace Server.App.Game
         {
@@ -210,7 +211,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
                 internal float DirectionY;
                 internal float InputX;
                 internal float InputY;
-                internal int Health = GameRules.PlayerMaxHealth;
+                internal int Health;
                 internal int Score;
                 internal bool IsAlive = true;
                 internal bool IsOnline;
@@ -223,7 +224,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
                 internal long MonsterId;
                 internal float X;
                 internal float Y;
-                internal int Health = GameRules.MonsterMaxHealth;
+                internal int Health;
                 internal float NextAttackSeconds;
             }
 
@@ -235,7 +236,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
                 internal float Y;
                 internal float DirectionX;
                 internal float DirectionY;
-                internal float RemainingSeconds = GameRules.BulletLifetimeSeconds;
+                internal float RemainingSeconds;
             }
         }
         """;
@@ -244,36 +245,13 @@ internal sealed class ServerAppRenderer : IPlanContributor
     private static string RenderGameWorldMessages()
     {
         return """
-        using System.Collections.Generic;
         using MemoryPack;
-        using Shared.Contracts.Game;
 
         namespace Server.App.Game
         {
             public static class GameWorldIds
             {
                 public const string Global = "game-world/global";
-            }
-
-            public static class GameRules
-            {
-                public const float WorldWidth = 32f;
-                public const float WorldHeight = 18f;
-                public const float SimulationStepSeconds = 0.05f;
-                public const int PlayerMaxHealth = 100;
-                public const int MonsterMaxHealth = 50;
-                public const int BulletDamage = 20;
-                public const int MonsterContactDamage = 10;
-                public const int MonsterKillScore = 10;
-                public const float PlayerSpeed = 5f;
-                public const float MonsterSpeed = 1.25f;
-                public const float BulletSpeed = 12f;
-                public const float BulletLifetimeSeconds = 2.5f;
-                public const float ShotIntervalSeconds = 0.5f;
-                public const float MonsterSpawnIntervalSeconds = 3f;
-                public const float MonsterAttackIntervalSeconds = 1f;
-                public const float RespawnDelaySeconds = 5f;
-                public const int MaxMonsters = 50;
             }
 
             [MemoryPackable(GenerateType.VersionTolerant)]
@@ -320,22 +298,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
             }
 
             [MemoryPackable(GenerateType.VersionTolerant)]
-            public sealed partial class GameTickRequest
-            {
-            }
-
-            [MemoryPackable(GenerateType.VersionTolerant)]
-            public sealed partial class GameWorldUpdate
-            {
-                [MemoryPackOrder(0)]
-                public WorldSnapshot Snapshot { get; set; } = new();
-
-                [MemoryPackOrder(1)]
-                public List<GameWorldRecipient> Recipients { get; set; } = new();
-            }
-
-            [MemoryPackable(GenerateType.VersionTolerant)]
-            public sealed partial class GameWorldRecipient
+            public sealed partial class GameExpireSessionRequest
             {
                 [MemoryPackOrder(0)]
                 public string OwnerKey { get; set; } = "";
@@ -355,7 +318,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
             ["Serializer"] = ProjectOptionText.ToCliValue(spec.Serializer),
             ["Host"] = "127.0.0.1",
             ["Port"] = 20000,
-            ["ReliablePush"] = true,
+            ["ReliablePush"] = false,
             ["RpcServices"] = new[] { "*" }
         };
         if (spec.Transport == TransportKind.WebSocket)
@@ -412,7 +375,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
                 ["LogLevel"] = new Dictionary<string, object?>
                 {
                     ["Lakona.Game.Hotfix"] = "Information",
-                    ["Lakona.Game.Rpc"] = "Trace",
+                    ["Lakona.Game.Rpc"] = "Information",
                     ["Lakona.Game.Cluster.Rpc"] = "Warning"
                 }
             }

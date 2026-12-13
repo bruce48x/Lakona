@@ -69,7 +69,7 @@ internal static class DependencyPlanner
 
     private static IReadOnlyList<PackageReferenceSpec> CreateUnityClientPlan(LakonaProjectSpec spec, DomainPackageCatalog catalog)
     {
-        var references = new List<PackageReferenceSpec>
+        var roots = new List<PackageReferenceSpec>
         {
             Unity("Lakona.Rpc.Core", catalog.LakonaRpcCore),
             Unity("Lakona.Rpc.Client", catalog.LakonaRpcClient, manuallyInstalled: true),
@@ -77,38 +77,19 @@ internal static class DependencyPlanner
             Unity(GetSerializerPackage(spec.Serializer), GetSerializerVersion(spec.Serializer, catalog), manuallyInstalled: true),
             Unity("Lakona.Game.Client", catalog.LakonaGameClient),
             Unity("Lakona.Game.Abstractions", catalog.LakonaGameAbstractions),
-            Unity("System.Threading.Channels", catalog.SystemThreadingChannels),
             Unity("Microsoft.Extensions.Logging.Console", catalog.MicrosoftExtensionsLoggingConsole),
-            Unity("Microsoft.Extensions.Logging", catalog.MicrosoftExtensionsLogging),
-            Unity("Microsoft.Extensions.Logging.Abstractions", catalog.MicrosoftExtensionsLoggingAbstractions),
-            Unity("Microsoft.Extensions.Logging.Configuration", catalog.MicrosoftExtensionsLoggingConfiguration),
-            Unity("Microsoft.Extensions.DependencyInjection", catalog.MicrosoftExtensionsDependencyInjection),
-            Unity("Microsoft.Extensions.DependencyInjection.Abstractions", catalog.MicrosoftExtensionsDependencyInjectionAbstractions),
-            Unity("Microsoft.Extensions.Configuration", catalog.MicrosoftExtensionsConfiguration),
-            Unity("Microsoft.Extensions.Configuration.Abstractions", catalog.MicrosoftExtensionsConfigurationAbstractions),
-            Unity("Microsoft.Extensions.Configuration.Binder", catalog.MicrosoftExtensionsConfigurationBinder),
-            Unity("Microsoft.Extensions.Options", catalog.MicrosoftExtensionsOptions),
-            Unity("Microsoft.Extensions.Options.ConfigurationExtensions", catalog.MicrosoftExtensionsOptionsConfigurationExtensions),
-            Unity("Microsoft.Extensions.Primitives", catalog.MicrosoftExtensionsPrimitives),
-            Unity("Microsoft.Bcl.AsyncInterfaces", catalog.MicrosoftBclAsyncInterfaces),
-            Unity("System.Diagnostics.DiagnosticSource", catalog.SystemDiagnosticsDiagnosticSource),
-            Unity("System.ComponentModel.Annotations", catalog.SystemComponentModelAnnotations),
-            Unity("System.Text.Json", catalog.SystemTextJson),
-            Unity("System.Text.Encodings.Web", catalog.SystemTextEncodingsWeb),
-            Unity("System.Buffers", catalog.SystemBuffers)
+            Unity("MemoryPack", catalog.MemoryPack),
+            Unity("MemoryPack.Generator", catalog.MemoryPack)
         };
+        // Keep the logging provider's JSON dependency on the serviced 8.x baseline.
+        // The JSON transport adapter supplies its own newer requirement.
+        if (spec.Serializer != SerializerKind.Json)
+            roots.Add(Unity("System.Text.Json", catalog.SystemTextJson));
 
-        if (spec.Transport == TransportKind.Kcp)
-        {
-            references.Add(Unity("Kcp", catalog.Kcp));
-            references.Add(Unity("System.Memory", catalog.SystemMemoryForKcp));
-            references.Add(Unity("System.Threading.Tasks.Extensions", catalog.SystemThreadingTasksExtensionsForKcp));
-        }
-
-        AddUnitySerializerDependencies(spec, catalog, references);
-        return references
-            .DistinctBy(static reference => reference.Id, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        if (spec.UnityPackages is null) return roots;
+        var manual = roots.Where(static item => item.ManuallyInstalled)
+            .Select(static item => item.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return spec.UnityPackages.Select(item => Unity(item.Id, item.Version, manual.Contains(item.Id))).ToArray();
     }
 
     private static IReadOnlyList<PackageReferenceSpec> CreateGodotClientPlan(LakonaProjectSpec spec, DomainPackageCatalog catalog)
@@ -134,37 +115,6 @@ internal static class DependencyPlanner
             Sdk("Lakona.Game.LoadTesting", catalog.LakonaGameLoadTesting),
             Sdk("Microsoft.Extensions.Logging.Console", catalog.MicrosoftExtensionsLoggingConsole)
         ];
-    }
-
-    private static void AddUnitySerializerDependencies(
-        LakonaProjectSpec spec,
-        DomainPackageCatalog catalog,
-        List<PackageReferenceSpec> references)
-    {
-        if (spec.Serializer == SerializerKind.Json)
-        {
-            references.Add(Unity("Microsoft.Bcl.AsyncInterfaces", catalog.MicrosoftBclAsyncInterfaces));
-            references.Add(Unity("System.IO.Pipelines", catalog.SystemIoPipelinesForJson));
-            references.Add(Unity("System.Text.Encodings.Web", catalog.SystemTextEncodingsWeb));
-            references.Add(Unity("System.Buffers", catalog.SystemBuffers));
-            references.Add(Unity("System.Memory", catalog.SystemMemoryForJson));
-            references.Add(Unity("System.Runtime.CompilerServices.Unsafe", catalog.SystemRuntimeCompilerServicesUnsafe));
-            references.Add(Unity("System.Threading.Tasks.Extensions", catalog.SystemThreadingTasksExtensionsForJson));
-            references.Add(Unity("System.Text.Json", catalog.SystemTextJson));
-        }
-
-        references.Add(Unity("MemoryPack", catalog.MemoryPack));
-        references.Add(Unity("MemoryPack.Core", catalog.MemoryPackCore));
-        references.Add(Unity("MemoryPack.Generator", catalog.MemoryPack));
-        references.Add(Unity("Microsoft.CodeAnalysis.Common", catalog.MicrosoftCodeAnalysisCommon));
-        references.Add(Unity("Microsoft.CodeAnalysis.CSharp", catalog.MicrosoftCodeAnalysisCSharp));
-        references.Add(Unity("System.Collections.Immutable", catalog.SystemCollectionsImmutable));
-        references.Add(Unity("System.Reflection.Metadata", catalog.SystemReflectionMetadata));
-        references.Add(Unity("System.Text.Encoding.CodePages", catalog.SystemTextEncodingCodePages));
-        references.Add(Unity("System.Threading.Tasks.Extensions", catalog.SystemThreadingTasksExtensionsForRoslyn));
-        references.Add(Unity("System.Memory", catalog.SystemMemoryForRoslyn));
-        references.Add(Unity("System.Runtime.CompilerServices.Unsafe", catalog.SystemRuntimeCompilerServicesUnsafe));
-        references.Add(Unity("System.IO.Pipelines", catalog.SystemIoPipelines));
     }
 
     private static string GetTransportPackage(TransportKind transport) => transport switch

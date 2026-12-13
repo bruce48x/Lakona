@@ -22,6 +22,14 @@ For scripted creation:
 lakona-tool new --name MyGame --client-engine unity --transport kcp --serializer memorypack
 ```
 
+From a generated project root, build the server solution and start the host
+in the foreground. Press Ctrl+C to stop it.
+
+```bash
+cd MyGame
+lakona-tool run
+```
+
 Use `lakona-tool new --help` for the installed version's options. Follow the
 generated project's README for its build, startup, client editor, and readiness
 steps. Commit its `.agents/skills/` directory with the project.

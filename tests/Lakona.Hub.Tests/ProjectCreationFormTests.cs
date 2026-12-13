@@ -12,7 +12,7 @@ public sealed class ProjectCreationFormTests
 
         Assert.Equal("unity", form.SelectedClient.Id);
         Assert.Equal("2022", form.SelectedClientVersion?.Id);
-        Assert.Equal("websocket", form.SelectedTransport.Id);
+        Assert.Equal("kcp", form.SelectedTransport.Id);
         Assert.Equal("memorypack", form.SelectedSerializer.Id);
         Assert.Equal("openupm", form.SelectedNuGetForUnitySource.Id);
         Assert.Equal("memory", form.SelectedMembershipProvider.Id);
@@ -151,7 +151,7 @@ public sealed class ProjectCreationFormTests
         Assert.Equal("Enter a project name", form.ValidationMessage);
         Assert.Equal("Choose the editor version used by the client", form.ClientVersionHint);
         Assert.Equal("unity", form.SelectedClient.Id);
-        Assert.Equal("websocket", form.SelectedTransport.Id);
+        Assert.Equal("kcp", form.SelectedTransport.Id);
     }
 
     [Fact]

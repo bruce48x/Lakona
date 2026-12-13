@@ -83,7 +83,7 @@ public sealed class DependencyPlannerTests
     }
 
     [Fact]
-    public void Create_UnityKcpMemoryPack_IncludesUnityRuntimeClosure()
+    public void Create_UnityKcpMemoryPack_PinsRootsAndUsesOnlyResolvedTransitiveVersions()
     {
         var references = DependencyPlanner.Create(ProjectTarget.UnityClient, Spec()).PackageReferences;
 
@@ -94,29 +94,19 @@ public sealed class DependencyPlannerTests
         Assert.DoesNotContain(references, reference => reference.Id == "Lakona.Rpc.Analyzers");
         AssertPackage(references, "Lakona.Game.Client");
         AssertPackage(references, "Lakona.Game.Abstractions");
-        AssertPackage(references, "System.Threading.Channels", version: "8.0.0");
         AssertPackage(references, "Microsoft.Extensions.Logging.Console", version: "8.0.0");
-        AssertPackage(references, "Microsoft.Extensions.Logging");
-        AssertPackage(references, "Microsoft.Extensions.Logging.Abstractions");
-        AssertPackage(references, "Microsoft.Extensions.DependencyInjection");
-        AssertPackage(references, "Microsoft.Extensions.DependencyInjection.Abstractions");
-        AssertPackage(references, "Microsoft.Extensions.Logging.Configuration");
-        AssertPackage(references, "Microsoft.Extensions.Options");
-        AssertPackage(references, "Microsoft.Extensions.Options.ConfigurationExtensions");
-        AssertPackage(references, "Microsoft.Extensions.Configuration");
-        AssertPackage(references, "Microsoft.Extensions.Configuration.Abstractions");
-        AssertPackage(references, "Microsoft.Extensions.Configuration.Binder");
-        AssertPackage(references, "Microsoft.Extensions.Primitives");
-        AssertPackage(references, "Microsoft.Bcl.AsyncInterfaces");
-        AssertPackage(references, "System.Diagnostics.DiagnosticSource");
-        AssertPackage(references, "System.ComponentModel.Annotations");
-        AssertPackage(references, "System.Text.Json");
-        AssertPackage(references, "System.Text.Encodings.Web");
-        AssertPackage(references, "System.Buffers");
-        AssertPackage(references, "Kcp");
         AssertPackage(references, "MemoryPack");
-        AssertPackage(references, "MemoryPack.Core");
-        AssertPackage(references, "Microsoft.CodeAnalysis.CSharp");
+        Assert.DoesNotContain(references, item => item.Id == "System.Threading.Channels");
+
+        var resolved = Spec() with
+        {
+            UnityPackages = [new UnityPackage("System.Threading.Channels", "10.0.0", "cache"),
+                new UnityPackage("Lakona.Rpc.Transport.Kcp", "0.1.0", "cache")]
+        };
+        var manifest = DependencyPlanner.Create(ProjectTarget.UnityClient, resolved).PackageReferences;
+        Assert.Equal(2, manifest.Count);
+        AssertPackage(manifest, "System.Threading.Channels", version: "10.0.0");
+        AssertPackage(manifest, "Lakona.Rpc.Transport.Kcp", manuallyInstalled: true);
     }
 
     [Fact]

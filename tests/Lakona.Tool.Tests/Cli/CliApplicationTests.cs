@@ -6,6 +6,19 @@ namespace Lakona.Tool.Tests.Cli;
 public sealed class CliApplicationTests
 {
     [Fact]
+    public async Task Run_RejectsExtraArgumentsAndMissingServerBeforeInvokingTheSdk()
+    {
+        var text = ToolText.ForCulture(CultureInfo.InvariantCulture);
+        var terminal = new FakeTerminal();
+        Assert.Equal(1, await new CliApplication(text, terminal).RunAsync(["run", "--unused"]));
+        Assert.Contains(terminal.Errors, line => line.Contains("--unused", StringComparison.Ordinal));
+        var run = new Lakona.Tool.Cli.Commands.RunProjectCommand(text);
+        var missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var error = await Assert.ThrowsAsync<CliUsageException>(() => run.RunAsync([], missing));
+        Assert.Equal(text.RunFromProjectRoot, error.Message);
+    }
+
+    [Fact]
     public async Task RunAsync_Version_PrintsToolVersion()
     {
         var terminal = new FakeTerminal();
@@ -45,6 +58,7 @@ public sealed class CliApplicationTests
         {
             "lakona-tool new",
             "lakona-tool init",
+            "lakona-tool run",
             "lakona-tool server pack",
             "lakona-tool hotfix pack",
             "lakona-tool hotfix install",

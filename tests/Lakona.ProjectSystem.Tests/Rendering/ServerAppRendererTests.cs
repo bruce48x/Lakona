@@ -31,6 +31,9 @@ public sealed class ServerAppRendererTests
 
         var project = AssertPath(plan, "Server/App/Server.App.csproj").Content;
         Assert.Contains("Microsoft.Extensions.Logging.Console", project, StringComparison.Ordinal);
+        Assert.Contains("<RunArguments>--keepalive-interval=00:00:02 --keepalive-timeout=00:00:05</RunArguments>", project, StringComparison.Ordinal);
+        var tcp = Render(Spec(TransportKind.Tcp, SerializerKind.MemoryPack));
+        Assert.DoesNotContain("RunArguments", AssertPath(tcp, "Server/App/Server.App.csproj").Content, StringComparison.Ordinal);
 
         var actor = AssertPath(plan, "Server/App/Game/GameWorldActor.cs").Content;
         Assert.Contains("[NodeRole(\"game\")]", actor, StringComparison.Ordinal);
@@ -45,12 +48,10 @@ public sealed class ServerAppRendererTests
         Assert.DoesNotContain("HotfixBehaviorOf", actor, StringComparison.Ordinal);
 
         var messages = AssertPath(plan, "Server/App/Game/GameWorldMessages.cs").Content;
-        Assert.Contains("MonsterSpawnIntervalSeconds = 3f", messages, StringComparison.Ordinal);
-        Assert.Contains("RespawnDelaySeconds = 5f", messages, StringComparison.Ordinal);
-        Assert.Contains("MonsterKillScore = 10", messages, StringComparison.Ordinal);
-        Assert.Contains("MaxMonsters = 50", messages, StringComparison.Ordinal);
-        Assert.Contains("MonsterSpeed = 1.25f", messages, StringComparison.Ordinal);
-        Assert.Contains("List<GameWorldRecipient> Recipients", messages, StringComparison.Ordinal);
+        Assert.DoesNotContain("GameRules", messages, StringComparison.Ordinal);
+        Assert.DoesNotContain("GameTickRequest", messages, StringComparison.Ordinal);
+        Assert.DoesNotContain("GameWorldUpdate", messages, StringComparison.Ordinal);
+        Assert.DoesNotContain("GameWorldRecipient", messages, StringComparison.Ordinal);
         Assert.Contains("[MemoryPackable(GenerateType.VersionTolerant)]", messages, StringComparison.Ordinal);
         Assert.Contains("[MemoryPackOrder(0)]", messages, StringComparison.Ordinal);
         Assert.DoesNotContain("GameSessionKey", messages, StringComparison.Ordinal);
@@ -62,6 +63,7 @@ public sealed class ServerAppRendererTests
         Assert.False(lakona.GetProperty("Logging").GetProperty("ClusterRpc").GetProperty("IncludePayload").GetBoolean());
         Assert.Equal(new[] { "game" }, lakona.GetProperty("Node").GetProperty("Roles").EnumerateArray().Select(value => value.GetString()).ToArray());
         Assert.False(lakona.TryGetProperty("ActorHosts", out _));
+        Assert.False(lakona.GetProperty("Endpoints")[0].GetProperty("ReliablePush").GetBoolean());
         var managementHttp = lakona.GetProperty("Management").GetProperty("Http");
         Assert.Equal("127.0.0.1", managementHttp.GetProperty("Host").GetString());
         Assert.Equal(20080, managementHttp.GetProperty("Port").GetInt32());
@@ -70,7 +72,7 @@ public sealed class ServerAppRendererTests
         Assert.True(health.GetProperty("RequireLoopback").GetBoolean());
         Assert.False(health.TryGetProperty("Http", out _));
         Assert.Equal(
-            "Trace",
+            "Information",
             document.RootElement.GetProperty("Logging").GetProperty("LogLevel")
                 .GetProperty("Lakona.Game.Rpc").GetString());
         var localAdmin = lakona.GetProperty("Management").GetProperty("Admin");

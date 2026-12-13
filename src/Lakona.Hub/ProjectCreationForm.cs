@@ -347,8 +347,8 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
     {
         var clientId = selectedClient?.Id ?? Unity.Id;
         var clientVersionId = selectedClientVersion?.Id;
-        var transportId = selectedTransport?.Id ?? "websocket";
-        var serializerId = selectedSerializer?.Id ?? "memorypack";
+        var transportId = selectedTransport?.Id ?? LakonaProjectCreationRules.DefaultTransport.ToString().ToLowerInvariant();
+        var serializerId = selectedSerializer?.Id ?? LakonaProjectCreationRules.DefaultSerializer.ToString().ToLowerInvariant();
         var nuGetSourceId = selectedNuGetForUnitySource?.Id ?? "openupm";
         var membershipProviderId = selectedMembershipProvider?.Id ?? "memory";
 

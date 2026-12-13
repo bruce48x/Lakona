@@ -19,12 +19,11 @@ internal sealed class NewProjectCommand(
             terminal.WriteLine(RenderGitStatus(result));
             terminal.WriteLine(text.NewProjectReadyHeader);
             terminal.WriteLine($"  1) cd \"{result.RootPath}\"");
-            terminal.WriteLine(text.BuildSolutionStep);
-            terminal.WriteLine(text.StartServerStep);
+            terminal.WriteLine("  2) lakona-tool run");
             terminal.WriteLine(text.CheckProjectStep);
             terminal.WriteLine(text.OpenClientStep(
                 LakonaProjectOptionText.ToCliValue(options.ClientEngine),
-                options.ClientEngineVersion is { } version
+                (options.ClientEngineVersion ?? LakonaProjectCreationRules.GetDefaultClientEngineVersion(options.ClientEngine)) is { } version
                     ? LakonaProjectOptionText.ToCliValue(version)
                     : null));
             return 0;

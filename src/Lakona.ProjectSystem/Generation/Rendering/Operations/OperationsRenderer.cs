@@ -12,16 +12,18 @@ internal sealed class OperationsRenderer : IPlanContributor
             return;
         }
 
-        builder.AddFile("Server/Dockerfile", RenderDockerfile());
+        builder.AddFile("Server/Dockerfile", RenderDockerfile(spec));
         builder.AddFile("docker-compose.cluster.yml", RenderCompose(spec));
         builder.AddFile(".env.cluster.example", RenderEnv());
         builder.AddFile(".dockerignore", "**/bin\n**/obj\n.git\nClient\n");
         builder.AddFile("ops/CLUSTER_OPERATIONS.md", RenderOperationsGuide());
     }
 
-    private static string RenderDockerfile()
+    private static string RenderDockerfile(LakonaProjectSpec spec)
     {
-        return """
+        var arguments = spec.ServerRunArguments;
+        var command = arguments.Length == 0 ? "" : "\nCMD " + System.Text.Json.JsonSerializer.Serialize(arguments);
+        return $$"""
         FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
         WORKDIR /src
         COPY . .
@@ -31,7 +33,7 @@ internal sealed class OperationsRenderer : IPlanContributor
         FROM mcr.microsoft.com/dotnet/aspnet:10.0
         WORKDIR /app
         COPY --from=build /app .
-        ENTRYPOINT ["dotnet", "Server.App.dll"]
+        ENTRYPOINT ["dotnet", "Server.App.dll"]{{command}}
         """;
     }
 

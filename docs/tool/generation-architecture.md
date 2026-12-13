@@ -202,7 +202,8 @@ flowchart TD
     D --> E["LakonaProjectSpecFactory"]
     E --> R{"Unity-compatible client?"}
     R -->|"yes"| Q["Resolve compatible editor + exact version"]
-    Q --> F["LakonaProjectPlanBuilder"]
+    Q --> V["Resolve netstandard2.1 packages with the SDK"]
+    V --> F["LakonaProjectPlanBuilder"]
     R -->|"no"| F
     F --> G["Plan contributors / renderers"]
     G --> H["GenerationPlan"]
@@ -236,8 +237,14 @@ working directory and `-projectPath` pointing there. It never uses the caller's
 directory as an editor project. Each concurrent probe owns its directory; on
 exit, timeout or cancellation, it joins the editor and output readers before
 cleanup. Failed cleanup does not replace a detected version or caller cancellation.
-The bootstrap contains only the resolved editor version, NuGetForUnity,
-`packages.config`, and NuGet configuration. Creation fails without publishing
+The selected .NET SDK first restores the direct Unity dependencies for
+`netstandard2.1` in a temporary SDK project. ProjectSystem reads the packages
+and versions for that target from `project.assets.json`, uses them for
+`packages.config` and stages the corresponding NuGet archives as a private
+bootstrap feed. The target project retains its configured public source.
+NuGetForUnity imports the resolved packages in a temporary editor project.
+ProjectSystem checks the restored package identities, versions and required
+runtime assemblies before copying them. Creation fails without publishing
 the target when the editor is unavailable, cannot start, times out, or produces
 an incomplete restore. Cancellation and timeout terminate the launched editor
 process tree and wait for the editor to exit before deleting its temporary
@@ -418,11 +425,10 @@ Rules:
   client-facing endpoint transport and serializer. Configuration names must
   resolve to those registrations; cluster RPC is not an application choice.
 - Unity-compatible clients use NuGetForUnity `packages.config` with
-  `targetFramework="netstandard2.1"` on every package entry and keep explicit
-  runtime package dependencies needed by Unity and Tuanjie, including the
-  default `Microsoft.Extensions.Logging.Console` provider. This physical
-  restore closure includes `Lakona.Rpc.Core`, but no independent RPC analyzer
-  package.
+  `targetFramework="netstandard2.1"` on every package entry. The dependency
+  planner owns the direct references, including the console logger. The SDK
+  supplies transitive package versions for the selected adapter and transport.
+  The resolved set includes `Lakona.Rpc.Core` with its bundled analyzer.
 - Godot clients use SDK-style package references and do not repeat RPC client,
   core, or game abstractions already owned transitively by
   `Lakona.Game.Client`.
@@ -438,7 +444,7 @@ Rules:
 | --- | --- | --- |
 | Shared | `Lakona.Rpc.Core`, `MemoryPack`, `MemoryPack.Generator` | none |
 | ServerApp | `Lakona.Game.Server`, `Microsoft.Extensions.Logging.Console`, `MemoryPack`, `MemoryPack.Generator`, selected endpoint transport and serializer | none |
-| UnityClient | `Lakona.Rpc.Core` as a physical NuGetForUnity dependency, `Lakona.Rpc.Client`, selected transport, selected serializer, `Lakona.Game.Client`, `Lakona.Game.Abstractions`, `System.Threading.Channels`, `Microsoft.Extensions.Logging.Console` | Unity KCP dependencies, JSON dependencies, MemoryPack/Roslyn dependencies |
+| UnityClient | `Lakona.Rpc.Core` as a physical NuGetForUnity dependency, `Lakona.Rpc.Client`, selected transport, selected serializer, `Lakona.Game.Client`, `Lakona.Game.Abstractions`, `Microsoft.Extensions.Logging.Console`, `MemoryPack` and its generator | SDK-resolved transitive packages, with a `System.Text.Json` baseline for MemoryPack logging |
 | GodotClient | `Lakona.Game.Client`, selected transport, selected serializer, `Microsoft.Extensions.Logging.Console` | local Godot SDK NuGet source if detected |
 | ConsoleClient | `Lakona.Game.Client`, `Lakona.Game.LoadTesting`, selected transport, selected serializer, `Microsoft.Extensions.Logging.Console` | none |
 
@@ -505,8 +511,7 @@ Shared owns contracts and cross-side project metadata:
 
 - `Shared/Shared.csproj`
 - `Shared/Directory.Build.props`
-- `Shared/Shared.asmdef`
-- `Shared/package.json`
+- `Shared/Shared.asmdef` and `Shared/package.json` for Unity and Tuanjie only
 - `Shared/Contracts/**`
 
 Unity-facing shared source stays C# 9 compatible. MemoryPack source generation
@@ -641,10 +646,12 @@ state only while they still belong to the current live connection. A late
 result must neither reactivate an exited scene nor dispose a replacement
 client. The Godot headless smoke path follows the same ownership rule.
 
-Godot and Unity share the arena's cream text, lime accents, coral play button,
-centered callsign row, and bottom HUD. The combat HUD occupies 80% of the
-window width and 72 pixels of height, with a 16-pixel bottom inset. Its dark
-background uses 0.78 alpha while text and health indicators remain opaque.
+Unity, Tuanjie and Godot use a separate login view with a callsign field,
+a play button and a procedural illustration that hides on narrow windows.
+During play, a 38-pixel status bar reserves its own row above the arena.
+It shows player identity when space permits, health or respawn time and
+score. The camera uses the remaining rectangle and leaves space for the
+local marker at the world boundary. The login form and preview are hidden.
 Godot starts in a resizable 800×600
 window. Its file-backed scene uses a full-rect `Control` root so UI anchors
 resolve against the viewport, and theme variations declare `base_type` so
@@ -678,7 +685,9 @@ not depend on smoke behavior in unrelated scenes.
 - `Client/LoadScenarios/**`
 
 The generated Console client is a headless operations and load-test client. It
-must not emit Unity assets, Godot scenes, or NuGetForUnity files.
+must not emit Unity assets, Godot scenes, or NuGetForUnity files. Its `smoke`
+command checks snapshot delivery with two connected clients, disposes one,
+then checks that the observer sees the departure in a later snapshot and sees a new arrival.
 
 Each generated client's composition root owns one static console
 `ILoggerFactory` and passes it to `LakonaGameClientOptions`. Users replace that
@@ -706,6 +715,11 @@ must preserve the ownership boundary defined by [Logging](../logging.md).
 - `AGENTS.md`
 - `CLAUDE.md`
 
+The generated README starts with `lakona-tool run`, the equivalent SDK
+commands, readiness, client startup and a repeatable Hotfix edit. The CLI
+runs the solution build from the inspected server directory and starts the
+App in the foreground only after a successful build.
+
 The generated options table describes only options effective for the selected
 client engine. In particular, the NuGetForUnity source appears for Unity and
 Tuanjie projects and is omitted from Godot and Console guidance.
@@ -727,8 +741,8 @@ MyGame/
   Shared/
     Shared.csproj
     Directory.Build.props
-    Shared.asmdef
-    package.json
+    Shared.asmdef      (Unity and Tuanjie)
+    package.json       (Unity and Tuanjie)
     Contracts/
   Server/
     BuildTag.props
@@ -784,10 +798,17 @@ scores, death, and five-second respawn. A disconnected player is removed from
 published snapshots immediately. The simulation timer publishes authoritative
 world snapshots to online players by their current `GameSessionKey`; callback
 proxies are resolved at send time and are never stored in actor or session
-state. Player state remains available for a
-same-name reconnect. Online duplicate names are rejected. Client player colors
-come from a stable FNV-1a hash of the server-assigned player id and a fixed
-palette that excludes monster green.
+state. Online duplicate names are rejected. An offline player can reclaim
+their name and state until the matching session expires. The expiry handler
+checks the session owner and id so a previous session cannot remove a player
+who has returned. For KCP, the generated SDK run arguments and Docker defaults enable RPC
+keepalive after two seconds of inbound inactivity. A probe unanswered for
+five seconds disconnects the peer. Starting a published server executable
+directly requires the same arguments for this behavior.
+The actor starts its 20 Hz timer on login or resume, stops
+it on the last disconnect, and ignores callbacks from an older timer.
+`Server/Hotfix/Game/GameRules.cs` owns the reloadable tuning constants.
+Client player colors use a stable FNV-1a hash of the server-assigned player id.
 
 Generated RPC bindings are framework/source-generated hotfix-backed bindings,
 not generated business orchestration in `Server/App`. They must dispatch to the
@@ -886,7 +907,10 @@ Default local generation must not emit these keys:
 Derived runtime state belongs in generated server code and check output, not
 default JSON.
 
-Generated business endpoints explicitly emit `"ReliablePush": true`.
+The generated arena endpoint explicitly emits `"ReliablePush": false`.
+Its only callback is a complete replacement snapshot. There is no application
+outbox replay for the snapshot stream. Services requiring durable observation
+of each event should select an endpoint with reliable push enabled.
 Hand-authored endpoints default to best effort when the property is omitted;
 there is no global reliable-push enable switch.
 

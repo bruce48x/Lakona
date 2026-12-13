@@ -55,9 +55,12 @@ public sealed record LakonaProjectCreationRequest(
     string? OutputPath,
     LakonaClientEngine ClientEngine = LakonaClientEngine.Unity,
     LakonaClientEngineVersion? ClientEngineVersion = null,
-    LakonaTransport Transport = LakonaTransport.Kcp,
-    LakonaSerializer Serializer = LakonaSerializer.MemoryPack,
+    LakonaTransport Transport = LakonaProjectCreationRules.DefaultTransport,
+    LakonaSerializer Serializer = LakonaProjectCreationRules.DefaultSerializer,
     LakonaNuGetForUnitySource NuGetForUnitySource = LakonaNuGetForUnitySource.Embedded,
     LakonaDeploymentProfile DeploymentProfile = LakonaDeploymentProfile.None,
     LakonaMembershipProvider MembershipProvider = LakonaMembershipProvider.Memory,
-    string? ClientEditorPath = null);
+    string? ClientEditorPath = null)
+{
+    public string? DotNetExecutablePath { get; init; }
+}

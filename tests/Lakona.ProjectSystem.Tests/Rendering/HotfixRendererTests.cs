@@ -40,28 +40,24 @@ public sealed class HotfixRendererTests
         Assert.DoesNotContain("self.Tick % 2", behavior, StringComparison.Ordinal);
         Assert.DoesNotContain("IGameCallback? Callback", behavior, StringComparison.Ordinal);
 
-        var timer = AssertPath(plan, "Server/Hotfix/Game/GameWorldTimer.cs").Content;
-        Assert.Contains("[ActorTimer]", timer, StringComparison.Ordinal);
-        Assert.Contains("IClientNotifications", timer, StringComparison.Ordinal);
-        Assert.DoesNotContain("ActorAccess _actors", timer, StringComparison.Ordinal);
-        Assert.Contains("private readonly IClientNotifications _notifications", timer, StringComparison.Ordinal);
-        Assert.DoesNotContain("tick.Services", timer, StringComparison.Ordinal);
-        Assert.Contains("OnWorldUpdated", timer, StringComparison.Ordinal);
-        Assert.Contains("ForSession<IGameCallback>(session)", timer, StringComparison.Ordinal);
-        Assert.Contains("OnWorldUpdated(update.Snapshot);", timer, StringComparison.Ordinal);
-        Assert.DoesNotContain("OnWorldUpdated(update.Snapshot, CancellationToken.None)", timer, StringComparison.Ordinal);
-        Assert.DoesNotContain("class GameWorldTimerArgs", timer, StringComparison.Ordinal);
+        Assert.Contains("[ActorTimer]", behavior, StringComparison.Ordinal);
+        Assert.Contains("OnWorldUpdated", behavior, StringComparison.Ordinal);
+        Assert.Contains("ForSession<IGameCallback>", behavior, StringComparison.Ordinal);
+        Assert.DoesNotContain(plan.Files, file => file.RelativePath.EndsWith("/GameWorldTimer.cs", StringComparison.Ordinal));
+        var rules = AssertPath(plan, "Server/Hotfix/Game/GameRules.cs").Content;
+        Assert.Contains("MonsterSpawnIntervalSeconds = 3f", rules, StringComparison.Ordinal);
+        Assert.Contains("RespawnDelaySeconds = 5f", rules, StringComparison.Ordinal);
+        Assert.Contains("MonsterKillScore = 10", rules, StringComparison.Ordinal);
+        Assert.Contains("MaxMonsters = 50", rules, StringComparison.Ordinal);
+        Assert.Contains("MonsterSpeed = 1.25f", rules, StringComparison.Ordinal);
 
         var lifecycle = AssertPath(plan, "Server/Hotfix/Game/GameSessionLifecycle.cs").Content;
         Assert.Contains("SessionDisconnectedAsync", lifecycle, StringComparison.Ordinal);
         Assert.Contains("public GameSessionLifecycle(ActorAccess actors)", lifecycle, StringComparison.Ordinal);
         Assert.DoesNotContain("call.Services", lifecycle, StringComparison.Ordinal);
         Assert.Contains("static behavior => behavior.DisconnectAsync", lifecycle, StringComparison.Ordinal);
-        Assert.Contains("Player state intentionally remains", lifecycle, StringComparison.Ordinal);
+        Assert.Contains("SessionExpiredAsync", lifecycle, StringComparison.Ordinal);
         Assert.DoesNotContain("CancellationToken", lifecycle, StringComparison.Ordinal);
-
-        Assert.Contains("TimerTick tick", timer, StringComparison.Ordinal);
-        Assert.Contains("TickAsync(self, new GameTickRequest(), CancellationToken.None)", timer, StringComparison.Ordinal);
 
         var startup = AssertPath(plan, "Server/Hotfix/HotfixStartup.cs").Content;
         Assert.Contains("actors.RegisterStartup<GameWorldActor, string>", startup, StringComparison.Ordinal);

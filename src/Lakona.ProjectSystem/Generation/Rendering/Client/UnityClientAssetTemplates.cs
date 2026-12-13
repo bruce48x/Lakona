@@ -15,6 +15,23 @@ internal static class UnityClientAssetTemplates
     public const string ImportGuardGuid = "0fdc9d512cbf4d71a198872e996940f7";
     public const string DefaultSceneLoaderGuid = "6d3dc0f7c4f3410e9e6ed70b8e18e8a8";
 
+    // Label these before the first import so NuGetForUnity does not rewrite the metadata mid-import.
+    public static string RenderNuGetConfigMeta(string guid) => $$"""
+        fileFormatVersion: 2
+        guid: {{guid}}
+        labels:
+        - NuGetForUnity
+        PluginImporter:
+          externalObjects: {}
+          serializedVersion: 2
+          platformData:
+          - first:
+              Any:
+            second:
+              enabled: 1
+              settings: {}
+        """;
+
     public static string RenderMonoScriptMeta(string guid)
     {
         return $$"""
@@ -285,45 +302,24 @@ internal static class UnityClientAssetTemplates
         <ui:UXML xmlns:ui="UnityEngine.UIElements">
           <Style src="Game.uss" />
           <ui:VisualElement class="root">
-            <ui:VisualElement name="arena-view" class="arena-view" />
-            <ui:VisualElement class="online-pill">
-              <ui:VisualElement class="online-dot" />
-              <ui:Label text="ONLINE" class="online-label" />
+            <ui:VisualElement name="hud" class="hud" picking-mode="Ignore">
+              <ui:VisualElement name="player-color" class="player-color" />
+              <ui:Label name="player-label" class="player-name" />
+              <ui:VisualElement class="health-track"><ui:VisualElement name="health-fill" class="health-fill" /></ui:VisualElement>
+              <ui:Label name="health-label" class="metric-label" />
+              <ui:Label name="score-label" class="score-label" />
             </ui:VisualElement>
+            <ui:VisualElement name="arena-view" class="arena-view" picking-mode="Ignore" />
             <ui:VisualElement name="login-panel" class="login-panel">
-              <ui:VisualElement class="title-block">
-                <ui:Label text="LAKONA" class="title title-primary" />
-                <ui:Label text="ARENA" class="title title-accent" />
-              </ui:VisualElement>
-              <ui:VisualElement class="callsign-heading">
-                <ui:VisualElement class="heading-rule" />
-                <ui:Label text="CHOOSE YOUR CALLSIGN" class="callsign-label" />
-                <ui:VisualElement class="heading-rule" />
-              </ui:VisualElement>
+              <ui:Label text="LAKONA" class="brand" />
+              <ui:Label text="ARENA" class="title-primary" />
+              <ui:Label text="WASD   /   MOVE        +        AUTO FIRE" class="controls" />
+              <ui:Label text="CALLSIGN" class="callsign" />
               <ui:VisualElement class="login-action">
-                <ui:TextField name="name-field" label="CALLSIGN" max-length="20" class="name-field" />
-                <ui:Button name="connect-button" text="PLAY NOW" class="connect-button" />
+                <ui:TextField name="name-field" max-length="20" class="name-field" />
+                <ui:Button name="connect-button" text="PLAY" class="connect-button" />
               </ui:VisualElement>
-              <ui:Label name="status-label" text="Enter a name to join." class="status" />
-            </ui:VisualElement>
-            <ui:VisualElement name="hud" class="hud">
-              <ui:VisualElement class="player-badge"><ui:VisualElement class="player-core" /></ui:VisualElement>
-              <ui:VisualElement class="identity-group">
-                <ui:Label name="player-label" text="LAKONA_01" class="player-name" />
-                <ui:Label name="score-label" text="SCORE 12,540" class="score-label" />
-              </ui:VisualElement>
-              <ui:VisualElement class="hud-divider" />
-              <ui:VisualElement class="health-group">
-                <ui:Label name="health-label" text="HEALTH 100 / 100" class="metric-label" />
-                <ui:VisualElement class="health-track"><ui:VisualElement name="health-fill" class="health-fill" /></ui:VisualElement>
-              </ui:VisualElement>
-              <ui:VisualElement class="hud-divider" />
-              <ui:VisualElement class="controls-group">
-                <ui:VisualElement class="key-row">
-                  <ui:Label text="W" class="key-chip" /><ui:Label text="A" class="key-chip" /><ui:Label text="S" class="key-chip" /><ui:Label text="D" class="key-chip" />
-                </ui:VisualElement>
-                <ui:Label text="MOVE · AUTO FIRE" class="hint" />
-              </ui:VisualElement>
+              <ui:Label name="status-label" class="status-label" />
             </ui:VisualElement>
           </ui:VisualElement>
         </ui:UXML>
@@ -335,139 +331,106 @@ internal static class UnityClientAssetTemplates
         return """
         .root {
             flex-grow: 1;
-            background-color: rgba(13, 15, 15, 0);
-            color: rgb(244, 241, 226);
+            color: rgb(240, 245, 255);
+            background-color: rgb(10, 18, 29);
+            overflow: hidden;
         }
-
-        .arena-view {
-            position: absolute;
-            left: 0;
-            top: 0;
-            right: 0;
-            bottom: 0;
-        }
-
+        .root Label { margin: 0; padding: 0; color: rgb(240, 245, 255); -unity-text-align: middle-left; }
+        .arena-view { flex-grow: 1; overflow: hidden; }
         .login-panel {
             position: absolute;
-            width: 820px;
-            height: 500px;
-            left: 50%;
-            top: 50%;
-            translate: -410px -240px;
-            align-items: center;
+            left: 8%;
+            top: 0;
+            bottom: 0;
+            width: 84%;
+            max-width: 316px;
             justify-content: center;
         }
-
-        .online-pill {
-            position: absolute;
-            left: 30px;
-            top: 26px;
-            height: 34px;
-            flex-direction: row;
-            align-items: center;
-            border-bottom-width: 2px;
-            border-bottom-color: rgb(190, 226, 28);
+        .root .brand {
+            color: rgb(89, 246, 197);
+            font-size: 16px;
+            letter-spacing: 5px;
+            -unity-font-style: bold;
+            padding-left: 10px;
+            border-left-width: 4px;
+            border-left-color: rgb(89, 246, 197);
         }
-        .online-dot { width: 14px; height: 14px; margin-right: 10px; border-radius: 7px; background-color: rgb(190, 226, 28); }
-        .online-label { font-size: 18px; -unity-font-style: bold; color: rgb(190, 226, 28); letter-spacing: 2px; }
-        .title-block { align-items: center; margin-bottom: 24px; }
-        .title { -unity-font-style: bold; -unity-text-align: middle-center; letter-spacing: 8px; }
-        .title-primary { height: 90px; font-size: 82px; color: rgb(244, 241, 226); }
-        .title-accent { height: 76px; margin-top: -16px; font-size: 70px; color: rgb(190, 226, 28); }
-        .callsign-heading { width: 620px; margin-bottom: 12px; flex-direction: row; align-items: center; }
-        .heading-rule { height: 2px; flex-grow: 1; background-color: rgb(190, 226, 28); opacity: 0.8; }
-        .callsign-label { margin-left: 14px; margin-right: 14px; color: rgb(244, 241, 226); -unity-font-style: bold; letter-spacing: 2px; }
-        .login-action { width: 700px; height: 76px; flex-direction: row; }
-        .name-field { width: 460px; height: 76px; color: rgb(244, 241, 226); }
-        .name-field > .unity-text-field__label { display: none; }
+        .root .title-primary { font-size: 78px; height: 88px; -unity-font-style: bold-and-italic; }
+        .root .controls { color: rgb(155, 180, 202); font-size: 12px; letter-spacing: 1px; }
+        .root .callsign { margin-top: 32px; margin-bottom: 8px; font-size: 12px; letter-spacing: 2px; -unity-font-style: bold; }
+        .login-action { flex-direction: row; height: 44px; flex-shrink: 0; }
+        .name-field { flex-grow: 1; flex-basis: 0; min-width: 0; padding: 0; margin: 0; }
         .name-field .unity-text-field__input {
-            height: 76px;
-            padding-left: 22px;
-            font-size: 24px;
-            -unity-font-style: bold;
-            color: rgb(244, 241, 226);
-            background-color: rgba(10, 12, 12, 0.96);
-            border-left-width: 3px;
-            border-top-width: 3px;
-            border-bottom-width: 3px;
-            border-right-width: 0;
-            border-left-color: rgb(190, 226, 28);
-            border-top-color: rgb(190, 226, 28);
-            border-bottom-color: rgb(190, 226, 28);
+            padding-left: 12px;
+            margin: 0;
+            font-size: 17px;
+            color: rgb(240, 245, 255);
+            background-color: rgb(22, 36, 53);
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: rgb(63, 86, 110);
+            --unity-cursor-color: rgb(89, 246, 197);
         }
+        .name-field .unity-text-field__input:focus { border-color: rgb(89, 246, 197); }
         .connect-button {
-            width: 240px;
-            height: 76px;
-            font-size: 25px;
-            color: rgb(244, 241, 226);
-            background-color: rgb(255, 76, 64);
-            border-left-width: 0;
-            border-right-width: 3px;
-            border-top-width: 3px;
-            border-bottom-width: 3px;
-            border-right-color: rgb(244, 241, 226);
-            border-top-color: rgb(244, 241, 226);
-            border-bottom-color: rgb(244, 241, 226);
+            width: 112px;
+            margin: 0 0 0 8px;
+            padding: 0;
+            flex-shrink: 0;
+            font-size: 14px;
             -unity-font-style: bold;
-            letter-spacing: 2px;
+            color: rgb(7, 29, 31);
+            border-radius: 5px;
+            border-width: 0;
+            background-color: rgb(89, 246, 197);
         }
-        .connect-button:hover { background-color: rgb(255, 101, 83); }
-        .status { margin-top: 14px; min-height: 24px; color: rgb(244, 241, 226); letter-spacing: 1px; }
-
-        .compact .login-panel { height: 430px; translate: -410px -205px; }
-        .compact .title-block { margin-bottom: 12px; }
-        .compact .title-primary { height: 70px; font-size: 62px; }
-        .compact .title-accent { height: 58px; margin-top: -12px; font-size: 52px; }
-        .compact .callsign-heading { margin-bottom: 8px; }
-        .compact .login-action { height: 66px; }
-        .compact .name-field { height: 66px; }
-        .compact .name-field .unity-text-field__input { height: 66px; }
-        .compact .connect-button { height: 66px; }
-        .compact .status { margin-top: 8px; }
-
+        .connect-button:hover { background-color: rgb(151, 255, 225); }
+        .connect-button:active { background-color: rgb(52, 207, 168); }
+        .connect-button:disabled { font-size: 11px; }
+        .root .status-label {
+            margin-top: 8px;
+            height: 36px;
+            font-size: 13px;
+            color: rgb(255, 154, 140);
+            white-space: normal;
+            overflow: hidden;
+            -unity-text-align: upper-left;
+        }
         .hud {
             display: none;
-            position: absolute;
-            left: 50%;
-            width: 80%;
-            translate: -50% 0;
-            bottom: 16px;
-            height: 72px;
-            padding-left: 12px;
-            padding-right: 12px;
+            height: 38px;
+            flex-shrink: 0;
             flex-direction: row;
             align-items: center;
-            background-color: rgba(10, 12, 12, 0.78);
-            border-left-width: 2px;
-            border-right-width: 2px;
-            border-top-width: 2px;
-            border-bottom-width: 2px;
-            border-left-color: rgb(190, 226, 28);
-            border-right-color: rgb(190, 226, 28);
-            border-top-color: rgb(190, 226, 28);
-            border-bottom-color: rgb(190, 226, 28);
+            padding: 0 14px;
+            background-color: rgb(16, 27, 42);
+            border-bottom-width: 1px;
+            border-bottom-color: rgb(38, 59, 80);
         }
-
-        .player-badge { width: 42px; height: 42px; margin-right: 10px; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 21px; border-left-width: 3px; border-right-width: 3px; border-top-width: 3px; border-bottom-width: 3px; border-left-color: rgb(190, 226, 28); border-right-color: rgb(190, 226, 28); border-top-color: rgb(190, 226, 28); border-bottom-color: rgb(190, 226, 28); }
-        .player-core { width: 20px; height: 20px; border-radius: 10px; background-color: rgb(190, 226, 28); }
-        .identity-group { width: 130px; flex-shrink: 0; }
-        .player-name { font-size: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: rgb(190, 226, 28); -unity-font-style: bold; letter-spacing: 1px; }
-        .score-label { margin-top: 3px; font-size: 14px; color: rgb(244, 241, 226); -unity-font-style: bold; }
-        .hud-divider { width: 1px; height: 42px; margin-left: 10px; margin-right: 12px; flex-shrink: 0; background-color: rgb(88, 91, 84); }
-        .health-group { flex-grow: 1; min-width: 100px; max-width: 340px; }
-        .metric-label { margin-bottom: 5px; font-size: 12px; color: rgb(244, 241, 226); -unity-font-style: bold; letter-spacing: 1px; }
-        .health-track { height: 14px; background-color: rgb(54, 57, 53); }
-        .health-fill { width: 100%; height: 14px; background-color: rgb(190, 226, 28); }
-        .controls-group { width: 140px; flex-shrink: 0; align-items: center; }
-        .key-row { flex-direction: row; }
-        .key-chip { width: 26px; height: 24px; margin-left: 2px; margin-right: 2px; -unity-text-align: middle-center; color: rgb(244, 241, 226); border-left-width: 1px; border-right-width: 1px; border-top-width: 1px; border-bottom-width: 1px; border-left-color: rgb(244, 241, 226); border-right-color: rgb(244, 241, 226); border-top-color: rgb(244, 241, 226); border-bottom-color: rgb(244, 241, 226); border-radius: 4px; -unity-font-style: bold; }
-        .hint { margin-top: 3px; font-size: 11px; color: rgb(190, 226, 28); -unity-font-style: bold; letter-spacing: 1px; }
+        .player-color { width: 9px; height: 9px; border-radius: 5px; margin-right: 8px; flex-shrink: 0; }
+        .root .player-name {
+            max-width: 28%;
+            overflow: hidden;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+            font-size: 14px;
+            -unity-font-style: bold;
+            margin-right: 14px;
+        }
+        .health-track { width: 16%; max-width: 144px; min-width: 20px; height: 6px; background-color: rgb(43, 62, 82); border-radius: 3px; overflow: hidden; }
+        .health-fill { height: 100%; background-color: rgb(89, 246, 197); }
+        .root .metric-label { margin-left: 8px; font-size: 12px; flex-shrink: 0; }
+        .root .score-label { flex-grow: 1; flex-shrink: 0; font-size: 14px; -unity-font-style: bold; color: rgb(89, 246, 197); -unity-text-align: middle-right; }
+        .compact .title-primary { font-size: 56px; height: 66px; }
+        .compact .callsign { margin-top: 16px; }
+        .compact .controls { font-size: 10px; }
+        .compact .player-name { display: none; }
         """;
     }
 
     public static string RenderGameScene(TransportKind transport)
     {
-        var defaultPath = transport == TransportKind.WebSocket ? "/ws" : string.Empty;
+        var path = transport == TransportKind.WebSocket ? "_serverPath: /ws" : string.Empty;
         return RenderSceneHeader() + $$"""
         --- !u!1 &217437972
         GameObject:
@@ -501,7 +464,7 @@ internal static class UnityClientAssetTemplates
           m_EditorClassIdentifier:
           _serverHost: 127.0.0.1
           _serverPort: 20000
-          _serverPath: {{defaultPath}}
+          {{path}}
           _inputActions: {fileID: -944628639613478452, guid: {{InputActionsGuid}}, type: 3}
         --- !u!114 &217437975
         MonoBehaviour:
@@ -615,7 +578,7 @@ internal static class UnityClientAssetTemplates
           m_EditorClassIdentifier:
           themeUss: {fileID: -4733365628477956816, guid: {{RuntimeThemeGuid}}, type: 3}
           m_TargetTexture: {fileID: 0}
-          m_ScaleMode: 1
+          m_ScaleMode: 0
           m_ReferenceSpritePixelsPerUnit: 100
           m_Scale: 1
           m_ReferenceDpi: 96

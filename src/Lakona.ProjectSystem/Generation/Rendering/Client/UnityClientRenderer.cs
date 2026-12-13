@@ -163,6 +163,10 @@ internal sealed class UnityClientRenderer : IClientRenderer
         builder.AddFile("Client/ProjectSettings/ProjectSettings.asset", UnityClientAssetTemplates.RenderPlayerSettings(spec.Name));
         builder.AddFile("Client/Assets/packages.config", RenderPackagesConfig(spec));
         builder.AddFile("Client/Assets/NuGet.config", RenderNuGetConfig(spec.ClientEngine));
+        builder.AddFile("Client/Assets/packages.config.meta",
+            UnityClientAssetTemplates.RenderNuGetConfigMeta("3931f63b8d084da4b9cd0317438171d6"));
+        builder.AddFile("Client/Assets/NuGet.config.meta",
+            UnityClientAssetTemplates.RenderNuGetConfigMeta("0ae7813668204764ea44e0bfc4835ff4"));
         AddClientCodeFiles(spec, builder);
         AddUnityAssetFiles(spec, builder);
     }
@@ -341,9 +345,7 @@ internal sealed class UnityClientRenderer : IClientRenderer
 
     private static string RenderNuGetConfig(ClientEngine engine)
     {
-        var source = engine == ClientEngine.Tuanjie
-            ? "https://nuget.cdn.azure.cn/v3/index.json"
-            : "https://api.nuget.org/v3/index.json";
+        var source = PackageCatalog.UnityFeed(engine);
         return $$"""
         <?xml version="1.0" encoding="utf-8"?>
         <configuration>

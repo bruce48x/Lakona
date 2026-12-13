@@ -8,7 +8,7 @@ The generated project must present Lakona.Game's core identity clearly:
 
 - cluster-aware node runtime
 - hotfixable business rules
-- reliable business push
+- server-pushed full world snapshots
 
 These capabilities are part of the default application model. The tool should reduce user-facing configuration and expose only values that are both understandable and likely to vary between machines or deployments.
 
@@ -21,7 +21,7 @@ Every generated project includes:
 - a shared contract/state project
 - a client project
 - a default one-node cluster topology for local development
-- reliable push services
+- endpoint-specific callback delivery
 - default HTTP health endpoints that expose liveness and readiness
 
 The default local topology is one process running an in-memory Membership Table
@@ -62,8 +62,9 @@ It should not contain:
 - derived cluster values such as advertised endpoints, peer endpoints, actor host descriptors, route lease seconds, or send timeout milliseconds
 
 Reliable Push is endpoint-local and disabled unless explicitly enabled.
-Generated business endpoints opt in; applications that need best-effort
-callbacks leave it disabled. Generated WebSocket endpoints add their required
+The arena endpoint sends replaceable full snapshots and leaves it disabled.
+Choose an endpoint with Reliable Push enabled for business callbacks that
+require replay across reconnects. Generated WebSocket endpoints add their required
 path. The exact key shapes, defaults, and validation rules belong to
 [Configuration](../configuration.md).
 
@@ -108,7 +109,7 @@ From the default local topology, it derives:
 - project/game services as explicit additions outside the generated default
 - loopback cluster transport defaults
 
-From reliable push defaults, it derives:
+When an endpoint opts in to Reliable Push, the framework supplies the following defaults.
 
 - in-memory short-window outbox
 - pending message limit
@@ -121,7 +122,7 @@ Users should not need to edit these derived values in normal local development.
 Generated projects should guide users toward three editing areas:
 
 ```txt
-Shared/Contracts/      RPC and reliable push DTOs
+Shared/Contracts/      RPC and callback DTOs
 Server/App/            thin host composition, configuration, and actor state shells
 Server/Hotfix/         services, actor behaviors, lifecycle reactions, actor startup, and timer callbacks
 ```
@@ -138,9 +139,14 @@ The generated application includes a compact top-down multiplayer arena that dem
 - health, score, death, five-second respawn, disconnect presence, and reconnect recovery
 - generated hotfix-backed service binding calling current hotfix code
 
-Unity and Godot render the arena entirely from engine-provided drawing primitives;
-the generated project contains no external art assets. The Console client provides
-headless smoke and load flows for the same contracts.
+Unity, Tuanjie and Godot draw the arena using engine primitives. At login
+the callsign form has its own view. During play a 38-pixel status bar sits
+above the battlefield. It shows identity, health or respawn time, and score.
+The Console client provides smoke and load flows for the same contracts.
+The smoke check verifies that snapshots continue after one of two clients
+exits and that a third can still join. Local KCP runs and generated Docker
+images enable RPC keepalive to detect silent peers. The README lists the
+matching arguments for a published server started directly.
 
 Generated Unity and Tuanjie desktop players start in a resizable
 800×600 window. The default is stored in `Client/ProjectSettings/ProjectSettings.asset`
@@ -165,7 +171,11 @@ generated hotfix-backed service binding, and the current `Server/Hotfix`
 implementation talks to the pre-created `GameWorldActor` state shell. The actor
 owns all mutable world state and the 20 Hz simulation timer serializes gameplay
 decisions through an activation-owned `[ActorTimer]` Behavior callback, without a
-forwarding Actor call. Stopping the activation cancels the timer automatically.
+forwarding Actor call. The timer starts on login or resume and pauses when
+the server detects the last disconnect. Session expiry releases the matching
+offline player. Same-name login within the resume window retains player state.
+Edit `Server/Hotfix/Game/GameRules.cs` and rebuild Hotfix to tune the rules.
+Stopping the activation cancels the timer automatically.
 Behavior remains reloadable through hotfix code. The generated project
 must not use static mutable process state as the world concurrency model.
 
@@ -248,7 +258,7 @@ Selecting an external Membership provider adds its storage integration; it does
 not generate a split-node topology. Configure each deployed node's roles and
 endpoints as described in [Cluster](../cluster.md).
 
-The default command remains:
+Start interactive creation with the following command.
 
 ```bash
 lakona-tool new --name MyGame
@@ -265,8 +275,8 @@ AI-agent entry files:
 - `AGENTS.md`: directs AI agents to read `README.md` first
 - `CLAUDE.md`: directs Claude to read `README.md` first
 
-The README explains that Cluster, Hotfix, and Reliable Push are defaults. It
-should not ask the user to enable them.
+The README leads with server startup, readiness, client startup and a live
+rule change. It explains snapshot replacement and endpoint-specific replay.
 
 Agent Skill distribution follows [Lakona Project Agent Skills](./agent-skills.md).
 ProjectSystem writes the complete official Skill Pack under `.agents/skills/`
@@ -319,13 +329,15 @@ A new user should be able to run the following from the directory where they
 keep their projects:
 
 ```bash
-lakona-tool new --name MyGame
+lakona-tool new --name MyGame --client-engine godot --transport kcp --serializer memorypack
 cd MyGame
-dotnet build Server/Server.slnx
-dotnet run --project Server/App/Server.App.csproj
-curl http://127.0.0.1:20080/_lakona/health/ready
+lakona-tool run
 ```
 
+In another terminal, check readiness with
+`curl http://127.0.0.1:20080/_lakona/health/ready`. The CLI builds the server
+solution and runs the App in the foreground. The interactive CLI and new Hub
+forms use KCP and MemoryPack by default. The local server starts
 without editing `appsettings.json`.
 
 Generated projects should start with minimal required configuration, make

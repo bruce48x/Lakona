@@ -12,7 +12,7 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
     private const string NuGetForUnityResource = "Lakona.ProjectSystem.Generation.Rendering.Client.TemplateAssets.NuGetForUnity.4.5.0.zip";
     public UnityDependencyRestorer() : this(Process.Start, TimeSpan.FromMinutes(10)) { }
 
-    public async Task<UnityEditorInstallation> ResolveEditorAsync(
+    public async Task<UnityRestoreInputs> PrepareAsync(
         LakonaProjectSpec spec,
         CancellationToken cancellationToken)
     {
@@ -21,15 +21,17 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
             throw new ArgumentException("Only Unity-compatible clients require an editor.", nameof(spec));
         }
 
-        return await UnityEditorLocator.FindAsync(spec, cancellationToken).ConfigureAwait(false)
+        var editor = await UnityEditorLocator.FindAsync(spec, cancellationToken).ConfigureAwait(false)
             ?? throw new LakonaProjectCreationException(
                 $"A compatible {DisplayName(spec)} editor is not installed. " +
                 "Install it or set UNITY_PATH/TUANJIE_PATH to its executable before creating the project.");
+        var packages = await UnityPackageResolver.ResolveAsync(spec, cancellationToken).ConfigureAwait(false);
+        return new UnityRestoreInputs(editor, packages);
     }
 
     public async Task<RestoredUnityDependencies> RestoreAsync(
         GenerationPlan plan,
-        UnityEditorInstallation editor,
+        UnityRestoreInputs inputs,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -39,7 +41,9 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
         try
         {
             CreateBootstrapProject(plan, bootstrapRoot);
-            await RunRestoreAsync(editor.ExecutablePath, bootstrapRoot, cancellationToken).ConfigureAwait(false);
+            if (inputs.Packages.Count != 0)
+                StageResolvedPackages(bootstrapRoot, inputs.Packages);
+            await RunRestoreAsync(inputs.Editor.ExecutablePath, bootstrapRoot, cancellationToken).ConfigureAwait(false);
             var packagesRoot = Path.Combine(bootstrapRoot, "Assets", "Packages");
             VerifyPackages(plan, packagesRoot);
             return new RestoredUnityDependencies(packagesRoot, bootstrapRoot);
@@ -82,6 +86,21 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
 
         var editorRoot = Path.Combine(packageRoot, "com.github-glitchenzo.nugetforunity", "Editor");
         File.WriteAllText(Path.Combine(editorRoot, "LakonaRestoreEntrypoint.cs"), RestoreEntrypointSource);
+    }
+
+    private static void StageResolvedPackages(string root, IReadOnlyList<UnityPackage> packages)
+    {
+        // Import the exact archives NuGet selected, even for a local or offline feed.
+        var feed = Directory.CreateDirectory(Path.Combine(root, "feed")).FullName;
+        foreach (var package in packages)
+            File.Copy(package.ArchivePath, Path.Combine(feed, $"{package.Id}.{package.Version}.nupkg"));
+
+        var path = Path.Combine(root, "Assets", "NuGet.config");
+        var config = XDocument.Load(path);
+        config.Root!.Element("packageSources")!.ReplaceNodes(
+            new XElement("clear"),
+            new XElement("add", new XAttribute("key", "resolved"), new XAttribute("value", feed)));
+        config.Save(path);
     }
 
     private static void CopyPlanFile(GenerationPlan plan, string planPath, string root, string destinationPath)
@@ -170,18 +189,30 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
     private static void VerifyPackages(GenerationPlan plan, string packagesRoot)
     {
         var config = plan.Files.Single(file => file.RelativePath.Equals("Client/Assets/packages.config", StringComparison.OrdinalIgnoreCase));
-        var expected = XDocument.Parse(config.Content).Root!.Elements("package")
-            .Select(element => $"{element.Attribute("id")!.Value}.{element.Attribute("version")!.Value}")
-            .ToArray();
-        var missing = expected.Where(name => !ContainsRestoredFiles(Path.Combine(packagesRoot, name))).ToArray();
-        if (missing.Length > 0)
+        foreach (var item in XDocument.Parse(config.Content).Root!.Elements("package"))
         {
-            throw new LakonaProjectCreationException($"NuGet restore did not produce: {string.Join(", ", missing)}");
+            var id = item.Attribute("id")!.Value;
+            var version = item.Attribute("version")!.Value;
+            var directory = Path.Combine(packagesRoot, $"{id}.{version}");
+            var manifest = Directory.Exists(directory)
+                ? Directory.EnumerateFiles(directory, "*.nuspec").SingleOrDefault()
+                : null;
+            var metadata = manifest is null ? null : XDocument.Load(manifest).Root?.Elements()
+                .FirstOrDefault(node => node.Name.LocalName == "metadata");
+            string? Read(string name) => metadata?.Elements().FirstOrDefault(node => node.Name.LocalName == name)?.Value;
+            if (!string.Equals(Read("id"), id, StringComparison.OrdinalIgnoreCase) || Read("version") != version)
+                throw new LakonaProjectCreationException($"Missing or mismatched Unity package metadata for {id} {version}.");
+
+            // NuGetForUnity can omit assemblies supplied by the engine and packages containing only dependencies.
+            if (id.StartsWith("Lakona.", StringComparison.Ordinal) || id is "Kcp" or "MemoryPack.Core" or "System.Threading.Channels")
+            {
+                var assembly = Directory.EnumerateFiles(directory, $"{id}.dll", SearchOption.AllDirectories)
+                    .FirstOrDefault(path => new FileInfo(path).Length != 0);
+                if (assembly is null)
+                    throw new LakonaProjectCreationException($"Missing runtime assembly {id}.dll in Unity package {id} {version}.");
+            }
         }
     }
-
-    private static bool ContainsRestoredFiles(string packagePath) =>
-        Directory.Exists(packagePath) && Directory.EnumerateFiles(packagePath, "*", SearchOption.AllDirectories).Any();
 
     private static string ReadLogTail(string logPath)
     {
@@ -223,6 +254,18 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
                     {
                         PackageRestorer.Restore(true);
                         AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                        // Slim restore flattens some SDK analyzers into the plugin directory.
+                        // They depend on the SDK's Roslyn, and must never be loaded as player DLLs.
+                        foreach (var importer in PluginImporter.GetAllImporters())
+                        {
+                            var path = importer.assetPath;
+                            if (!path.StartsWith("Assets/Packages/Microsoft.Extensions.", StringComparison.Ordinal) ||
+                                !(path.EndsWith(".Generators.dll", StringComparison.OrdinalIgnoreCase) ||
+                                  path.EndsWith(".SourceGeneration.dll", StringComparison.OrdinalIgnoreCase))) continue;
+                            importer.SetCompatibleWithAnyPlatform(false);
+                            importer.SetCompatibleWithEditor(false);
+                            importer.SaveAndReimport();
+                        }
                         var packages = XDocument.Load(Path.Combine(Application.dataPath, "packages.config"))
                             .Root.Elements("package")
                             .Select(element => element.Attribute("id").Value + "." + element.Attribute("version").Value);

@@ -241,14 +241,14 @@ public sealed class LakonaProjectCreatorTests
 
     private sealed class FailingUnityDependencyRestorer : IUnityDependencyRestorer
     {
-        public Task<UnityEditorInstallation> ResolveEditorAsync(
+        public Task<UnityRestoreInputs> PrepareAsync(
             LakonaProjectSpec spec,
             CancellationToken cancellationToken) =>
             throw new LakonaProjectCreationException("Editor restore failed.");
 
         public Task<RestoredUnityDependencies> RestoreAsync(
             GenerationPlan plan,
-            UnityEditorInstallation editor,
+            UnityRestoreInputs inputs,
             CancellationToken cancellationToken) =>
             throw new InvalidOperationException("Restore must not run after editor resolution fails.");
     }
@@ -257,17 +257,17 @@ public sealed class LakonaProjectCreatorTests
         string? editorVersion = null,
         string? editorRevision = null) : IUnityDependencyRestorer
     {
-        public Task<UnityEditorInstallation> ResolveEditorAsync(
+        public Task<UnityRestoreInputs> PrepareAsync(
             LakonaProjectSpec spec,
             CancellationToken cancellationToken) =>
-            Task.FromResult(new UnityEditorInstallation(
+            Task.FromResult(new UnityRestoreInputs(new UnityEditorInstallation(
                 spec.ClientEditorPath ?? "Unity",
                 editorVersion ?? "2022.3.62f3c1",
-                editorRevision));
+                editorRevision), []));
 
         public async Task<RestoredUnityDependencies> RestoreAsync(
             GenerationPlan plan,
-            UnityEditorInstallation editor,
+            UnityRestoreInputs inputs,
             CancellationToken cancellationToken)
         {
             var root = Path.Combine(Path.GetTempPath(), "Lakona.ProjectSystem.Restore.Tests", Guid.NewGuid().ToString("N"));

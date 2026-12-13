@@ -12,4 +12,15 @@ internal sealed record LakonaProjectSpec(
     MembershipProviderKind MembershipProvider,
     string? ClientEditorPath = null,
     string? ClientEditorVersion = null,
-    string? ClientEditorRevision = null);
+    string? ClientEditorRevision = null)
+{
+    // KCP runs over UDP. Probe silent peers so the session lifecycle sees abandoned clients.
+    public string[] ServerRunArguments => Transport == TransportKind.Kcp
+        ? ["--keepalive-interval=00:00:02", "--keepalive-timeout=00:00:05"]
+        : [];
+
+    public string? DotNetExecutablePath { get; init; }
+    public IReadOnlyList<UnityPackage>? UnityPackages { get; init; }
+}
+
+internal sealed record UnityPackage(string Id, string Version, string ArchivePath);

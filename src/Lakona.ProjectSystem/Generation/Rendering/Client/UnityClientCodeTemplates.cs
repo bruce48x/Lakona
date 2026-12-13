@@ -7,6 +7,7 @@ internal static class UnityClientCodeTemplates
     public static string RenderGameClient()
     {
         return """
+        #nullable enable
         using System;
         using System.Threading;
         using System.Threading.Tasks;
@@ -82,9 +83,12 @@ internal static class UnityClientCodeTemplates
         var serializerUsing = RenderSerializerUsing(spec.Serializer);
         var transportExpression = RenderTransportExpression(spec.Transport);
         var serializerExpression = RenderSerializerExpression(spec.Serializer);
-        var defaultPath = spec.Transport == TransportKind.WebSocket ? "/ws" : string.Empty;
+        var pathField = spec.Transport == TransportKind.WebSocket
+            ? """[SerializeField] private string _serverPath = "/ws";"""
+            : string.Empty;
 
         return $$"""
+        #nullable enable
         using System;
         using System.Collections.Generic;
         using System.Threading;
@@ -118,7 +122,7 @@ internal static class UnityClientCodeTemplates
 
                 [SerializeField] private string _serverHost = "127.0.0.1";
                 [SerializeField] private int _serverPort = 20000;
-                [SerializeField] private string _serverPath = "{{defaultPath}}";
+                {{pathField}}
                 [SerializeField] private InputActionAsset _inputActions = null!;
 
                 private CancellationTokenSource? _cts;
@@ -131,6 +135,7 @@ internal static class UnityClientCodeTemplates
                 private Label? _statusLabel;
                 private VisualElement? _loginPanel;
                 private VisualElement? _hud;
+                private VisualElement? _playerColor;
                 private Label? _playerLabel;
                 private Label? _scoreLabel;
                 private Label? _healthLabel;
@@ -166,6 +171,7 @@ internal static class UnityClientCodeTemplates
                     _statusLabel = root.Q<Label>("status-label");
                     _loginPanel = root.Q<VisualElement>("login-panel");
                     _hud = root.Q<VisualElement>("hud");
+                    _playerColor = root.Q<VisualElement>("player-color");
                     _playerLabel = root.Q<Label>("player-label");
                     _scoreLabel = root.Q<Label>("score-label");
                     _healthLabel = root.Q<Label>("health-label");
@@ -176,13 +182,13 @@ internal static class UnityClientCodeTemplates
                     {
                         if (evt.keyCode is KeyCode.Return or KeyCode.KeypadEnter) OnConnectClicked();
                     });
-                    ShowLogin("Enter a name to join.");
+                    ShowLogin(string.Empty);
                 }
 
                 private void Update()
                 {
                     if (_exiting) return;
-                    _arenaView?.MarkDirtyRepaint();
+                    if (_hitEffects.Count > 0) _arenaView?.MarkDirtyRepaint();
                     if (_client is null || _loginPending) return;
                     if (_client.TryConsumeLatestSnapshot(out var snapshot)) ApplyWorldSnapshot(snapshot);
                     if (_client.ConsumeDisconnected())
@@ -192,7 +198,6 @@ internal static class UnityClientCodeTemplates
                         return;
                     }
 
-                    RefreshHud();
                     if (_localPlayerId == 0 || Time.unscaledTime < _nextInputAt || _inputPending) return;
                     _nextInputAt = Time.unscaledTime + 0.05f;
                     var direction = _moveAction.ReadValue<Vector2>();
@@ -244,7 +249,7 @@ internal static class UnityClientCodeTemplates
                         if (IsCurrentConnection(lifetime))
                         {
                             _loginPending = false;
-                            if (_connectButton != null) { _connectButton.SetEnabled(true); _connectButton.text = "PLAY NOW"; }
+                            if (_connectButton != null) { _connectButton.SetEnabled(true); _connectButton.text = "PLAY"; }
                             if (_localPlayerId == 0) await DisposeClientAsync();
                         }
                     }
@@ -286,7 +291,7 @@ internal static class UnityClientCodeTemplates
                         var direction = new Vector2(bullet.DirectionX, -bullet.DirectionY);
                         if (direction.sqrMagnitude < 0.001f) direction = Vector2.right;
                         direction.Normalize();
-                        DrawLine(painter, point - direction * 12f, point + direction * 4f, new Color(0.75f, 0.89f, 0.11f), 3f);
+                        DrawLine(painter, point - direction * 12f, point + direction * 4f, new Color(0.35f, 0.965f, 0.77f), 3f);
                     }
                     foreach (var monster in _world.Monsters)
                     {
@@ -299,9 +304,9 @@ internal static class UnityClientCodeTemplates
                         var point = WorldToScreen(arena, player.X, player.Y, _world);
                         var color = PlayerColor(player.PlayerId);
                         var direction = new Vector2(player.DirectionX, -player.DirectionY);
-                        if (player.PlayerId == _localPlayerId) DrawRing(painter, point, 21f, new Color(0.75f, 0.89f, 0.11f));
+                        if (player.PlayerId == _localPlayerId) DrawRing(painter, point, 25f, new Color(0.35f, 0.965f, 0.77f));
                         DrawAgent(painter, point, player.IsAlive ? color : new Color(color.r, color.g, color.b, 0.35f), direction, player.IsAlive ? 14f : 9f);
-                        DrawSegmentedHealth(painter, point + new Vector2(0f, -26f), 42f, player.Health, player.MaxHealth, color);
+                        if (player.PlayerId != _localPlayerId) DrawSegmentedHealth(painter, point + new Vector2(0f, -26f), 42f, player.Health, player.MaxHealth, color);
                     }
 
                     for (var index = _hitEffects.Count - 1; index >= 0; index--)
@@ -317,20 +322,14 @@ internal static class UnityClientCodeTemplates
 
                 private void DrawArenaBackdrop(Painter2D painter, Rect arena)
                 {
-                    DrawRect(painter, arena, new Color(0.045f, 0.052f, 0.05f, 1f));
-                    var spacing = 48f;
-                    var origin = arena.position;
-                    var center = arena.center;
-                    var radius = Mathf.Min(arena.width, arena.height) * 0.43f;
-                    if (_world != null && _localPlayerId != 0)
-                    {
-                        // Ground markings share the entity transform, including camera clamping.
-                        origin = WorldToScreen(arena, 0f, 0f, _world);
-                        var unit = WorldToScreen(arena, 1f, 0f, _world);
-                        spacing = unit.x - origin.x;
-                        center = WorldToScreen(arena, _world.Width * 0.5f, _world.Height * 0.5f, _world);
-                        radius = Mathf.Min(_world.Width, _world.Height) * spacing * 0.43f;
-                    }
+                    DrawRect(painter, arena, new Color(0.039f, 0.071f, 0.114f));
+                    if (_world is null || _localPlayerId == 0) return;
+                    // Ground markings share the entity transform, including camera clamping.
+                    var origin = WorldToScreen(arena, 0f, 0f, _world);
+                    var unit = WorldToScreen(arena, 1f, 0f, _world);
+                    var spacing = unit.x - origin.x;
+                    var center = WorldToScreen(arena, _world.Width * 0.5f, _world.Height * 0.5f, _world);
+                    var radius = Mathf.Min(_world.Width, _world.Height) * spacing * 0.43f;
                     var firstX = arena.xMin + ((origin.x - arena.xMin) % spacing + spacing) % spacing;
                     var firstY = arena.yMin + ((origin.y - arena.yMin) % spacing + spacing) % spacing;
                     for (var x = firstX; x < arena.xMax; x += spacing) DrawRect(painter, new Rect(x, arena.yMin, 1f, arena.height), new Color(1f, 1f, 1f, 0.035f));
@@ -345,16 +344,43 @@ internal static class UnityClientCodeTemplates
 
                 private static void DrawDemoBattle(Painter2D painter, Rect arena)
                 {
-                    var lime = new Color(0.75f, 0.89f, 0.11f);
-                    var coral = new Color(1f, 0.3f, 0.25f);
-                    DrawAgent(painter, new Vector2(arena.width * 0.18f, arena.height * 0.2f), lime, new Vector2(0.9f, 0.35f), 17f);
-                    DrawAgent(painter, new Vector2(arena.width * 0.13f, arena.height * 0.62f), coral, new Vector2(0.95f, 0.2f), 15f);
-                    DrawAgent(painter, new Vector2(arena.width * 0.84f, arena.height * 0.16f), coral, new Vector2(-0.9f, 0.35f), 17f);
-                    DrawAgent(painter, new Vector2(arena.width * 0.88f, arena.height * 0.58f), lime, new Vector2(-0.9f, -0.2f), 15f);
-                    DrawSegmentedHealth(painter, new Vector2(arena.width * 0.18f, arena.height * 0.2f - 30f), 48f, 4, 5, lime);
-                    DrawSegmentedHealth(painter, new Vector2(arena.width * 0.84f, arena.height * 0.16f - 30f), 48f, 3, 5, coral);
-                    DrawLine(painter, new Vector2(arena.width * 0.21f, arena.height * 0.22f), new Vector2(arena.width * 0.29f, arena.height * 0.27f), lime, 4f);
-                    DrawLine(painter, new Vector2(arena.width * 0.79f, arena.height * 0.2f), new Vector2(arena.width * 0.72f, arena.height * 0.27f), coral, 4f);
+                    var width = arena.width;
+                    var height = arena.height;
+                    var mint = new Color(0.35f, 0.965f, 0.77f);
+                    var coral = new Color(1f, 0.37f, 0.32f);
+                    var grid = new Color(0.47f, 0.74f, 1f, 0.07f);
+                    for (var x = 0f; x < width; x += 40f) DrawLine(painter, new Vector2(x, 0), new Vector2(x, height), grid, 1f);
+                    for (var y = 0f; y < height; y += 40f) DrawLine(painter, new Vector2(0, y), new Vector2(width, y), grid, 1f);
+                    if (width < 680f) return;
+                    var center = new Vector2(width * 0.755f, height * 0.49f);
+                    var radius = Mathf.Min(width * 0.212f, height * 0.39f);
+                    var scale = radius / 170f;
+                    for (var i = 1; i <= 4; i++)
+                    {
+                        var ring = radius * i / 4f;
+                        DrawCircle(painter, center, ring, new Color(0.1f, 0.65f, 0.7f, 0.036f));
+                        DrawRing(painter, center, ring, new Color(0.35f, 0.965f, 0.77f, 0.13f), 1f);
+                    }
+                    for (var i = 0; i < 60; i++)
+                    {
+                        var angle = i * Mathf.PI / 30f;
+                        var axis = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+                        DrawLine(painter, center + axis * radius, center + axis * (radius + (i % 5 == 0 ? 9 : 3)), new Color(0.4f, 0.86f, 0.84f, 0.42f), 2f);
+                    }
+                    var aim = new Vector2(0.8f, -0.6f);
+                    var hero = center - aim * (radius * 0.25f);
+                    var enemy = center + aim * (radius * 0.78f);
+                    DrawCircle(painter, hero, 40f * scale, new Color(0.35f, 0.965f, 0.77f, 0.1f));
+                    DrawAgent(painter, hero, mint, aim, 24f * scale);
+                    DrawAgent(painter, enemy, coral, -aim, 15f * scale);
+                    DrawAgent(painter, center + new Vector2(-0.68f, -0.44f) * radius, coral, new Vector2(1, 1), 11f * scale);
+                    DrawAgent(painter, center + new Vector2(0.55f, 0.57f) * radius, coral, new Vector2(-1, -0.55f), 12f * scale);
+                    for (var i = 0; i < 3; i++)
+                    {
+                        var trail = hero + aim * ((61f + 24f * i) * scale);
+                        DrawLine(painter, trail, trail + aim * 12f * scale, mint, 4f);
+                    }
+                    DrawSegmentedHealth(painter, enemy - new Vector2(0f, 30f * scale), 42f * scale, 3, 5, coral);
                 }
 
                 private static void DrawAgent(Painter2D painter, Vector2 point, Color color, Vector2 direction, float radius)
@@ -398,7 +424,9 @@ internal static class UnityClientCodeTemplates
                             if (previous is not null && player.Health < previous.Health) AddHitEffect(player.X, player.Y);
                         }
                     }
+                    _arenaView?.MarkDirtyRepaint();
                     _world = snapshot;
+                    RefreshHud();
                 }
 
                 private void AddHitEffect(float x, float y) => _hitEffects.Add(new HitEffect(x, y, Time.unscaledTime + HitEffectDuration));
@@ -415,9 +443,9 @@ internal static class UnityClientCodeTemplates
                 {
                     var local = _world?.Players.Find(player => player.PlayerId == _localPlayerId);
                     if (local is null) return;
-                    if (_playerLabel != null) _playerLabel.text = $"{local.Name.ToUpperInvariant()}  #{local.PlayerId:00}";
+                    if (_playerLabel != null) _playerLabel.text = local.Name;
                     if (_scoreLabel != null) _scoreLabel.text = $"SCORE {local.Score:N0}";
-                    if (_healthLabel != null) _healthLabel.text = local.IsAlive ? $"HEALTH {local.Health} / {local.MaxHealth}" : $"RESPAWN {local.RespawnSeconds:0.0}s";
+                    if (_healthLabel != null) _healthLabel.text = local.IsAlive ? $"{local.Health} / {local.MaxHealth} HP" : $"RESPAWN {local.RespawnSeconds:0.0}s";
                     if (_healthFill != null) _healthFill.style.width = Length.Percent(local.IsAlive ? 100f * local.Health / Mathf.Max(1f, local.MaxHealth) : 0f);
                 }
 
@@ -427,14 +455,8 @@ internal static class UnityClientCodeTemplates
                     _world = null;
                     _hitEffects.Clear();
                     if (_loginPanel != null) _loginPanel.style.display = DisplayStyle.Flex;
-                    if (_hud != null)
-                    {
-                        if (_playerLabel != null) _playerLabel.text = "LAKONA_01";
-                        if (_scoreLabel != null) _scoreLabel.text = "SCORE 12,540";
-                        if (_healthLabel != null) _healthLabel.text = "HEALTH 100 / 100";
-                        if (_healthFill != null) _healthFill.style.width = Length.Percent(100f);
-                    }
-                    UpdateLoginHudVisibility();
+                    if (_hud != null) _hud.style.display = DisplayStyle.None;
+                    _arenaView?.MarkDirtyRepaint();
                     SetStatus(status);
                 }
 
@@ -442,19 +464,14 @@ internal static class UnityClientCodeTemplates
                 {
                     if (_loginPanel != null) _loginPanel.style.display = DisplayStyle.None;
                     if (_hud != null) _hud.style.display = DisplayStyle.Flex;
+                    if (_playerColor != null) _playerColor.style.backgroundColor = PlayerColor(_localPlayerId);
+                    RefreshHud();
+                    _arenaView?.MarkDirtyRepaint();
                 }
 
                 private void OnRootGeometryChanged(GeometryChangedEvent evt)
                 {
-                    if (_loginPanel?.resolvedStyle.display == DisplayStyle.Flex) UpdateLoginHudVisibility();
-                }
-
-                private void UpdateLoginHudVisibility()
-                {
-                    if (_hud == null || _root == null) return;
-                    var compact = _root.resolvedStyle.height < 600f;
-                    _root.EnableInClassList("compact", compact);
-                    _hud.style.display = compact ? DisplayStyle.None : DisplayStyle.Flex;
+                    _root?.EnableInClassList("compact", evt.newRect.width < 480f || evt.newRect.height < 320f);
                 }
 
                 private void SetStatus(string text) { if (_statusLabel != null) _statusLabel.text = text; }
@@ -468,7 +485,7 @@ internal static class UnityClientCodeTemplates
                     return options.UseSecurity(ConfigureTransportSecurity);
                 }
 
-                private static string NormalizePath(string path) => string.IsNullOrWhiteSpace(path) ? "" : path.StartsWith("/", StringComparison.Ordinal) ? path : "/" + path;
+                {{ClientTransportTemplates.PathHelper(spec.Transport)}}
                 private static void ConfigureTransportSecurity(TransportSecurityConfig security)
                 {
                     security.EnableCompression = false;
@@ -482,8 +499,12 @@ internal static class UnityClientCodeTemplates
                     if (local is null) return new Vector2(world.Width * 0.5f, world.Height * 0.5f);
                     var visibleHeight = Mathf.Min(world.Height, 12f);
                     var visibleWidth = Mathf.Min(world.Width, visibleHeight * arena.width / Mathf.Max(1f, arena.height));
-                    var centerX = visibleWidth >= world.Width ? world.Width * 0.5f : Mathf.Clamp(local.X, visibleWidth * 0.5f, world.Width - visibleWidth * 0.5f);
-                    var centerY = visibleHeight >= world.Height ? world.Height * 0.5f : Mathf.Clamp(local.Y, visibleHeight * 0.5f, world.Height - visibleHeight * 0.5f);
+                    // Keep the local marker and facing indicator inside the play area.
+                    var inset = 32f * visibleHeight / Mathf.Max(1f, arena.height);
+                    var halfWidth = Mathf.Max(0, visibleWidth * 0.5f - inset);
+                    var halfHeight = Mathf.Max(0, visibleHeight * 0.5f - inset);
+                    var centerX = Mathf.Clamp(local.X, halfWidth, world.Width - halfWidth);
+                    var centerY = Mathf.Clamp(local.Y, halfHeight, world.Height - halfHeight);
                     return new Vector2(centerX, centerY);
                 }
 
@@ -648,6 +669,7 @@ internal static class UnityClientCodeTemplates
     {
         return """
         #if UNITY_EDITOR
+        #nullable enable
         using System;
         using System.Collections.Generic;
         using UnityEditor;
@@ -771,6 +793,8 @@ internal static class UnityClientCodeTemplates
             {
                 return normalizedPath.IndexOf("/analyzers/", StringComparison.OrdinalIgnoreCase) >= 0
                     || normalizedPath.IndexOf(".Generator.dll", StringComparison.OrdinalIgnoreCase) >= 0
+                    || normalizedPath.EndsWith(".Generators.dll", StringComparison.OrdinalIgnoreCase)
+                    || normalizedPath.EndsWith(".SourceGeneration.dll", StringComparison.OrdinalIgnoreCase)
                     || IsKnownAnalyzerPackage(normalizedPath);
             }
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Xunit;
 using Lakona.ProjectSystem.Generation.Domain;
 using Lakona.ProjectSystem.Generation.Execution;
@@ -8,6 +9,42 @@ namespace Lakona.ProjectSystem.Tests;
 
 public sealed class UnityRestoreProcessTests
 {
+    [Fact]
+    public void Resolved_packages_follow_the_Unity_target_and_find_archives_in_fallback_folders()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var cache = folder.CreateSubdirectory("cache");
+            var path = cache.CreateSubdirectory("sample/1.2.3");
+            var archive = Path.Combine(path.FullName, "sample.1.2.3.nupkg");
+            File.WriteAllBytes(archive, []);
+            var assets = JsonSerializer.SerializeToElement(new
+            {
+                packageFolders = new Dictionary<string, object> { [folder.FullName] = new(), [cache.FullName] = new() },
+                libraries = new Dictionary<string, object> { ["Sample/1.2.3"] = new { path = "sample/1.2.3" } },
+                targets = new Dictionary<string, object>
+                {
+                    [".NETStandard,Version=v2.1"] = new Dictionary<string, object>
+                    {
+                        ["Sample/1.2.3"] = new { type = "package" },
+                        ["App/1.0.0"] = new { type = "project" }
+                    },
+                    ["net10.0"] = new Dictionary<string, object> { ["Sample/9.0.0"] = new { type = "package" } }
+                }
+            });
+
+            Assert.Equal(new UnityPackage("Sample", "1.2.3", archive), Assert.Single(UnityPackageResolver.ReadPackages(assets)));
+            File.Delete(archive);
+            var error = Assert.Throws<LakonaProjectCreationException>(() => UnityPackageResolver.ReadPackages(assets));
+            Assert.Contains("Sample/1.2.3", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -38,7 +75,7 @@ public sealed class UnityRestoreProcessTests
             new("Client/Assets/packages.config", "<packages/>"),
             new("Client/Assets/NuGet.config", "<configuration/>")
         ], [], []);
-        var restore = restorer.RestoreAsync(plan, new UnityEditorInstallation("test-editor", "", null), cancel.Token);
+        var restore = restorer.RestoreAsync(plan, new UnityRestoreInputs(new UnityEditorInstallation("test-editor", "", null), []), cancel.Token);
         try
         {
             var ready = Path.Combine(root, "child.ready");

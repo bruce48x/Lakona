@@ -630,7 +630,7 @@ and Console. For Console, the engine version field is disabled and shows an
 explanation.
 
 Hub keeps the most recently entered project name and output location in its
-user-settings draft. New forms default to Unity 2022, WebSocket, MemoryPack,
+user-settings draft. New forms default to Unity 2022, KCP, MemoryPack,
 OpenUPM NuGetForUnity packages, and in-memory Membership. PostgreSQL, Redis,
 and MySQL choices generate the matching Adapter package and connection
 configuration. Hub does not expose or generate deployment configuration.
@@ -639,9 +639,9 @@ supported version choices. The final project path and validation result remain
 visible before creation.
 
 Hub delegates creation to the same `Lakona.ProjectSystem` creator as the CLI.
-For Unity and Tuanjie this includes the compatible-editor, source-free NuGet
-restore and verification transaction; Hub does not maintain a second restore
-path. If the required editor cannot start or restore all packages, creation
+For Unity and Tuanjie, Hub passes the selected .NET SDK and editor paths.
+ProjectSystem resolves package versions with the SDK and verifies the restored
+files in a temporary editor project. If the required editor cannot start or restore all packages, creation
 reports the failure and no final project directory is published.
 
 While creation is active, Hub keeps a bounded modal progress dialog visible and

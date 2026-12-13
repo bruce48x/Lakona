@@ -568,7 +568,7 @@ public sealed partial class MainWindow : Window
                 CreationForm.SelectedClient.Id,
                 CreationForm.SelectedClientVersion?.Id);
             var result = await projectCreator.CreateAsync(
-                CreationForm.CreateRequest(clientEditorPath),
+                CreationForm.CreateRequest(clientEditorPath) with { DotNetExecutablePath = EnvironmentWorkflow.SdkExecutablePath },
                 progress,
                 windowLifetime.Token);
             navigationState.CancelCreating();

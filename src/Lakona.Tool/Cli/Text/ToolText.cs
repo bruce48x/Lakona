@@ -81,6 +81,9 @@ internal sealed class ToolText
                   --membership-provider: memory|postgres|redis|mysql（默认 memory）
                   --output <目录>（默认当前目录）、--nugetforunity-source embedded|openupm（默认 openupm）、--deploy-profile none|compose（默认 none）
 
+              lakona-tool run
+                  从生成项目的根目录构建并启动服务端，按 Ctrl+C 停止。
+
               lakona-tool server pack --runtime <RID> [--configuration <配置>] [--output <目录>] [--project <路径>] [--hotfix-project <路径>]
                   打整包：创建包含初始热更版本的自包含服务端 zip。--runtime 必填。
                   默认值：--configuration Release、--output Server/Build、--project Server/App/Server.App.csproj、--hotfix-project Server/Hotfix/Server.Hotfix.csproj。
@@ -134,6 +137,9 @@ internal sealed class ToolText
                   --membership-provider: memory|postgres|redis|mysql（預設 memory）
                   --output <目錄>（預設目前目錄）、--nugetforunity-source embedded|openupm（預設 openupm）、--deploy-profile none|compose（預設 none）
 
+              lakona-tool run
+                  從產生專案的根目錄建置並啟動伺服器，按 Ctrl+C 停止。
+
               lakona-tool server pack --runtime <RID> [--configuration <設定>] [--output <目錄>] [--project <路徑>] [--hotfix-project <路徑>]
                   打整包：建立包含初始熱更版本的自包含伺服器 zip。--runtime 必填。
                   預設值：--configuration Release、--output Server/Build、--project Server/App/Server.App.csproj、--hotfix-project Server/Hotfix/Server.Hotfix.csproj。
@@ -186,6 +192,9 @@ internal sealed class ToolText
                   --serializer: json|memorypack (default memorypack)
                   --membership-provider: memory|postgres|redis|mysql (default memory)
                   --output <directory> (default current directory), --nugetforunity-source embedded|openupm (default openupm), --deploy-profile none|compose (default none)
+
+              lakona-tool run
+                  Build and start the server from the generated project root. Press Ctrl+C to stop.
 
               lakona-tool server pack --runtime <RID> [--configuration <configuration>] [--output <directory>] [--project <path>] [--hotfix-project <path>]
                   Create a full package: a self-contained server zip with an installed initial hotfix version. --runtime is required.
@@ -403,48 +412,41 @@ internal sealed class ToolText
         return Language switch
         {
             ToolLanguage.SimplifiedChinese => isConsole
-                ? "  5) dotnet run --project \"Client/Client.csproj\" -- smoke"
+                ? "  4) dotnet run --project \"Client/Client.csproj\" -- smoke"
                 : isGodot
-                ? "  5) 在 Godot Engine 中打开 Client/"
+                ? "  4) 在 Godot Engine 中打开 Client/"
                 : isTuanjie
-                ? $"  5) 用团结引擎打开 Client/ (团结 {LakonaProjectOptionText.ToCliValue(LakonaClientEngineVersion.Tuanjie167)})"
-                : $"  5) 在 Unity Hub 中打开 Client/（Unity {clientEngineVersion}）",
+                ? $"  4) 用团结引擎打开 Client/ (团结 {LakonaProjectOptionText.ToCliValue(LakonaClientEngineVersion.Tuanjie167)})"
+                : $"  4) 在 Unity Hub 中打开 Client/（Unity {clientEngineVersion}）",
             ToolLanguage.TraditionalChinese => isConsole
-                ? "  5) dotnet run --project \"Client/Client.csproj\" -- smoke"
+                ? "  4) dotnet run --project \"Client/Client.csproj\" -- smoke"
                 : isGodot
-                ? "  5) 在 Godot Engine 中開啟 Client/"
+                ? "  4) 在 Godot Engine 中開啟 Client/"
                 : isTuanjie
-                ? $"  5) 用團結引擎開啟 Client/ (團結 {LakonaProjectOptionText.ToCliValue(LakonaClientEngineVersion.Tuanjie167)})"
-                : $"  5) 在 Unity Hub 中開啟 Client/（Unity {clientEngineVersion}）",
+                ? $"  4) 用團結引擎開啟 Client/ (團結 {LakonaProjectOptionText.ToCliValue(LakonaClientEngineVersion.Tuanjie167)})"
+                : $"  4) 在 Unity Hub 中開啟 Client/（Unity {clientEngineVersion}）",
             _ => isConsole
-                ? "  5) dotnet run --project \"Client/Client.csproj\" -- smoke"
+                ? "  4) dotnet run --project \"Client/Client.csproj\" -- smoke"
                 : isGodot
-                ? "  5) Open Client/ in Godot Engine"
+                ? "  4) Open Client/ in Godot Engine"
                 : isTuanjie
-                ? $"  5) Open Client/ in Tuanjie Engine (Tuanjie {LakonaProjectOptionText.ToCliValue(LakonaClientEngineVersion.Tuanjie167)})"
-                : $"  5) Open Client/ in Unity Hub (Unity {clientEngineVersion})"
+                ? $"  4) Open Client/ in Tuanjie Engine (Tuanjie {LakonaProjectOptionText.ToCliValue(LakonaClientEngineVersion.Tuanjie167)})"
+                : $"  4) Open Client/ in Unity Hub (Unity {clientEngineVersion})"
         };
     }
 
+    public string RunFromProjectRoot => Language switch
+    {
+        ToolLanguage.SimplifiedChinese => "请在包含 Server/Server.slnx 和 Server/App/Server.App.csproj 的项目根目录运行 lakona-tool run。",
+        ToolLanguage.TraditionalChinese => "請在包含 Server/Server.slnx 和 Server/App/Server.App.csproj 的專案根目錄執行 lakona-tool run。",
+        _ => "Run lakona-tool run from the project root containing Server/Server.slnx and Server/App/Server.App.csproj."
+    };
+
     public string CheckProjectStep => Language switch
     {
-        ToolLanguage.SimplifiedChinese => "  4) curl http://127.0.0.1:20080/_lakona/health/ready",
-        ToolLanguage.TraditionalChinese => "  4) curl http://127.0.0.1:20080/_lakona/health/ready",
-        _ => "  4) curl http://127.0.0.1:20080/_lakona/health/ready"
-    };
-
-    public string BuildSolutionStep => Language switch
-    {
-        ToolLanguage.SimplifiedChinese => "  2) dotnet build \"Server/Server.slnx\"",
-        ToolLanguage.TraditionalChinese => "  2) dotnet build \"Server/Server.slnx\"",
-        _ => "  2) dotnet build \"Server/Server.slnx\""
-    };
-
-    public string StartServerStep => Language switch
-    {
-        ToolLanguage.SimplifiedChinese => "  3) dotnet run --project \"Server/App/Server.App.csproj\" --no-build",
-        ToolLanguage.TraditionalChinese => "  3) dotnet run --project \"Server/App/Server.App.csproj\" --no-build",
-        _ => "  3) dotnet run --project \"Server/App/Server.App.csproj\" --no-build"
+        ToolLanguage.SimplifiedChinese => "  3) 在另一终端执行 curl http://127.0.0.1:20080/_lakona/health/ready",
+        ToolLanguage.TraditionalChinese => "  3) 在另一個終端機執行 curl http://127.0.0.1:20080/_lakona/health/ready",
+        _ => "  3) In another terminal, run curl http://127.0.0.1:20080/_lakona/health/ready"
     };
 
     public string GitStatusInitializedAndCommitted => Language switch

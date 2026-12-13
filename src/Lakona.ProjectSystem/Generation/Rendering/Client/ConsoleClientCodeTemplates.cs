@@ -6,11 +6,14 @@ internal static class ConsoleClientCodeTemplates
 {
     public static string RenderProgram(LakonaProjectSpec spec)
     {
-        var defaultPath = spec.Transport == TransportKind.WebSocket ? "/ws" : string.Empty;
+        var webSocket = spec.Transport == TransportKind.WebSocket;
         return $$"""
         using System;
         using Client.ClientRuntime;
         using Client.LoadScenarios;
+        using Client.Generated;
+        using Shared.Contracts.Game;
+        using System.Threading.Channels;
 
         if (args.Length == 0)
         {
@@ -30,6 +33,11 @@ internal static class ConsoleClientCodeTemplates
                     return PrintUsageAndReturnError();
             }
         }
+        catch (OperationCanceledException) when (args[0] == "smoke")
+        {
+            Console.Error.WriteLine("Smoke timed out. Check connectivity, world updates and server disconnect detection.");
+            return 3;
+        }
         catch (ArgumentException ex)
         {
             Console.Error.WriteLine(ex.Message);
@@ -45,16 +53,37 @@ internal static class ConsoleClientCodeTemplates
         static async Task<int> RunSmokeAsync(string[] args)
         {
             var settings = ParseClientSettings(args, allowLoadOptions: false);
-            await using var client = GameClientFactory.Create(settings);
-            await client.ConnectAsync();
-            var game = client.Api.Shared.Game;
-            var name = "smoke-user";
-            var reply = await game.LoginAsync(new Shared.Contracts.Game.LoginRequest { PlayerName = name });
-            if (!reply.Success) throw new InvalidOperationException(reply.Error);
-            await game.SubmitInputAsync(new Shared.Contracts.Game.PlayerInput { DirectionX = 1f });
-            var world = reply.World;
-            Console.WriteLine($"Smoke succeeded. player={reply.PlayerId} players={world.Players.Count}");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var ct = timeout.Token;
+            var run = Guid.NewGuid().ToString("N")[..8];
+            var updates = new SmokeUpdates();
+            await using var observer = GameClientFactory.Create(settings, updates);
+            var first = await JoinAsync(observer, "watch-" + run, ct);
+            await observer.Api.Shared.Game.SubmitInputAsync(new PlayerInput { DirectionX = 1f });
+            long tick;
+            long peerId;
+            await using (var peer = GameClientFactory.Create(settings))
+            {
+                var second = await JoinAsync(peer, "guest-" + run, ct);
+                peerId = second.PlayerId;
+                tick = await updates.WaitForPlayerAsync(peerId, first.World.Tick, ct);
+            }
+
+            // Check live pushes after the peer closes, then exercise the listener again.
+            tick = await updates.WaitForPlayerAsync(first.PlayerId, tick, ct, departed: peerId);
+            await using var newcomer = GameClientFactory.Create(settings);
+            var third = await JoinAsync(newcomer, "next-" + run, ct);
+            tick = await updates.WaitForPlayerAsync(third.PlayerId, tick, ct);
+            Console.WriteLine($"Smoke succeeded. player={first.PlayerId} tick={tick} joined={third.PlayerId}");
             return 0;
+        }
+
+        static async Task<LoginReply> JoinAsync(LakonaGameClient client, string name, CancellationToken ct)
+        {
+            await client.ConnectAsync(ct);
+            var reply = await client.Api.Shared.Game.LoginAsync(new LoginRequest { PlayerName = name });
+            if (!reply.Success) throw new InvalidOperationException(reply.Error);
+            return reply;
         }
 
         static async Task<int> RunLoadAsync(string[] args)
@@ -76,7 +105,7 @@ internal static class ConsoleClientCodeTemplates
         {
             var host = "127.0.0.1";
             var port = 20000;
-            var path = "{{defaultPath}}";
+            {{(webSocket ? """var path = "/ws";""" : string.Empty)}}
             for (var index = 0; index < args.Length; index++)
             {
                 switch (args[index])
@@ -87,9 +116,7 @@ internal static class ConsoleClientCodeTemplates
                     case "--port":
                         port = int.Parse(ReadValue(args, ref index, "--port"), System.Globalization.CultureInfo.InvariantCulture);
                         break;
-                    case "--path":
-                        path = ReadValue(args, ref index, "--path");
-                        break;
+                    {{(webSocket ? """case "--path": path = ReadValue(args, ref index, "--path"); break;""" : string.Empty)}}
                     case "--users":
                     case "--ramp-up":
                     case "--duration":
@@ -106,7 +133,7 @@ internal static class ConsoleClientCodeTemplates
                 }
             }
 
-            return new ConsoleClientSettings(host, port, path);
+            return new ConsoleClientSettings(host, port{{(webSocket ? ", path" : string.Empty)}});
         }
 
         static LoadCommandOptions ParseLoadOptions(string[] args)
@@ -122,7 +149,7 @@ internal static class ConsoleClientCodeTemplates
                 {
                     case "--host":
                     case "--port":
-                    case "--path":
+                    {{(webSocket ? """case "--path":""" : string.Empty)}}
                         index++;
                         break;
                     case "--users":
@@ -209,7 +236,7 @@ internal static class ConsoleClientCodeTemplates
         static void PrintUsage()
         {
             Console.Error.WriteLine("Usage:");
-            Console.Error.WriteLine("  dotnet run -- smoke [--host 127.0.0.1] [--port 20000] [--path /ws]");
+            Console.Error.WriteLine("  dotnet run -- smoke [--host 127.0.0.1] [--port 20000]{{(webSocket ? " [--path /ws]" : string.Empty)}}");
             Console.Error.WriteLine("  dotnet run -- load --users 100 --duration 5m [--ramp-up 30s] [--input-rate 10]");
         }
 
@@ -219,15 +246,34 @@ internal static class ConsoleClientCodeTemplates
             TimeSpan RampUp,
             TimeSpan Duration,
             int InputRatePerUser);
+
+        sealed class SmokeUpdates : IGameCallback
+        {
+            private readonly Channel<WorldSnapshot> _updates = Channel.CreateBounded<WorldSnapshot>(
+                new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
+
+            public void OnWorldUpdated(WorldSnapshot snapshot) => _updates.Writer.TryWrite(snapshot);
+
+            public async Task<long> WaitForPlayerAsync(long id, long after, CancellationToken ct, long? departed = null)
+            {
+                while (true)
+                {
+                    var snapshot = await _updates.Reader.ReadAsync(ct);
+                    if (snapshot.Tick > after && snapshot.Players.Any(player => player.PlayerId == id) &&
+                        (!departed.HasValue || snapshot.Players.All(player => player.PlayerId != departed.Value)))
+                        return snapshot.Tick;
+                }
+            }
+        }
         """;
     }
 
-    public static string RenderConsoleClientSettings()
+    public static string RenderConsoleClientSettings(LakonaProjectSpec spec)
     {
-        return """
+        return $$"""
         namespace Client.ClientRuntime;
 
-        public sealed record ConsoleClientSettings(string Host, int Port, string Path);
+        public sealed record ConsoleClientSettings(string Host, int Port{{(spec.Transport == TransportKind.WebSocket ? ", string Path" : string.Empty)}});
         """;
     }
 
@@ -258,7 +304,7 @@ internal static class ConsoleClientCodeTemplates
                 logging.SetMinimumLevel(LogLevel.Information);
             });
 
-            public static LakonaGameClient Create(ConsoleClientSettings settings)
+            public static LakonaGameClient Create(ConsoleClientSettings settings, IGameCallback? callback = null)
             {
                 var options = new LakonaGameClientOptions(
                     {{RenderTransportExpression(spec.Transport)}},
@@ -268,18 +314,10 @@ internal static class ConsoleClientCodeTemplates
                 };
                 return new LakonaGameClient(
                     options.UseSecurity(ConfigureTransportSecurity),
-                    new ConsoleGameCallback());
+                    callback ?? new ConsoleGameCallback());
             }
 
-            private static string NormalizePath(string path)
-            {
-                if (string.IsNullOrWhiteSpace(path))
-                {
-                    return string.Empty;
-                }
-
-                return path.StartsWith("/", StringComparison.Ordinal) ? path : "/" + path;
-            }
+            {{ClientTransportTemplates.PathHelper(spec.Transport)}}
 
             private static void ConfigureTransportSecurity(TransportSecurityConfig security)
             {

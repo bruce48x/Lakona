@@ -284,7 +284,7 @@ public sealed class GeneratedProjectGuideRendererTests
 
         var plan = builder.Build();
         var readme = Assert.Single(plan.Files, file => file.RelativePath == "README.md");
-        Assert.Contains("Server/App/    Stable server host, actor state shells, timer DTOs, configuration", readme.Content, StringComparison.Ordinal);
+        Assert.Contains("Server/App/    Stable server host, actor state shells, actor messages, configuration", readme.Content, StringComparison.Ordinal);
         Assert.Contains("Server/Hotfix/ Reloadable services, components, actor behaviors, actor startup, timer callbacks", readme.Content, StringComparison.Ordinal);
         Assert.Contains("hotfix actor startup path ensures the fixed local `GameWorldActor` exists", readme.Content, StringComparison.Ordinal);
         Assert.Contains("Killing a player awards half", readme.Content, StringComparison.Ordinal);
@@ -376,8 +376,11 @@ public sealed class GeneratedProjectGuideRendererTests
         Assert.True(hotfixBuildIndex >= 0, "Expected the generated README to include an explicit hotfix build command.");
         Assert.True(serverStartIndex >= 0, "Expected the generated README to include a server start command.");
         Assert.True(readinessIndex >= 0, "Expected the generated README to include a readiness endpoint check.");
-        Assert.True(buildIndex < hotfixBuildIndex, "Expected the generated README to build the server before hotfix output.");
-        Assert.True(hotfixBuildIndex < serverStartIndex, "Expected the generated README to build hotfix output before starting the server.");
+        var quickStart = readme.Content.IndexOf("lakona-tool run", StringComparison.Ordinal);
+        Assert.True(quickStart >= 0 && quickStart < buildIndex && buildIndex < serverStartIndex);
+        Assert.True(readinessIndex < hotfixBuildIndex);
+        Assert.Contains("Server/Hotfix/Game/GameRules.cs", readme.Content, StringComparison.Ordinal);
+        Assert.Contains("ReliablePush=false", readme.Content, StringComparison.Ordinal);
         Assert.True(serverStartIndex < readinessIndex, "Expected the generated README to start the server before checking readiness.");
     }
 

@@ -2,6 +2,9 @@ namespace Lakona.ProjectSystem;
 
 public static class LakonaProjectCreationRules
 {
+    public const LakonaTransport DefaultTransport = LakonaTransport.Kcp;
+    public const LakonaSerializer DefaultSerializer = LakonaSerializer.MemoryPack;
+
     private static readonly IReadOnlyList<LakonaClientEngineVersion> UnityVersions =
         Array.AsReadOnly<LakonaClientEngineVersion>(
         [

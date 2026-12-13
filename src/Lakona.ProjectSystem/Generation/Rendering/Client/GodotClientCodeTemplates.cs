@@ -63,7 +63,9 @@ internal static class GodotClientCodeTemplates
         var serializerUsing = RenderSerializerUsing(spec.Serializer);
         var transportExpression = RenderTransportExpression(spec.Transport);
         var serializerExpression = RenderSerializerExpression(spec.Serializer);
-        var defaultPath = spec.Transport == TransportKind.WebSocket ? "/ws" : string.Empty;
+        var pathField = spec.Transport == TransportKind.WebSocket
+            ? """[Export] private string _serverPath = "/ws";"""
+            : string.Empty;
 
         return $$"""
         using System;
@@ -96,13 +98,14 @@ internal static class GodotClientCodeTemplates
 
             [Export] private string _serverHost = "127.0.0.1";
             [Export] private int _serverPort = 20000;
-            [Export] private string _serverPath = "{{defaultPath}}";
+            {{pathField}}
 
             private LineEdit _nameField = null!;
             private Button _connectButton = null!;
             private Label _statusLabel = null!;
             private Control _loginPanel = null!;
             private Control _hud = null!;
+            private ColorRect _playerColor = null!;
             private Label _playerLabel = null!;
             private Label _scoreLabel = null!;
             private Label _healthLabel = null!;
@@ -125,20 +128,30 @@ internal static class GodotClientCodeTemplates
                 _statusLabel = GetNode<Label>("Ui/LoginPanel/VBox/Status");
                 _loginPanel = GetNode<Control>("Ui/LoginPanel");
                 _hud = GetNode<Control>("Ui/Hud");
+                _playerColor = GetNode<ColorRect>("Ui/Hud/HBox/Marker");
                 _playerLabel = GetNode<Label>("Ui/Hud/HBox/Player");
                 _scoreLabel = GetNode<Label>("Ui/Hud/HBox/Score");
-                _healthLabel = GetNode<Label>("Ui/Hud/HBox/HealthBox/Health");
-                _healthBar = GetNode<ProgressBar>("Ui/Hud/HBox/HealthBox/HealthBar");
+                _healthLabel = GetNode<Label>("Ui/Hud/HBox/Health");
+                _healthBar = GetNode<ProgressBar>("Ui/Hud/HBox/HealthBar");
                 _connectButton.Pressed += OnConnectPressed;
                 _nameField.TextSubmitted += _ => OnConnectPressed();
-                ShowLogin("Enter a name to join.");
+                Resized += LayoutArena;
+                LayoutArena();
+                ShowLogin(string.Empty);
                 if (IsHeadlessSmokeEnabled()) _ = RunHeadlessSmokeAsync();
+            }
+
+            private void LayoutArena()
+            {
+                _loginPanel.Size = new Vector2(MathF.Min(316f, Size.X * 0.84f), _loginPanel.Size.Y);
+                _playerLabel.Visible = Size.X >= 480f;
+                QueueRedraw();
             }
 
             public override void _Process(double delta)
             {
                 if (_exiting) return;
-                if (_client is null || _loginPending) { QueueRedraw(); return; }
+                if (_client is null || _loginPending) return;
                 if (_client.TryConsumeLatestSnapshot(out var snapshot)) ApplyWorldSnapshot(snapshot);
                 if (_client.ConsumeDisconnected())
                 {
@@ -147,7 +160,6 @@ internal static class GodotClientCodeTemplates
                     return;
                 }
 
-                RefreshHud();
                 var now = Time.GetTicksMsec() / 1000.0;
                 var hadHitEffects = _hitEffects.Count > 0;
                 _hitEffects.RemoveAll(effect => effect.ExpiresAt <= now);
@@ -167,7 +179,9 @@ internal static class GodotClientCodeTemplates
             public override void _Draw()
             {
                 var size = GetViewportRect().Size;
-                var arena = new Rect2(Vector2.Zero, size);
+                var top = _hud.Visible ? _hud.Size.Y : 0f;
+                if (size.X < 1f || size.Y <= top + 1f) return;
+                var arena = new Rect2(0, top, size.X, size.Y - top);
                 DrawArenaBackdrop(arena);
                 if (_world is null || _localPlayerId == 0)
                 {
@@ -181,7 +195,7 @@ internal static class GodotClientCodeTemplates
                     var direction = new Vector2(bullet.DirectionX, -bullet.DirectionY);
                     if (direction.LengthSquared() < 0.001f) direction = Vector2.Right;
                     direction = direction.Normalized();
-                    DrawLine(point - direction * 12f, point + direction * 4f, new Color("bee31c"), 3f);
+                    DrawLine(point - direction * 12f, point + direction * 4f, new Color("59f6c5"), 3f, antialiased: true);
                 }
                 foreach (var monster in _world.Monsters)
                 {
@@ -194,9 +208,9 @@ internal static class GodotClientCodeTemplates
                     var point = WorldToScreen(arena, player.X, player.Y);
                     var color = PlayerColor(player.PlayerId);
                     var direction = new Vector2(player.DirectionX, -player.DirectionY);
-                    if (player.PlayerId == _localPlayerId) DrawArc(point, 21f, 0f, MathF.Tau, 40, new Color("bee31c"), 3f);
+                    if (player.PlayerId == _localPlayerId) DrawArc(point, 25f, 0f, MathF.Tau, 40, new Color("59f6c5"), 3f, antialiased: true);
                     DrawAgent(point, player.IsAlive ? color : new Color(color, 0.35f), direction, player.IsAlive ? 14f : 9f);
-                    DrawSegmentedHealth(point + new Vector2(0f, -26f), 42f, player.Health, player.MaxHealth, color);
+                    if (player.PlayerId != _localPlayerId) DrawSegmentedHealth(point + new Vector2(0f, -26f), 42f, player.Health, player.MaxHealth, color);
                 }
 
                 var now = Time.GetTicksMsec() / 1000.0;
@@ -205,32 +219,26 @@ internal static class GodotClientCodeTemplates
                     var remaining = effect.ExpiresAt - now;
                     var progress = 1.0 - remaining / HitEffectDuration;
                     var alpha = (float)Math.Clamp(remaining / HitEffectDuration, 0.0, 1.0);
-                    DrawArc(WorldToScreen(arena, effect.X, effect.Y), (float)(16.0 + 14.0 * progress), 0f, MathF.Tau, 40, new Color(1f, 0.8f, 0.12f, alpha), 3f);
+                    DrawArc(WorldToScreen(arena, effect.X, effect.Y), (float)(16.0 + 14.0 * progress), 0f, MathF.Tau, 40, new Color(1f, 0.8f, 0.12f, alpha), 3f, antialiased: true);
                 }
             }
 
             private void DrawArenaBackdrop(Rect2 arena)
             {
-                DrawRect(arena, new Color("0c0e0e"));
-                var spacing = 48f;
-                var origin = arena.Position;
-                var center = arena.GetCenter();
-                var radius = MathF.Min(arena.Size.X, arena.Size.Y) * 0.43f;
-                if (_world is not null && _localPlayerId != 0)
-                {
-                    // Ground markings share the entity transform, including camera clamping.
-                    origin = WorldToScreen(arena, 0f, 0f);
-                    var unit = WorldToScreen(arena, 1f, 0f);
-                    spacing = unit.X - origin.X;
-                    center = WorldToScreen(arena, _world.Width * 0.5f, _world.Height * 0.5f);
-                    radius = MathF.Min(_world.Width, _world.Height) * spacing * 0.43f;
-                }
+                DrawRect(arena, new Color("0a121d"));
+                if (_world is null || _localPlayerId == 0) return;
+                // Ground markings share the entity transform, including camera clamping.
+                var origin = WorldToScreen(arena, 0f, 0f);
+                var unit = WorldToScreen(arena, 1f, 0f);
+                var spacing = unit.X - origin.X;
+                var center = WorldToScreen(arena, _world.Width * 0.5f, _world.Height * 0.5f);
+                var radius = MathF.Min(_world.Width, _world.Height) * spacing * 0.43f;
                 var firstX = arena.Position.X + ((origin.X - arena.Position.X) % spacing + spacing) % spacing;
                 var firstY = arena.Position.Y + ((origin.Y - arena.Position.Y) % spacing + spacing) % spacing;
                 for (var x = firstX; x < arena.End.X; x += spacing) DrawLine(new Vector2(x, arena.Position.Y), new Vector2(x, arena.End.Y), new Color(1f, 1f, 1f, 0.035f));
                 for (var y = firstY; y < arena.End.Y; y += spacing) DrawLine(new Vector2(arena.Position.X, y), new Vector2(arena.End.X, y), new Color(1f, 1f, 1f, 0.035f));
-                DrawArc(center, radius, 0f, MathF.Tau, 96, new Color(1f, 1f, 1f, 0.13f), 8f);
-                DrawArc(center, radius * 0.58f, 0f, MathF.Tau, 72, new Color(1f, 1f, 1f, 0.1f), 4f);
+                DrawArc(center, radius, 0f, MathF.Tau, 96, new Color(1f, 1f, 1f, 0.13f), 8f, antialiased: true);
+                DrawArc(center, radius * 0.58f, 0f, MathF.Tau, 72, new Color(1f, 1f, 1f, 0.1f), 4f, antialiased: true);
                 DrawLine(new Vector2(center.X, center.Y - radius), new Vector2(center.X, center.Y - radius * 0.72f), new Color(1f, 1f, 1f, 0.16f), 4f);
                 DrawLine(new Vector2(center.X, center.Y + radius * 0.72f), new Vector2(center.X, center.Y + radius), new Color(1f, 1f, 1f, 0.16f), 4f);
                 DrawLine(new Vector2(center.X - radius, center.Y), new Vector2(center.X - radius * 0.72f, center.Y), new Color(1f, 1f, 1f, 0.16f), 4f);
@@ -239,23 +247,50 @@ internal static class GodotClientCodeTemplates
 
             private void DrawDemoBattle(Rect2 arena)
             {
-                var lime = new Color("bee31c");
-                var coral = new Color("ff4c40");
-                DrawAgent(new Vector2(arena.Size.X * 0.18f, arena.Size.Y * 0.2f), lime, new Vector2(0.9f, 0.35f), 17f);
-                DrawAgent(new Vector2(arena.Size.X * 0.13f, arena.Size.Y * 0.62f), coral, new Vector2(0.95f, 0.2f), 15f);
-                DrawAgent(new Vector2(arena.Size.X * 0.84f, arena.Size.Y * 0.16f), coral, new Vector2(-0.9f, 0.35f), 17f);
-                DrawAgent(new Vector2(arena.Size.X * 0.88f, arena.Size.Y * 0.58f), lime, new Vector2(-0.9f, -0.2f), 15f);
-                DrawSegmentedHealth(new Vector2(arena.Size.X * 0.18f, arena.Size.Y * 0.2f - 30f), 48f, 4, 5, lime);
-                DrawSegmentedHealth(new Vector2(arena.Size.X * 0.84f, arena.Size.Y * 0.16f - 30f), 48f, 3, 5, coral);
-                DrawLine(new Vector2(arena.Size.X * 0.21f, arena.Size.Y * 0.22f), new Vector2(arena.Size.X * 0.29f, arena.Size.Y * 0.27f), lime, 4f);
-                DrawLine(new Vector2(arena.Size.X * 0.79f, arena.Size.Y * 0.2f), new Vector2(arena.Size.X * 0.72f, arena.Size.Y * 0.27f), coral, 4f);
+                var width = arena.Size.X;
+                var height = arena.Size.Y;
+                var mint = new Color(0.35f, 0.965f, 0.77f);
+                var coral = new Color(1f, 0.37f, 0.32f);
+                var grid = new Color(0.47f, 0.74f, 1f, 0.07f);
+                for (var x = 0f; x < width; x += 40f) DrawLine(new Vector2(x, 0), new Vector2(x, height), grid, 1f, antialiased: true);
+                for (var y = 0f; y < height; y += 40f) DrawLine(new Vector2(0, y), new Vector2(width, y), grid, 1f, antialiased: true);
+                if (width < 680f) return;
+                var center = new Vector2(width * 0.755f, height * 0.49f);
+                var radius = MathF.Min(width * 0.212f, height * 0.39f);
+                var scale = radius / 170f;
+                for (var i = 1; i <= 4; i++)
+                {
+                    var ring = radius * i / 4f;
+                    DrawCircle(center, ring, new Color(0.1f, 0.65f, 0.7f, 0.036f), antialiased: true);
+                    DrawArc(center, ring, 0f, MathF.Tau, 96, new Color(0.35f, 0.965f, 0.77f, 0.13f), 1f, antialiased: true);
+                }
+                for (var i = 0; i < 60; i++)
+                {
+                    var angle = i * MathF.PI / 30f;
+                    var axis = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+                    DrawLine(center + axis * radius, center + axis * (radius + (i % 5 == 0 ? 9 : 3)), new Color(0.4f, 0.86f, 0.84f, 0.42f), 2f, antialiased: true);
+                }
+                var aim = new Vector2(0.8f, -0.6f);
+                var hero = center - aim * (radius * 0.25f);
+                var enemy = center + aim * (radius * 0.78f);
+                DrawCircle(hero, 40f * scale, new Color(0.35f, 0.965f, 0.77f, 0.1f), antialiased: true);
+                DrawAgent(hero, mint, aim, 24f * scale);
+                DrawAgent(enemy, coral, -aim, 15f * scale);
+                DrawAgent(center + new Vector2(-0.68f, -0.44f) * radius, coral, new Vector2(1, 1), 11f * scale);
+                DrawAgent(center + new Vector2(0.55f, 0.57f) * radius, coral, new Vector2(-1, -0.55f), 12f * scale);
+                for (var i = 0; i < 3; i++)
+                {
+                    var trail = hero + aim * ((61f + 24f * i) * scale);
+                    DrawLine(trail, trail + aim * 12f * scale, mint, 4f, antialiased: true);
+                }
+                DrawSegmentedHealth(enemy - new Vector2(0f, 30f * scale), 42f * scale, 3, 5, coral);
             }
 
             private void DrawAgent(Vector2 point, Color color, Vector2 direction, float radius)
             {
-                DrawArc(point, radius + 6f, 0f, MathF.Tau, 36, color, 3f);
-                DrawCircle(point, radius, color);
-                if (direction.LengthSquared() > 0.001f) DrawLine(point, point + direction.Normalized() * (radius + 18f), color, 4f);
+                DrawArc(point, radius + 6f, 0f, MathF.Tau, 36, color, 3f, antialiased: true);
+                DrawCircle(point, radius, color, antialiased: true);
+                if (direction.LengthSquared() > 0.001f) DrawLine(point, point + direction.Normalized() * (radius + 18f), color, 4f, antialiased: true);
             }
 
             private void DrawSegmentedHealth(Vector2 center, float width, int health, int maxHealth, Color color)
@@ -293,6 +328,7 @@ internal static class GodotClientCodeTemplates
                     }
                 }
                 _world = snapshot;
+                RefreshHud();
                 QueueRedraw();
             }
 
@@ -331,9 +367,7 @@ internal static class GodotClientCodeTemplates
                     _localPlayerId = reply.PlayerId;
                     _world = reply.World;
                     _hitEffects.Clear();
-                    _loginPanel.Visible = false;
-                    _hud.Visible = GetViewportRect().Size.Y >= 600.0f;
-                    QueueRedraw();
+                    ShowGame();
                 }
                 catch (Exception ex)
                 {
@@ -345,7 +379,7 @@ internal static class GodotClientCodeTemplates
                     {
                         _loginPending = false;
                         _connectButton.Disabled = false;
-                        _connectButton.Text = "PLAY NOW";
+                        _connectButton.Text = "PLAY";
                         if (_localPlayerId == 0) await DisposeClientAsync();
                     }
                 }
@@ -412,10 +446,19 @@ internal static class GodotClientCodeTemplates
             {
                 var player = _world?.Players.Find(value => value.PlayerId == _localPlayerId);
                 if (player is null) return;
-                _playerLabel.Text = $"{player.Name.ToUpperInvariant()}  #{player.PlayerId:00}";
+                _playerLabel.Text = player.Name;
                 _scoreLabel.Text = $"SCORE {player.Score}";
-                _healthLabel.Text = player.IsAlive ? $"HEALTH {player.Health} / {player.MaxHealth}" : $"RESPAWN {player.RespawnSeconds:0.0}s";
+                _healthLabel.Text = player.IsAlive ? $"{player.Health} / {player.MaxHealth} HP" : $"RESPAWN {player.RespawnSeconds:0.0}s";
                 _healthBar.Value = player.IsAlive ? 100.0 * player.Health / Math.Max(1, player.MaxHealth) : 0.0;
+            }
+
+            private void ShowGame()
+            {
+                _loginPanel.Visible = false;
+                _hud.Visible = true;
+                _playerColor.Color = PlayerColor(_localPlayerId);
+                RefreshHud();
+                QueueRedraw();
             }
 
             private void ShowLogin(string status)
@@ -424,14 +467,7 @@ internal static class GodotClientCodeTemplates
                 _world = null;
                 _hitEffects.Clear();
                 if (IsInstanceValid(_loginPanel)) _loginPanel.Visible = true;
-                if (IsInstanceValid(_hud))
-                {
-                    _hud.Visible = true;
-                    _playerLabel.Text = "LAKONA_01";
-                    _scoreLabel.Text = "SCORE 12,540";
-                    _healthLabel.Text = "HEALTH 100 / 100";
-                    _healthBar.Value = 100.0;
-                }
+                if (IsInstanceValid(_hud)) _hud.Visible = false;
                 if (IsInstanceValid(_statusLabel)) _statusLabel.Text = status;
                 QueueRedraw();
             }
@@ -442,8 +478,12 @@ internal static class GodotClientCodeTemplates
                 if (local is null) return new Vector2(_world.Width * 0.5f, _world.Height * 0.5f);
                 var visibleHeight = MathF.Min(_world.Height, 12f);
                 var visibleWidth = MathF.Min(_world.Width, visibleHeight * arena.Size.X / MathF.Max(1f, arena.Size.Y));
-                var centerX = visibleWidth >= _world.Width ? _world.Width * 0.5f : Math.Clamp(local.X, visibleWidth * 0.5f, _world.Width - visibleWidth * 0.5f);
-                var centerY = visibleHeight >= _world.Height ? _world.Height * 0.5f : Math.Clamp(local.Y, visibleHeight * 0.5f, _world.Height - visibleHeight * 0.5f);
+                // Keep the local marker and facing indicator inside the play area.
+                var inset = 32f * visibleHeight / MathF.Max(1f, arena.Size.Y);
+                var halfWidth = MathF.Max(0, visibleWidth * 0.5f - inset);
+                var halfHeight = MathF.Max(0, visibleHeight * 0.5f - inset);
+                var centerX = Math.Clamp(local.X, halfWidth, _world.Width - halfWidth);
+                var centerY = Math.Clamp(local.Y, halfHeight, _world.Height - halfHeight);
                 return new Vector2(centerX, centerY);
             }
 
@@ -475,7 +515,7 @@ internal static class GodotClientCodeTemplates
                 };
                 return options.UseSecurity(ConfigureTransportSecurity);
             }
-            private static string NormalizePath(string path) => string.IsNullOrWhiteSpace(path) ? "" : path.StartsWith("/", StringComparison.Ordinal) ? path : "/" + path;
+            {{ClientTransportTemplates.PathHelper(spec.Transport)}}
             private static void ConfigureTransportSecurity(TransportSecurityConfig security) { security.EnableCompression = false; security.EnableEncryption = false; security.EncryptionKeyBase64 = null; }
 
             private bool IsCurrentConnection(CancellationTokenSource lifetime)

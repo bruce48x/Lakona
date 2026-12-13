@@ -19,25 +19,26 @@ internal sealed class LakonaProjectGenerator(
         IProgress<LakonaProjectCreationProgress>? progress,
         CancellationToken cancellationToken)
     {
-        UnityEditorInstallation? editor = null;
+        UnityRestoreInputs? inputs = null;
         if (ClientEnginePolicy.IsUnityCompatible(spec.ClientEngine))
         {
             progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.RestoringClientDependencies));
             if (unityDependencyRestorer is not null)
             {
-                editor = await unityDependencyRestorer.ResolveEditorAsync(spec, cancellationToken).ConfigureAwait(false);
+                inputs = await unityDependencyRestorer.PrepareAsync(spec, cancellationToken).ConfigureAwait(false);
                 spec = spec with
                 {
-                    ClientEditorVersion = editor.Version,
-                    ClientEditorRevision = editor.Revision
+                    ClientEditorVersion = inputs.Editor.Version,
+                    ClientEditorRevision = inputs.Editor.Revision,
+                    UnityPackages = inputs.Packages
                 };
             }
         }
 
         var plan = planBuilder.Build(spec);
-        using var restoredDependencies = unityDependencyRestorer is null || editor is null
+        using var restoredDependencies = unityDependencyRestorer is null || inputs is null
             ? null
-            : await unityDependencyRestorer.RestoreAsync(plan, editor, cancellationToken).ConfigureAwait(false);
+            : await unityDependencyRestorer.RestoreAsync(plan, inputs, cancellationToken).ConfigureAwait(false);
         progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.WritingProject));
         await executor.ExecuteAsync(plan, restoredDependencies?.RootPath, cancellationToken).ConfigureAwait(false);
 

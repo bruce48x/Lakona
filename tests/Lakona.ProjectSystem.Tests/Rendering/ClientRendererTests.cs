@@ -120,14 +120,20 @@ public sealed class ClientRendererTests
             Assert.Contains(playerMap.GetProperty("actions").EnumerateArray(), action => action.GetProperty("name").GetString() == "Move");
         }
         AssertPath(plan, "Client/Assets/Input/LakonaInputActions.inputactions.meta");
+        Assert.Contains("NuGetForUnity", AssertPath(plan, "Client/Assets/packages.config.meta").Content, StringComparison.Ordinal);
+        Assert.Contains("NuGetForUnity", AssertPath(plan, "Client/Assets/NuGet.config.meta").Content, StringComparison.Ordinal);
         Assert.Contains("name=\"login-panel\"", AssertPath(plan, "Client/Assets/UI/Game.uxml").Content, StringComparison.Ordinal);
         Assert.Contains("name=\"hud\"", AssertPath(plan, "Client/Assets/UI/Game.uxml").Content, StringComparison.Ordinal);
         Assert.Contains("name=\"health-fill\"", AssertPath(plan, "Client/Assets/UI/Game.uxml").Content, StringComparison.Ordinal);
         var style = AssertPath(plan, "Client/Assets/UI/Game.uss").Content;
         Assert.Contains(".name-field .unity-text-field__input", style, StringComparison.Ordinal);
         Assert.Contains(".title-primary", style, StringComparison.Ordinal);
-        Assert.Contains("background-color: rgb(190, 226, 28)", style, StringComparison.Ordinal);
-        Assert.Contains("background-color: rgb(255, 76, 64)", style, StringComparison.Ordinal);
+        var ui = System.Xml.Linq.XDocument.Parse(AssertPath(plan, "Client/Assets/UI/Game.uxml").Content);
+        var hud = ui.Descendants().Single(node => (string?)node.Attribute("name") == "hud");
+        var arena = ui.Descendants().Single(node => (string?)node.Attribute("name") == "arena-view");
+        Assert.Same(hud.Parent, arena.Parent);
+        Assert.True(System.Xml.Linq.XNode.DocumentOrderComparer.Compare(hud, arena) < 0);
+        Assert.DoesNotContain("12,540", ui.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(plan.Files, file => IsExternalArt(file.RelativePath));
         Assert.DoesNotContain(plan.Files, file => file.RelativePath.Contains("Chat", StringComparison.Ordinal));
         Assert.DoesNotContain(plan.Files, file => file.Content.Contains("Chat", StringComparison.Ordinal));
@@ -183,22 +189,8 @@ public sealed class ClientRendererTests
         Assert.Contains("[node name=\"Hud\"", scene, StringComparison.Ordinal);
         Assert.Contains("res://Scripts/Game/GameScene.cs", scene, StringComparison.Ordinal);
         Assert.DoesNotContain("ext_resource type=\"Script\" uid=", scene, StringComparison.Ordinal);
-        Assert.Contains(
-            """
-            [node name="Action" type="HBoxContainer" parent="Ui/LoginPanel/VBox"]
-            custom_minimum_size = Vector2(700, 76)
-            layout_mode = 2
-            size_flags_horizontal = 4
-            """,
-            scene,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            """
-            [node name="Name" type="LineEdit" parent="Ui/LoginPanel/VBox/Action"]
-            custom_minimum_size = Vector2(460, 76)
-            """,
-            scene,
-            StringComparison.Ordinal);
+        Assert.DoesNotContain("12,540", scene, StringComparison.Ordinal);
+        Assert.DoesNotContain("ONLINE", scene, StringComparison.Ordinal);
 
         var code = AssertPath(plan, "Client/Scripts/Game/GameScene.cs").Content;
         AssertValidCSharp(code, LanguageVersion.Latest);
@@ -229,7 +221,6 @@ public sealed class ClientRendererTests
         Assert.Contains("new WsTransport", code, StringComparison.Ordinal);
         Assert.Contains("new JsonRpcSerializer()", code, StringComparison.Ordinal);
         Assert.Contains("2166136261", code, StringComparison.Ordinal);
-        Assert.Contains("ArenaInput/colors/font_color = Color(0.957, 0.945, 0.886, 1)", AssertPath(plan, "Client/Theme/LakonaTheme.tres").Content, StringComparison.Ordinal);
         Assert.Contains("ArenaInput/base_type = \"LineEdit\"", AssertPath(plan, "Client/Theme/LakonaTheme.tres").Content, StringComparison.Ordinal);
         Assert.Contains("ArenaButton/base_type = \"Button\"", AssertPath(plan, "Client/Theme/LakonaTheme.tres").Content, StringComparison.Ordinal);
         Assert.Contains("ArenaHud/base_type = \"PanelContainer\"", AssertPath(plan, "Client/Theme/LakonaTheme.tres").Content, StringComparison.Ordinal);
@@ -556,7 +547,8 @@ public sealed class ClientRendererTests
                     var play = scene.get_node("Ui/LoginPanel/VBox/Action/Play")
                     var field = scene.get_node("Ui/LoginPanel/VBox/Action/Name")
                     var hud = scene.get_node("Ui/Hud")
-                    for size in [Vector2i(800, 600), Vector2i(1200, 800), Vector2i(1600, 900)]:
+                    require(not hud.visible, "The login screen must not show combat statistics")
+                    for size in [Vector2i(480, 320), Vector2i(800, 600), Vector2i(1200, 800), Vector2i(1600, 900)]:
                         root.size = size
                         hud.show()
                         await process_frame
@@ -564,26 +556,22 @@ public sealed class ClientRendererTests
                         var viewport = Rect2(Vector2.ZERO, Vector2(size))
                         var action = field.get_global_rect().merge(play.get_global_rect())
                         require(viewport.encloses(action), "Login action outside viewport %s: %s" % [size, action])
-                        require(abs(action.get_center().x - size.x / 2.0) < 1, "Login action must be centered")
-                        require(abs(field.get_global_rect().end.x - play.get_global_rect().position.x) < 1, "Input and play button must join")
+                        require(field.get_global_rect().end.x <= play.get_global_rect().position.x, "Input must not overlap Play")
                         require(viewport.encloses(hud.get_global_rect()), "HUD outside viewport %s" % size)
-                        require(abs(hud.size.x - size.x * 0.8) < 1, "HUD must leave room beside combat")
-                        require(abs(hud.size.y - 72) < 1, "HUD must remain compact")
-                        require(abs(hud.get_theme_stylebox("panel").bg_color.a - 0.78) < 0.01, "HUD background must reveal the arena")
+                        require(hud.position.y == 0 and hud.size.y <= 40, "Keep HUD inside the top strip")
                         for child in scene.get_node("Ui/Hud/HBox").get_children():
                             require(hud.get_global_rect().encloses(child.get_global_rect()), "HUD content overflow: " + child.name)
                         for state in ["normal", "hover", "pressed", "disabled"]:
                             var color = play.get_theme_stylebox(state).bg_color
-                            require(color.r > 0.9 and color.g < 0.45, "Play must use coral arena style: " + state)
-                        require(field.get_theme_color("font_color").r > 0.9, "Input must use cream arena text")
-                        require(hud.get_theme_stylebox("panel").border_color.r > 0.7, "HUD must use lime arena border")
+                            require(color.g > 0.9 and color.r < 0.65, "Play button needs high contrast in " + state)
+                        require(field.get_theme_color("font_color").r > 0.9, "Input should remain legible")
                         var before = play.get_global_rect()
                         play.disabled = true
                         play.text = "CONNECTING..."
                         await process_frame
                         await process_frame
                         require(play.get_global_rect() == before, "Connecting must not shift button")
-                        play.text = "PLAY NOW"
+                        play.text = "PLAY"
                         play.disabled = false
                         print("Checked arena UI at ", size)
                     for failure in failures:

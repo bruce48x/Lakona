@@ -37,6 +37,7 @@ internal sealed class CliApplication
                 "help" or "--help" or "-h" => HelpResult(),
                 "version" or "--version" => VersionResult(),
                 "new" or "init" => await NewAsync(args.Skip(1).ToArray()).ConfigureAwait(false),
+                "run" => await new RunProjectCommand(text).RunAsync(args[1..], Environment.CurrentDirectory).ConfigureAwait(false),
                 "hotfix" => await new HotfixCommand(terminal).RunAsync(args.Skip(1).ToArray(), CancellationToken.None).ConfigureAwait(false),
                 "server" => await new ServerCommand(terminal).RunAsync(args.Skip(1).ToArray(), CancellationToken.None).ConfigureAwait(false),
                 _ => UnknownCommand(args[0])

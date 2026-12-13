@@ -17,86 +17,73 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
         return $$"""
         # {{spec.Name}}
 
-        ## Project Overview
+        Run a server-authoritative arena with a {{EngineDescription(spec)}}.
+        The server simulates movement and combat at 20 Hz.
 
-        This is a generated Lakona.Game project with server host, shared contracts,
-        {{EngineDescription(spec)}}, local cluster defaults, hotfixable rules,
-        reliable business push, and a generated server-authoritative arena game.
+        ## 1. Start the server
 
-        ## Generated Options
+        {{MembershipSetup(spec.MembershipProvider)}}
 
-        {{RenderGeneratedOptions(spec)}}
+        From this directory, run the following command and leave the terminal open.
 
-        ## Build And Run
+        ```powershell
+        lakona-tool run
+        ```
 
-        Build the generated server first, refresh the development hotfix output,
-        then run the server. The generated health endpoint reports live and ready
-        status over HTTP.
-
-        Build the generated server:
+        The equivalent SDK commands build the full solution once and start the host.
 
         ```powershell
         dotnet build "Server/Server.slnx"
-        ```
-
-        Refresh the development hotfix output after changing `Shared/` or `Server/Hotfix/`:
-
-        ```powershell
-        dotnet build "Server/Hotfix/Server.Hotfix.csproj"
-        ```
-
-        Run the server:
-
-        ```powershell
         dotnet run --project "Server/App/Server.App.csproj" --no-build
         ```
 
-        Check readiness from another terminal:
+        In a second terminal, check readiness before connecting.
 
         ```powershell
         Invoke-RestMethod http://127.0.0.1:20080/_lakona/health/ready
         ```
 
         {{ListenerSentence(spec.Transport)}}
+        {{(spec.Transport == TransportKind.Kcp
+            ? $"\nKCP uses UDP. Local runs use RPC keepalive to detect silent clients. When starting a published server directly, pass `{string.Join(' ', spec.ServerRunArguments)}` to enable the same checks."
+            : "")}}
+
+        ## 2. Try the arena
 
         {{ClientStartupSentence(spec.ClientEngine)}}
+
+        ## 3. Try a live change
+
+        With the server running, change `PlayerSpeed` from `5f` to `8f` in
+        [GameRules.cs](Server/Hotfix/Game/GameRules.cs). Rebuild only Hotfix.
+
+        ```powershell
+        dotnet build "Server/Hotfix/Server.Hotfix.csproj"
+        ```
+
+        `Lakona:Hotfix:DebugWatcher=On` watches `reload.signal`. Check the server
+        log for activation and move again. Restore `5f` and rebuild to undo the change.
+        Changes to `Shared/` contracts or `Server/App/` state require a full rebuild
+        and restart.
 
         ## Project Structure
 
         ```txt
         Shared/        Contracts, DTOs, RPC service interfaces, callback contracts
-        Server/App/    Stable server host, actor state shells, timer DTOs, configuration
+        Server/App/    Stable server host, actor state shells, actor messages, configuration
         Server/Hotfix/ Reloadable services, components, actor behaviors, actor startup, timer callbacks
         Client/        Generated client for the selected engine
         {{(spec.DeploymentProfile == DeploymentProfile.Compose ? "ops/           Deployment support files for the compose profile" : "")}}
         ```
 
-        ## Where To Edit
+        - Edit `Shared/Contracts/` for the RPC and callback contracts.
+        - Edit `Server/App/appsettings.json` for listener, logging and session options.
+        - Edit `Server/Hotfix/` for the login service, world simulation and gameplay rules.
+        - Edit `Client/` for the input and presentation.
 
-        - Edit `Shared/Contracts/` for RPC contracts, callback contracts, reliable push
-          DTOs, and named contract ids.
-        - Edit `Server/App/` for stable actor state shells, timer/request DTOs, host
-            metadata and optional `[ComponentState]` data/resource holders.
-        - Edit `Server/Hotfix/` for replaceable services, actor behaviors, lifecycle
-          reactions, `[HotfixComponent]` helpers, actor startup, and timer callbacks.
-            A component's optional `[ComponentConfigureServices]` public static void
-            method takes `IServiceCollection, IConfiguration` and registers node-owned
-            resources before root Build, filtered by its NodeRole. Use closed stable
-            types and unkeyed singleton types/factories. Root DI creates factory
-            resources once and drops Hotfix delegates; registration edits require restart.
-          ComponentStart/ComponentStop run on first activation/final shutdown;
-          ordinary reload preserves injected State and replaces logic only. Use
-          concrete component injection, and Actor + Behavior for timers/background work.
-          Custom App dependencies injected into a component must be concrete marked
-          ComponentState; keep State data-only, with basic initialization and mechanical
-          disposal. Framework services, generated ActorAccess and third-party clients
-          remain valid dependencies. Move ordinary State methods into Hotfix.
-          Ordinary non-static classes here must declare a Hotfix role. Business
-          exceptions deriving from `System.Exception` need no role or component
-          registration. Pure static policy classes may remain here without static
-          fields (except constants), auto-properties, or events. Keep data types
-          in `Server/App/` or `Shared/`.
-        - Edit `Client/` for the selected client UI and client-side session flow.
+        ## Generated Options
+
+        {{RenderGeneratedOptions(spec)}}
 
         ## Agent Skills
 
@@ -106,18 +93,10 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
 
         ## Runtime Model
 
-        The generated project demonstrates one vertical slice:
-
-        ```txt
-        client connect
-          -> framework handshake
-          -> client login RPC
-          -> generated hotfix-backed service binding
-          -> current Server/Hotfix service implementation
-          -> actor-owned in-memory game world
-          -> periodic authoritative simulation
-          -> server-pushed world snapshots resolved through the current game session
-        ```
+        Clients submit direction after login and receive server-pushed world snapshots.
+        Each snapshot replaces its predecessor. The arena endpoint uses `ReliablePush=false`
+        to skip application-level replay. Use an endpoint with reliable push enabled for
+        business events that must survive a reconnect.
 
         The hotfix actor startup path ensures the fixed local `GameWorldActor` exists
         before login or input RPC asks it for work. The actor owns all mutable player,
@@ -128,26 +107,16 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
 
         - Enter a player name. A new name receives a new server-assigned `PlayerId`;
           an offline existing name restores its in-memory state; an online name is rejected.
-        - Move with WASD, the arrow keys, or a gamepad left stick. The client sends
-          direction only and the server computes movement.
         - Players automatically fire in their last movement direction every 0.5 seconds.
-        - A green monster spawns every 3 seconds, chases the nearest living online player,
+        - A monster spawns every 3 seconds, chases the nearest living online player,
           and deals contact damage with a cooldown.
         - Killing a monster awards 10 points. Killing a player awards half of the victim's
           pre-death score, rounded up; the victim keeps the same rounded half.
-        - Dead players respawn after 5 seconds. Disconnects disappear immediately while
-          their state remains available for same-name reconnects.
+        - Dead players respawn after 5 seconds. When the server detects a disconnect,
+          it hides the player and retains their state for the session resume window
+          (60 seconds by default). Session expiry removes unclaimed player state.
+        - With no connected players the world clock pauses until the next login or resume.
         - {{ProceduralArtSentence(spec.ClientEngine)}}
-
-        Cluster, hotfix, and reliable push are part of the generated default model.
-
-        `Server/App/appsettings.json` intentionally contains only compact source
-        values. Its `Lakona:Hotfix:DebugWatcher=On` setting makes local
-        `Server/Hotfix` rebuilds reload through `reload.signal`.
-
-        Liveness is available at `http://127.0.0.1:20080/_lakona/health/live`.
-        Readiness is available at `http://127.0.0.1:20080/_lakona/health/ready`
-        and includes guardrail diagnostics when startup state is not ready.
 
         ## Actor Call Model
 
@@ -158,21 +127,6 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
         Public instance methods in sealed partial `[HotfixBehaviorOf]` classes are the actor
         API. Stable `Server/App` code owns actor state and DTOs; replaceable
         `Server/Hotfix` code owns behavior.
-
-        ```csharp
-        [HotfixBehaviorOf(typeof(GameWorldActor))]
-        internal sealed partial class GameWorldBehavior
-        {
-            public ValueTask<LoginReply> LoginAsync(
-                GameWorldActor self,
-                GameLoginRequest request)
-            {
-                _ = self;
-                _ = request;
-                return new ValueTask<LoginReply>(new LoginReply());
-            }
-        }
-        ```
 
         ```csharp
         public GameService(ActorAccess actors, ILakonaGameServer gameServer)
@@ -200,15 +154,6 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
         ## Client Notes
 
         {{ClientNotes(spec.ClientEngine)}}
-
-        ## Configuration
-
-        Server runtime configuration lives in `Server/App/appsettings.json`.
-
-        {{MembershipSetup(spec.MembershipProvider)}}
-
-        Deployment-specific production configuration should be kept outside the generated
-        defaults.
 
         ## Tooling
 
@@ -326,11 +271,17 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
     private static string ClientStartupSentence(ClientEngine engine) => engine switch
     {
         ClientEngine.Unity or ClientEngine.Tuanjie =>
-            "Open the Unity-compatible project at Client/ and run the generated Game scene.",
+            "Open `Client/` in the editor, open `Assets/Scenes/Game.unity` and enter Play mode. " +
+            "Enter a callsign and select **PLAY**. Move with WASD, the arrow keys or a gamepad. " +
+            "Open a second client with a different name to test multiplayer.",
         ClientEngine.Godot =>
-            "Open the Godot project at Client/ and run the generated Game scene.",
+            "Open `Client/project.godot` in Godot .NET, build the C# project and press F5. " +
+            "Enter a callsign and select **PLAY**. Move with WASD. " +
+            "Open a second client with a different name to test multiplayer.",
         ClientEngine.Console =>
-            "Run the console client from Client/Client.csproj after the server is running.",
+            "Run the multiplayer smoke check in a second terminal. It checks that a peer can leave, " +
+            "the remaining player keeps getting updates and another player can join.\n\n" +
+            "```powershell\ndotnet run --project \"Client/Client.csproj\" -- smoke\n```",
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, null)
     };
 
@@ -339,9 +290,9 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
         ClientEngine.Unity or ClientEngine.Tuanjie =>
             "The generated Game scene contains its login and HUD structure in scene/UI Toolkit assets. " +
             "Edit Assets/Input/LakonaInputActions.inputactions to customize movement bindings. " +
-            "Runtime code draws gameplay with generated textures and basic shapes. NuGetForUnity manages package dependencies.",
+            "UI Toolkit draws the arena beneath a compact status bar with Painter2D. NuGetForUnity manages package dependencies.",
         ClientEngine.Godot =>
-            "The Game scene and theme are file-backed. Node2D custom drawing renders gameplay " +
+            "The Game scene and theme are file-backed. Control custom drawing renders gameplay " +
             "without textures, and the project uses SDK-style package references.",
         ClientEngine.Console =>
             "The console client is intended for smoke/load flows and generates no game-engine assets.",

@@ -13,7 +13,7 @@ internal sealed class HotfixRenderer : IPlanContributor
         builder.AddFile("Server/Hotfix/Game/GameService.cs", RenderGameService());
         builder.AddFile("Server/Hotfix/Game/GameSessionLifecycle.cs", RenderGameSessionLifecycle());
         builder.AddFile("Server/Hotfix/Game/GameWorldBehavior.cs", RenderGameWorldBehavior());
-        builder.AddFile("Server/Hotfix/Game/GameWorldTimer.cs", RenderGameWorldTimer());
+        builder.AddFile("Server/Hotfix/Game/GameRules.cs", RenderGameRules());
         builder.AddFile("Server/Hotfix/HotfixStartup.cs", RenderHotfixStartup());
     }
 
@@ -197,57 +197,47 @@ internal sealed class HotfixRenderer : IPlanContributor
                 }
 
                 /// <inheritdoc />
-                public ValueTask SessionExpiredAsync(HotfixLifecycleCall<GameSessionExpiredRequest> call)
-                {
-                    // Player state intentionally remains in this in-memory world for name-based reconnects.
-                    return default;
-                }
+                public ValueTask SessionExpiredAsync(HotfixLifecycleCall<GameSessionExpiredRequest> call) => _actors
+                    .Startup<GameWorldActor>(GameWorldIds.Global)
+                    .PostAsync(static behavior => behavior.ExpireSessionAsync,
+                        new GameExpireSessionRequest
+                        {
+                            OwnerKey = call.Request.OwnerKey,
+                            SessionId = call.Request.SessionId
+                        });
             }
         }
         """;
     }
 
-    private static string RenderGameWorldTimer()
+    private static string RenderGameRules()
     {
         return """
-        using Lakona.Game.Server.Sessions;
-        using Lakona.Game.Server.Hotfix;
-        using Lakona.Game.Server.Hotfix.Abstractions;
-        using Lakona.Game.Server.Hotfix.Timers;
-        using Server.App.Game;
-        using Shared.Contracts.Game;
-
         namespace Server.Hotfix.Game
         {
-            internal sealed partial class GameWorldBehavior
+            internal static class GameRules
             {
-                private readonly IClientNotifications _notifications;
-
-                public GameWorldBehavior(IClientNotifications notifications)
-                {
-                    _notifications = notifications;
-                }
-
-                [ActorTimer]
-                private async ValueTask OnTimerAsync(GameWorldActor self, TimerTick tick)
-                {
-                    var update = await TickAsync(self, new GameTickRequest(), CancellationToken.None);
-
-                    foreach (var recipient in update.Recipients)
-                    {
-                        var session = new GameSessionKey(
-                            recipient.OwnerKey,
-                            recipient.SessionId);
-                        _notifications
-                            .ForSession<IGameCallback>(session)
-                            .OnWorldUpdated(update.Snapshot);
-                    }
-                }
+                public const float WorldWidth = 32f;
+                public const float WorldHeight = 18f;
+                public const float SimulationStepSeconds = 0.05f;
+                public const int PlayerMaxHealth = 100;
+                public const int MonsterMaxHealth = 50;
+                public const int BulletDamage = 20;
+                public const int MonsterContactDamage = 10;
+                public const int MonsterKillScore = 10;
+                public const float PlayerSpeed = 5f;
+                public const float MonsterSpeed = 1.25f;
+                public const float BulletSpeed = 12f;
+                public const float BulletLifetimeSeconds = 2.5f;
+                public const float ShotIntervalSeconds = 0.5f;
+                public const float MonsterSpawnIntervalSeconds = 3f;
+                public const float MonsterAttackIntervalSeconds = 1f;
+                public const float RespawnDelaySeconds = 5f;
+                public const int MaxMonsters = 50;
             }
         }
         """;
     }
-
 
     private static string RenderHotfixStartup()
     {
@@ -276,6 +266,8 @@ internal sealed class HotfixRenderer : IPlanContributor
         return """
         using Lakona.Game.Server.Hotfix.Abstractions;
         using Lakona.Game.Server.Hotfix.Timers;
+        using Lakona.Game.Server.Hotfix;
+        using Lakona.Game.Server.Sessions;
         using Server.App.Game;
         using Shared.Contracts.Game;
 
@@ -284,12 +276,17 @@ internal sealed class HotfixRenderer : IPlanContributor
             [HotfixBehaviorOf(typeof(GameWorldActor))]
             internal sealed partial class GameWorldBehavior
             {
+                private readonly IClientNotifications _notifications;
+
+                public GameWorldBehavior(IClientNotifications notifications)
+                {
+                    _notifications = notifications;
+                }
+
                 public ValueTask<LoginReply> LoginAsync(
                     GameWorldActor self,
                     GameLoginRequest request)
                 {
-                    EnsureSimulationTimer(self);
-
                     if (self.PlayersByConnection.ContainsKey(request.ConnectionId))
                     {
                         return new ValueTask<LoginReply>(new LoginReply { Success = false, Error = "This connection is already logged in." });
@@ -308,6 +305,10 @@ internal sealed class HotfixRenderer : IPlanContributor
                         self.PlayersByName.Add(player.Name, player);
                     }
 
+                    EnsureSimulationTimer(self);
+                    // An expired or resumed previous session must not take over this login.
+                    player.SessionOwnerKey = "";
+                    player.SessionId = "";
                     player.ConnectionId = request.ConnectionId;
                     player.IsOnline = true;
                     player.InputX = 0f;
@@ -378,6 +379,7 @@ internal sealed class HotfixRenderer : IPlanContributor
                     var player = self.PlayersByName.Values.FirstOrDefault(player =>
                         player.SessionOwnerKey == request.OwnerKey && player.SessionId == request.SessionId);
                     if (player is null) return default;
+                    EnsureSimulationTimer(self);
                     if (!string.IsNullOrEmpty(player.ConnectionId))
                         self.PlayersByConnection.Remove(player.ConnectionId);
                     player.ConnectionId = request.ConnectionId;
@@ -398,41 +400,50 @@ internal sealed class HotfixRenderer : IPlanContributor
 
                     player.IsOnline = false;
                     player.ConnectionId = "";
-                    // Keep the logical session identity so recovery can restore this player.
                     player.InputX = 0f;
                     player.InputY = 0f;
+                    if (player.SessionId.Length == 0)
+                        self.PlayersByName.Remove(player.Name); // Login failed before session attachment.
+
+                    if (self.PlayersByConnection.Count == 0 && self.SimulationTimerId.IsValid)
+                    {
+                        self.DestroyTimer(self.SimulationTimerId);
+                        self.SimulationTimerId = default;
+                    }
+
                     return default;
                 }
 
-                private ValueTask<GameWorldUpdate> TickAsync(
-                    GameWorldActor self,
-                    GameTickRequest request,
-                    CancellationToken cancellationToken = default)
+                public ValueTask ExpireSessionAsync(GameWorldActor self, GameExpireSessionRequest request)
                 {
-                    _ = request;
-                    _ = cancellationToken;
+                    var player = self.PlayersByName.Values.FirstOrDefault(player =>
+                        !player.IsOnline && player.SessionOwnerKey == request.OwnerKey && player.SessionId == request.SessionId);
+                    if (player is not null)
+                        self.PlayersByName.Remove(player.Name);
+                    return default;
+                }
+
+                [ActorTimer]
+                private ValueTask OnTimerAsync(GameWorldActor self, TimerTick tick)
+                {
+                    if (tick.TimerId != self.SimulationTimerId || self.PlayersByConnection.Count == 0) return default;
+
                     self.Tick++;
                     self.SimulationSeconds += GameRules.SimulationStepSeconds;
-
                     UpdatePlayers(self);
                     SpawnMonsterIfDue(self);
                     UpdateMonsters(self);
                     UpdateBullets(self);
 
-                    return new ValueTask<GameWorldUpdate>(new GameWorldUpdate
+                    var snapshot = BuildSnapshot(self);
+                    foreach (var player in self.PlayersByConnection.Values)
                     {
-                        Snapshot = BuildSnapshot(self),
-                        Recipients = self.PlayersByName.Values
-                            .Where(static player =>
-                                player.IsOnline &&
-                                player.SessionId.Length > 0)
-                            .Select(static player => new GameWorldRecipient
-                            {
-                                OwnerKey = player.SessionOwnerKey,
-                                SessionId = player.SessionId
-                            })
-                            .ToList()
-                    });
+                        if (player.SessionId.Length == 0) continue;
+                        var session = new GameSessionKey(player.SessionOwnerKey, player.SessionId);
+                        _notifications.ForSession<IGameCallback>(session).OnWorldUpdated(snapshot);
+                    }
+
+                    return default;
                 }
 
                 private static PlayerState CreatePlayer(GameWorldActor self, string name)
@@ -443,6 +454,7 @@ internal sealed class HotfixRenderer : IPlanContributor
                     {
                         PlayerId = id,
                         Name = name,
+                        Health = GameRules.PlayerMaxHealth,
                         X = position.X,
                         Y = position.Y,
                         NextShotSeconds = self.SimulationSeconds + GameRules.ShotIntervalSeconds
@@ -488,6 +500,7 @@ internal sealed class HotfixRenderer : IPlanContributor
                             self.Bullets.Add(new BulletState
                             {
                                 BulletId = self.NextBulletId++,
+                                RemainingSeconds = GameRules.BulletLifetimeSeconds,
                                 OwnerPlayerId = player.PlayerId,
                                 X = player.X + player.DirectionX * 0.6f,
                                 Y = player.Y + player.DirectionY * 0.6f,
@@ -511,7 +524,7 @@ internal sealed class HotfixRenderer : IPlanContributor
                     var id = self.NextMonsterId++;
                     var edge = (int)(id % 4);
                     var fraction = ((id * 37) % 100) / 100f;
-                    var monster = new MonsterState { MonsterId = id };
+                    var monster = new MonsterState { MonsterId = id, Health = GameRules.MonsterMaxHealth };
                     switch (edge)
                     {
                         case 0: monster.X = 0.3f; monster.Y = fraction * GameRules.WorldHeight; break;
@@ -673,7 +686,7 @@ internal sealed class HotfixRenderer : IPlanContributor
                         return;
                     }
 
-                    self.NextMonsterSpawnSeconds = self.SimulationSeconds + GameRules.MonsterSpawnIntervalSeconds;
+                    if (self.Tick == 0) self.NextMonsterSpawnSeconds = GameRules.MonsterSpawnIntervalSeconds;
                     self.SimulationTimerId = self
                         .CreatePeriodicTimer(
                             static (GameWorldBehavior behavior) => behavior.OnTimerAsync,

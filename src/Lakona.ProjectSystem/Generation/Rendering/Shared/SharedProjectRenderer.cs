@@ -10,8 +10,11 @@ internal sealed class SharedProjectRenderer : IPlanContributor
     {
         builder.AddFile("Shared/Directory.Build.props", RenderDirectoryBuildProps());
         builder.AddFile("Shared/Shared.csproj", RenderProject(spec));
-        builder.AddFile("Shared/Shared.asmdef", RenderAsmdef(spec));
-        builder.AddFile("Shared/package.json", RenderPackageJson(spec));
+        if (spec.ClientEngine is ClientEngine.Unity or ClientEngine.Tuanjie)
+        {
+            builder.AddFile("Shared/Shared.asmdef", RenderAsmdef(spec));
+            builder.AddFile("Shared/package.json", RenderPackageJson(spec));
+        }
         new SharedContractsRenderer().AddFiles(spec, builder);
     }
 

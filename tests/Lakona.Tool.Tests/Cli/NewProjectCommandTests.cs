@@ -30,7 +30,7 @@ public sealed class NewProjectCommandTests
                 TestContext.Current.CancellationToken);
 
             Assert.Equal(0, exitCode);
-            AssertBuildAndStartStepsPrecedeHealthCheck(terminal.Output);
+            AssertStartPrecedesHealthCheck(terminal.Output);
             var request = Assert.IsType<LakonaProjectCreationRequest>(creator.Request);
             Assert.Equal("MyGame", request.ProjectName);
             Assert.Equal(outputRoot, request.OutputPath);
@@ -180,22 +180,13 @@ public sealed class NewProjectCommandTests
         return CreateCommand(terminal, new FakeProjectCreator(), text);
     }
 
-    private static void AssertBuildAndStartStepsPrecedeHealthCheck(IReadOnlyList<string> output)
+    private static void AssertStartPrecedesHealthCheck(IReadOnlyList<string> output)
     {
-        var buildIndex = IndexOf(output, "  2) dotnet build \"Server/Server.slnx\"");
-        var hotfixBuildIndex = IndexOf(output, "dotnet build \"Server/Hotfix/Server.Hotfix.csproj\"");
-        var serverStartIndex = IndexOf(output, "  3) dotnet run --project \"Server/App/Server.App.csproj\" --no-build");
-        var healthIndex = IndexOf(output, "  4) curl http://127.0.0.1:20080/_lakona/health/ready");
-        var clientIndex = IndexOf(output, "  5) Open Client/ in Godot Engine");
-
-        Assert.True(buildIndex >= 0, "Expected the generated next steps to include a server build step.");
-        Assert.True(hotfixBuildIndex < 0, "Expected the solution build to replace the redundant hotfix build step.");
-        Assert.True(serverStartIndex >= 0, "Expected the generated next steps to include a server start step.");
-        Assert.True(healthIndex >= 0, "Expected the generated next steps to include a readiness endpoint check.");
-        Assert.True(clientIndex >= 0, "Expected the generated next steps to include the renumbered client step.");
-        Assert.True(buildIndex < serverStartIndex, "Expected the server build step to appear before server start.");
-        Assert.True(serverStartIndex < healthIndex, "Expected the server start step to appear before the readiness endpoint check.");
-        Assert.True(healthIndex < clientIndex, "Expected the readiness endpoint check to appear before the client step.");
+        var start = IndexOf(output, "  2) lakona-tool run");
+        var health = IndexOf(output, "curl http://127.0.0.1:20080/_lakona/health/ready");
+        var client = IndexOf(output, "  4) Open Client/ in Godot Engine");
+        Assert.True(start >= 0 && start < health && health < client);
+        Assert.DoesNotContain(output, line => line.Contains("dotnet build", StringComparison.Ordinal));
     }
 
     private static int IndexOf(IReadOnlyList<string> output, string value)

@@ -26,7 +26,7 @@ internal sealed class ProjectSpecFactory
             nuGetForUnitySource,
             Map(request.DeploymentProfile),
             Map(request.MembershipProvider),
-            request.ClientEditorPath);
+            request.ClientEditorPath) { DotNetExecutablePath = request.DotNetExecutablePath };
     }
 
     private static ClientEngine Map(LakonaClientEngine value) => value switch

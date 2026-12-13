@@ -26,8 +26,8 @@ internal static class NewProjectOptionParser
         string? outputPath = null;
         var clientEngine = LakonaClientEngine.Unity;
         LakonaClientEngineVersion? clientEngineVersion = null;
-        var transport = LakonaTransport.Kcp;
-        var serializer = LakonaSerializer.MemoryPack;
+        var transport = LakonaProjectCreationRules.DefaultTransport;
+        var serializer = LakonaProjectCreationRules.DefaultSerializer;
         var nuGetForUnitySource = LakonaNuGetForUnitySource.OpenUpm;
         var deployProfile = LakonaDeploymentProfile.None;
         var membershipProvider = LakonaMembershipProvider.Memory;

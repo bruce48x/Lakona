@@ -287,14 +287,14 @@ public sealed class LakonaProjectGeneratorTests
 
     private sealed class SuccessfulUnityDependencyRestorer : IUnityDependencyRestorer
     {
-        public Task<UnityEditorInstallation> ResolveEditorAsync(
+        public Task<UnityRestoreInputs> PrepareAsync(
             LakonaProjectSpec spec,
             CancellationToken cancellationToken) =>
-            Task.FromResult(new UnityEditorInstallation("Unity", "6000.3.13f1", "8c4f11e4fb20"));
+            Task.FromResult(new UnityRestoreInputs(new UnityEditorInstallation("Unity", "6000.3.13f1", "8c4f11e4fb20"), []));
 
         public async Task<RestoredUnityDependencies> RestoreAsync(
             GenerationPlan plan,
-            UnityEditorInstallation editor,
+            UnityRestoreInputs inputs,
             CancellationToken cancellationToken)
         {
             var root = Path.Combine(Path.GetTempPath(), "lakona-project-generator-restored", Guid.NewGuid().ToString("N"));

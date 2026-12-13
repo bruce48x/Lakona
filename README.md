@@ -144,16 +144,17 @@ dotnet tool install -g Lakona.Tool
 lakona-tool new --name MyGame --client-engine unity --transport kcp --serializer memorypack
 ```
 
-Build the generated server and hotfix project:
+Build the solution and start the server in the foreground with Lakona.Tool 0.43.147 or later.
 
 ```bash
 cd MyGame
-dotnet build "Server/Server.slnx"
+lakona-tool run
 ```
 
-Start the server:
+You can also use the SDK directly from the project root.
 
 ```bash
+dotnet build "Server/Server.slnx"
 dotnet run --project "Server/App/Server.App.csproj" --no-build
 ```
 
@@ -163,6 +164,7 @@ In another terminal, check that the generated runtime is ready:
 curl http://127.0.0.1:20080/_lakona/health/ready
 ```
 
-Then open the generated `Client/` project in Unity. For a complete Unity
+Open `Client/` in Unity, load `Assets/Scenes/Game.unity` and enter Play mode.
+Choose a callsign, select **PLAY** and move with WASD. For a complete Unity
 first-run walkthrough using Lakona Hub, read
 [Create Your First Game Project with Lakona Hub](https://bruce48x.github.io/Lakona/posts/getting-started/).

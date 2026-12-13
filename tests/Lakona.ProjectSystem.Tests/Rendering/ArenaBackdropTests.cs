@@ -41,7 +41,7 @@ public sealed class ArenaBackdropTests
                 static void DrawLine(Vector2 a, Vector2 b, Color c, float width = 1) { if(width == 1) { if(a.X == b.X) vertical.Add(a); else horizontal.Add(a); } }
                 static void DrawLine(Painter2D p, Vector2 a, Vector2 b, Color c, float width) {}
                 static void DrawRing(Painter2D p, Vector2 c, float r, Color color, float width) { rings.Add(c); }
-                static void DrawArc(Vector2 c, float r, float from, float to, int count, Color color, float width) { rings.Add(c); }
+                static void DrawArc(Vector2 c, float r, float from, float to, int count, Color color, float width, bool antialiased = false) { rings.Add(c); }
             """ + string.Join("\n", methods.Select(method => method.ToFullString())) + $$"""
                 public float[] Capture(float x, float y, float width, float height, bool login) {
                     _world = login ? null : new WorldSnapshot();
@@ -50,7 +50,8 @@ public sealed class ArenaBackdropTests
                     var arena = new {{(godot ? "Rect2" : "Rect")}}(0, 0, width, height);
                     vertical.Clear(); horizontal.Clear(); rings.Clear();
                     {{call}}
-                    var entity = login ? new Vector2(0, 0) : {{project}};
+                    if (login) return new float[] { vertical.Count, horizontal.Count, rings.Count };
+                    var entity = {{project}};
                     return new[] { vertical[0].X, horizontal[0].Y, vertical[1].X - vertical[0].X,
                         rings[0].X, rings[0].Y, entity.X, entity.Y };
                 }
@@ -122,7 +123,7 @@ public sealed class ArenaBackdropTests
             }
             Assert.Equal(Capture(39, 29), Capture(40, 30));
             Assert.Equal(Capture(0, 0), Capture(1, 1)); // Both positions clamp to the same camera at the edge.
-            Assert.Equal(Capture(0, 0, login: true), Capture(20, 15, login: true));
+            Assert.Equal(new float[] { 0, 0, 0 }, Capture(0, 0, login: true));
         }
         finally { context.Unload(); }
     }

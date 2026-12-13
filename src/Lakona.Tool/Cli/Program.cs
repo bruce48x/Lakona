@@ -21,6 +21,6 @@ internal static class CliProgramBrandPolicy
             return false;
         }
 
-        return args[0] is not ("help" or "--help" or "-h" or "version" or "--version");
+        return args[0] is not ("run" or "help" or "--help" or "-h" or "version" or "--version");
     }
 }

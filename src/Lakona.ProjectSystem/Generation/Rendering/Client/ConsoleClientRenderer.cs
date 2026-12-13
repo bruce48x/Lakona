@@ -15,7 +15,7 @@ internal sealed class ConsoleClientRenderer : IClientRenderer
     {
         builder.AddFile("Client/Client.csproj", RenderClientProject(spec));
         builder.AddFile("Client/Program.cs", ConsoleClientCodeTemplates.RenderProgram(spec));
-        builder.AddFile("Client/ClientRuntime/ConsoleClientSettings.cs", ConsoleClientCodeTemplates.RenderConsoleClientSettings());
+        builder.AddFile("Client/ClientRuntime/ConsoleClientSettings.cs", ConsoleClientCodeTemplates.RenderConsoleClientSettings(spec));
         builder.AddFile("Client/ClientRuntime/GameClientFactory.cs", ConsoleClientCodeTemplates.RenderGameClientFactory(spec));
         builder.AddFile("Client/LoadScenarios/GameLoadScenario.cs", ConsoleClientCodeTemplates.RenderGameLoadScenario());
         builder.AddFile("Client/LoadScenarios/GameLoadScenarioOptions.cs", ConsoleClientCodeTemplates.RenderGameLoadScenarioOptions());
