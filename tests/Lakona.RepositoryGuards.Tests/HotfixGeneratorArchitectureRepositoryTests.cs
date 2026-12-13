@@ -57,10 +57,9 @@ public sealed class HotfixGeneratorArchitectureRepositoryTests
         Assert.DoesNotContain("partial class HotfixGenerator", entry, StringComparison.Ordinal);
         Assert.Contains("void Initialize(", entry, StringComparison.Ordinal);
         Assert.Contains("HotfixRpcServiceGenerator.Register(context, options);", entry, StringComparison.Ordinal);
-        Assert.Contains("HotfixHttpGenerator.Register(context, options);", entry, StringComparison.Ordinal);
-        Assert.Contains("HotfixActorGenerator.Register(context);", entry, StringComparison.Ordinal);
-        Assert.Contains("HotfixTimerGenerator.Register(context);", entry, StringComparison.Ordinal);
-        Assert.Contains("HotfixComponentGenerator.Register(context);", entry, StringComparison.Ordinal);
+        Assert.Contains("new HotfixManifestGenerator()", entry, StringComparison.Ordinal);
+        var emit = entry.IndexOf("manifest.Emit(", StringComparison.Ordinal);
+        Assert.True(emit >= 0, "The Hotfix generator must emit the shared contract manifest.");
 
         foreach (var sourcePath in Directory.EnumerateFiles(generatorRoot, "*.cs"))
         {
@@ -69,70 +68,37 @@ public sealed class HotfixGeneratorArchitectureRepositoryTests
             Assert.DoesNotContain("partial class HotfixActorGenerator", source, StringComparison.Ordinal);
         }
 
-        AssertOwnsProduct(
-            generatorRoot,
-            "HotfixActorGenerator.cs",
-            "internal static class HotfixActorGenerator",
-            "internal static void Register(",
-            "private static void GenerateActorContracts(",
-            "private static void GenerateRpcServices(",
-            "private static void ValidateActorTimers(",
-            "private static void GenerateComponentRegistration(");
-        AssertOwnsProduct(
-            generatorRoot,
-            "HotfixRpcServiceGenerator.cs",
-            "internal static class HotfixRpcServiceGenerator",
-            "internal static void Register(",
-            "private static void GenerateRpcServices(",
-            "private static void GenerateActorContracts(",
-            "private static void ValidateActorTimers(",
-            "private static void GenerateComponentRegistration(");
-        AssertOwnsProduct(
-            generatorRoot,
-            "HotfixTimerGenerator.cs",
-            "internal static class HotfixTimerGenerator",
-            "internal static void Register(",
-            "private static void ValidateActorTimers(",
-            "private static void GenerateActorContracts(",
-            "private static void GenerateRpcServices(",
-            "private static void GenerateComponentRegistration(");
-        AssertOwnsProduct(
-            generatorRoot,
-            "HotfixComponentGenerator.cs",
-            "internal static class HotfixComponentGenerator",
-            "internal static void Register(",
-            "private static void GenerateComponentRegistration(",
-            "private static void GenerateActorContracts(",
-            "private static void GenerateRpcServices(",
-            "private static void ValidateActorTimers(");
-        AssertOwnsProduct(
-            generatorRoot,
-            "HotfixHttpGenerator.cs",
-            "internal static class HotfixHttpGenerator",
-            "internal static void Register(",
-            "private static void ValidateHttpServices(",
-            "private static void GenerateActorContracts(",
-            "private static void GenerateRpcServices(",
-            "private static void ValidateActorTimers(",
-            "private static void GenerateComponentRegistration(");
-    }
-
-    private static void AssertOwnsProduct(
-        string generatorRoot,
-        string fileName,
-        string moduleDeclaration,
-        string registrationEntryPoint,
-        string ownedEntryPoint,
-        params string[] foreignEntryPoints)
-    {
-        var source = Read(generatorRoot, fileName);
-        Assert.Contains(moduleDeclaration, source, StringComparison.Ordinal);
-        Assert.Contains(registrationEntryPoint, source, StringComparison.Ordinal);
-        Assert.Contains(ownedEntryPoint, source, StringComparison.Ordinal);
-        foreach (var foreignEntryPoint in foreignEntryPoints)
+        // App RPC proxies register separately. Hotfix products contribute to one manifest per compilation.
+        var products = new (string Module, string Method)[]
         {
-            Assert.DoesNotContain(foreignEntryPoint, source, StringComparison.Ordinal);
+            ("HotfixRpcServiceGenerator", "GenerateRpcServices"),
+            ("HotfixActorGenerator", "Generate"),
+            ("HotfixTimerGenerator", "ValidateActorTimers"),
+            ("HotfixComponentGenerator", "GenerateComponentRegistration"),
+            ("HotfixHttpGenerator", "ValidateHttpServices")
+        };
+        foreach (var (module, method) in products)
+        {
+            var source = Read(generatorRoot, module + ".cs");
+            Assert.Contains($"internal static class {module}", source, StringComparison.Ordinal);
+            Assert.Contains($"static void {method}(", source, StringComparison.Ordinal);
+            foreach (var other in products.Where(product => product.Module != module))
+                Assert.DoesNotContain($"void {other.Method}(", source, StringComparison.Ordinal);
+
+            if (module == "HotfixRpcServiceGenerator")
+            {
+                Assert.Contains("internal static void Register(", source, StringComparison.Ordinal);
+                continue;
+            }
+
+            Assert.DoesNotContain("internal static void Register(", source, StringComparison.Ordinal);
+            Assert.Contains($"{module}.{method}(output, compilation, manifest);", entry[..emit], StringComparison.Ordinal);
         }
+
+        var manifest = Read(generatorRoot, "HotfixManifestGenerator.cs");
+        Assert.Contains("internal void Emit(", manifest, StringComparison.Ordinal);
+        Assert.Contains("new HotfixRpcImplementation(context, compilation, this)", manifest, StringComparison.Ordinal);
+        Assert.Contains("rpc.ValidateRequiredServices();", manifest, StringComparison.Ordinal);
     }
 
     private static string Read(string generatorRoot, string fileName)
