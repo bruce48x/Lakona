@@ -33,8 +33,7 @@ $forbiddenSnippets = @(
             param($relativePath, $line)
             ($relativePath -eq "CONTRIBUTING.md" -and $line.Trim() -eq "- ``ValueTask.FromResult(...)``") -or
                 ($relativePath -eq "docs/contributing/engineering.md" -and $line.Contains("Do not use ``ValueTask.CompletedTask`` or ``ValueTask.FromResult(...)``")) -or
-                ($relativePath -eq 'skills/lakona-implement-service/SKILL.md' -and $line.Contains('`ValueTask.CompletedTask` or `ValueTask.FromResult(...)` in Lakona projects')) -or
-                ($relativePath -eq '.agents/skills/lakona-architecture-review/references/standards-checklist.md' -and $line.Contains('with no `ValueTask.CompletedTask` or `ValueTask.FromResult(...)`'))
+                ($relativePath -eq 'skills/lakona-implement-service/SKILL.md' -and $line.Contains('`ValueTask.CompletedTask` or `ValueTask.FromResult(...)` in Lakona projects'))
         }
     },
     @{
