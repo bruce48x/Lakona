@@ -688,9 +688,12 @@ runs the built-in `--aot-smoke-test`. That path initializes Avalonia and the mai
 window's compiled XAML, and exercises all three localization resources without
 requiring a system SDK or network connection. It also switches a fully
 initialized window through every supported language so compiled bindings and
-settings persistence participate in the test. SDK manager tests independently
-cover system discovery, official metadata selection, streamed progress,
-integrity verification, version validation, and atomic activation. Release
-packaging tests and the repository release guards remain mandatory in addition
-to this executable smoke test; suppressing an unexplained trim or AOT warning
-is not an acceptable way to make a release pass.
+settings persistence participate in the test. The native executable creates
+a KCP console project with Docker Compose enabled, serializes the server
+arguments into the Dockerfile and checks for the bundled Agent Skills.
+
+SDK manager tests independently cover system discovery, official metadata
+selection, streamed progress, integrity verification, version validation,
+and atomic activation. Release packaging tests and the repository release
+guards remain mandatory in addition to this executable smoke test. Do not
+suppress unexplained trim or AOT warnings to make a release pass.

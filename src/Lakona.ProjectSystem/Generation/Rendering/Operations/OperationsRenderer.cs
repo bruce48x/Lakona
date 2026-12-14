@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Lakona.ProjectSystem.Generation.Domain;
 using Lakona.ProjectSystem.Generation.Planning;
 
@@ -22,7 +23,9 @@ internal sealed class OperationsRenderer : IPlanContributor
     private static string RenderDockerfile(LakonaProjectSpec spec)
     {
         var arguments = spec.ServerRunArguments;
-        var command = arguments.Length == 0 ? "" : "\nCMD " + System.Text.Json.JsonSerializer.Serialize(arguments);
+        var command = arguments.Length == 0
+            ? ""
+            : "\nCMD " + JsonSerializer.Serialize(arguments, OperationsJsonContext.Default.StringArray);
         return $$"""
         FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
         WORKDIR /src

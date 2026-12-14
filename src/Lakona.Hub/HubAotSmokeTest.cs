@@ -113,7 +113,9 @@ internal static class HubAotSmokeTest
             new LakonaProjectCreationRequest(
                 "AotSmokeProject",
                 outputRoot,
-                LakonaClientEngine.Console));
+                LakonaClientEngine.Console,
+                Transport: LakonaTransport.Kcp,
+                DeploymentProfile: LakonaDeploymentProfile.Compose));
         foreach (var skillName in BundledSkillNames)
         {
             var skillPath = Path.Combine(result.RootPath, ".agents", "skills", skillName, "SKILL.md");

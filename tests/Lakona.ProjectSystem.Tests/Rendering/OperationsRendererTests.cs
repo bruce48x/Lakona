@@ -28,7 +28,16 @@ public sealed class OperationsRendererTests
         Assert.Contains("RUN dotnet publish Server/App/Server.App.csproj -c Release -o /app", dockerfile, StringComparison.Ordinal);
         Assert.Contains("RUN dotnet publish Server/Hotfix/Server.Hotfix.csproj -c Release -o /app/hotfix", dockerfile, StringComparison.Ordinal);
         Assert.Contains("ENTRYPOINT [\"dotnet\", \"Server.App.dll\"]", dockerfile, StringComparison.Ordinal);
-        Assert.Equal(transport == "Kcp", dockerfile.Contains("--keepalive-timeout=", StringComparison.Ordinal));
+        var commands = dockerfile.Split('\n').Where(line => line.StartsWith("CMD ", StringComparison.Ordinal));
+        if (transport == "Kcp")
+        {
+            Assert.Equal("""CMD ["--keepalive-interval=00:00:02","--keepalive-timeout=00:00:05"]""", Assert.Single(commands));
+        }
+        else
+        {
+            Assert.Empty(commands);
+        }
+
         Assert.DoesNotContain("command:", compose, StringComparison.Ordinal);
         Assert.DoesNotContain("dotnet run", compose, StringComparison.Ordinal);
         Assert.DoesNotContain("Server/Server", compose, StringComparison.Ordinal);
