@@ -1400,8 +1400,9 @@ public sealed class HotfixManagerTests
         using var rootServices = new ServiceCollection()
             .AddSingleton<IRootOnlyMarker, RootOnlyMarker>()
             .BuildServiceProvider();
+        var manifest = HotfixContractIndex.Read(typeof(GeneratedHotfixServiceRegistrationForTest).Assembly);
         var services = HotfixRuntimeComposition.BuildProvider(
-            [], HotfixContractIndex.Read(typeof(GeneratedHotfixServiceRegistrationForTest).Assembly), [], rootServices);
+            [], manifest, new HotfixComponentCatalog(manifest, null, null), [], rootServices);
         try
         {
             Assert.IsType<GeneratedHotfixRegistrationMarker>(
@@ -1418,9 +1419,10 @@ public sealed class HotfixManagerTests
     [Fact]
     public void BuildHotfixProvider_includes_startup_service_registrations()
     {
+        var manifest = HotfixContractIndex.Read(typeof(HotfixManagerTests).Assembly);
         var services = HotfixRuntimeComposition.BuildProvider(
             [ServiceDescriptor.Singleton<IStartupConfiguredMarker, StartupConfiguredMarker>()],
-            HotfixContractIndex.Read(typeof(HotfixManagerTests).Assembly), [], rootServices: null);
+            manifest, new HotfixComponentCatalog(manifest, null, null), [], rootServices: null);
         try
         {
             Assert.IsType<StartupConfiguredMarker>(

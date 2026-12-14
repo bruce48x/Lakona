@@ -12,6 +12,7 @@ using Lakona.Game.Server.Hotfix.Timers;
 using Lakona.Game.Server.Hotfix.Dispatch;
 using Lakona.Game.Server.Hotfix.Loading;
 using Lakona.Game.Server.Hotfix.Scanning;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Server.Hotfix.Leaderboard;
@@ -84,8 +85,10 @@ internal static class TestHotfix
     private static readonly HotfixApplicationContract Application =
         HotfixApplicationContract.FromApp(typeof(UserActor).Assembly);
 
-    public static HotfixContractIndex ReadManifest() =>
-        HotfixContractIndex.Read(typeof(PostgresUserStore).Assembly, Application);
+    public static ValueTask<HotfixComponentRegistration> PrepareComponentsAsync(
+        IServiceCollection services, IConfiguration configuration, IReadOnlyList<string> roles) =>
+        HotfixComponentRegistration.PrepareAsync(services, configuration, roles, CreateSource(),
+            Application.HostAssemblyNames, Application, ComponentStateRegistration.Register(services, [Application.Assembly]));
 
     public static HotfixManager CreateManager(IServiceProvider rootServices) =>
         new(Application, CreateSource(), rootServices);

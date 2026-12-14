@@ -121,6 +121,7 @@ internal static class HotfixRuntimeComposition
     internal static IServiceProvider BuildProvider(
         IReadOnlyList<ServiceDescriptor> startupServices,
         HotfixContractIndex manifest,
+        HotfixComponentCatalog components,
         IReadOnlyList<Type> moduleTypes,
         IServiceProvider? rootServices,
         List<string>? dependencyWarnings = null)
@@ -150,7 +151,7 @@ internal static class HotfixRuntimeComposition
             }
         }
 
-        var components = HotfixComponentCatalog.Compose(rawServices, manifest, startupServices, rootServices);
+        components.ValidateRegistrations(rawServices, manifest.Assembly, startupServices);
         var warnings = HotfixComponentDependencyPrecheck.Validate(rawServices.ToArray(), rootServices,
             components.Ordered.Select(component => component.Type));
         dependencyWarnings?.AddRange(warnings);

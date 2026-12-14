@@ -128,12 +128,19 @@ generation. No application registry or extra deployment file is required.
 
 The compiler records the accepted Actor, RPC, HTTP, lifecycle, timer, Startup
 and component declarations. The loader resolves the recorded methods by module,
-name and exact CLR parameter types. It uses the generated numeric bindings and
-checks actual loaded types, stable RPC signatures, duplicate keys and the
-collectible boundary before invoking Hotfix Startup. Startup registration,
-DI activation, state ownership, live-session compatibility and publication
-still require runtime validation. Initial root component registration retains
-its separate pre-Build lifetime. Manifest data stays with its generation.
+name and exact CLR parameter types. Before invoking any Hotfix configuration
+hook, the host checks the generated bindings, required RPCs and call types,
+duplicate keys, collectible type boundaries, hook signatures, component State
+ownership and the local component dependency graph.
+
+On first load, a failure here makes `BuildAsync` fail before
+`[ComponentConfigureServices]` can register resources. After validation, the
+host runs the local root registration hooks and builds the stable provider.
+`StartAsync` takes ownership of the same assembly and binding, runs Hotfix
+Startup once and checks the resulting registrations and module activation.
+Validation and reload use the same binding checks and compose a candidate
+without repeating root registration. Live-session compatibility and publication
+still depend on the running generation. Manifest data stays with its generation.
 
 The host requires this manifest on initial load, validation and reload. It
 rejects a missing manifest, unsupported version, inconsistent entry count or
@@ -191,7 +198,8 @@ generation composition rules: Startup registrations precede generated concrete
 component singletons, modules belong to a generation provider, and Actor roles
 and enabled HTTP services filter the dispatch table. In-process tests resolve
 the App through the Hotfix marker. A temporary collectible load of the same
-DLL validates required services and type boundaries without invoking Startup.
+DLL validates the same contracts and component graph without invoking any
+configuration hooks.
 The test node then uses the already loaded assembly so its generated ActorAccess
 and components have the same type identity as test code. Startup runs once.
 Publication, rollback and generation retirement across reloads remain
@@ -367,10 +375,9 @@ App assembly and an artifact base directory, then own Start/Stop/disposal. See
 
 [Hotfix Components](./components.md) keep replaceable node-level business logic in
 Hotfix with optional root-owned State in App. The component's optional
-`ComponentConfigureServices` runs before root Build to register stable resources;
-it uses the component's NodeRole and does not run during Hotfix Validate/reload.
-Root factories are materialized once and released, and the prepared first assembly
-transfers to HotfixManager rather than being loaded a second time.
+`ComponentConfigureServices` runs after contract checks and before root Build.
+Its NodeRole selects the nodes that register the resource. Root DI materializes
+each factory once and releases its Hotfix delegate.
 Initial activation starts the
 constructor dependency graph before consumers. Reload validates the fixed set,
 State binding and recorded order without rerunning hooks. Final shutdown waits

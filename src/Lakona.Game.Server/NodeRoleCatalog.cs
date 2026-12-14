@@ -18,6 +18,8 @@ internal sealed class NodeRoleCatalog
             StringComparer.Ordinal);
     }
 
+    internal IReadOnlyCollection<string> LocalRoles => _localRoles;
+
     internal bool IsLocal(Type stableType) =>
         _localRoles.Contains(NodeRoleName.GetRequiredRole(stableType));
 

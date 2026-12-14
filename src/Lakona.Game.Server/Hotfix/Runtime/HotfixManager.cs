@@ -1,3 +1,4 @@
+using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Hotfix.Abstractions;
 using Lakona.Game.Server.Hotfix.BuildTag;
 using Lakona.Game.Server.Hotfix.Dispatch;
@@ -176,7 +177,7 @@ public sealed class HotfixManager
         {
             cancellationToken.ThrowIfCancellationRequested();
             var initial = publish && ReferenceEquals(source, _source)
-                ? _rootServices?.GetService<HotfixComponentRegistration>()?.TakeInitialManifest()
+                ? _rootServices?.GetService<HotfixComponentRegistration>()?.TakeInitialGeneration()
                 : null;
             pendingContext = initial?.Context;
             resolved = initial?.Source ?? await source.ResolveAsync(cancellationToken).ConfigureAwait(false);
@@ -188,9 +189,15 @@ public sealed class HotfixManager
             }
 
             pendingContext ??= new HotfixAssemblyLoadContext(resolved.AssemblyPath, _hostAssemblyNames);
-            var manifest = initial?.Manifest ?? HotfixContractIndex.Read(pendingContext.LoadMainAssemblyFromBytes(resolved.AssemblyPath), _application);
-            var assembly = manifest.Assembly;
-            var scan = HotfixBehaviorScanner.Bind(manifest, _application, pendingContext, _requiredServiceContracts);
+            var assembly = initial?.Binding.Manifest.Assembly ?? pendingContext.LoadMainAssemblyFromBytes(resolved.AssemblyPath);
+            // A custom manager may impose requirements beyond those of the prepared App.
+            var binding = initial is not null && initial.Binding.Application == _application && _requiredServiceContracts.Count == 0
+                ? initial.Binding
+                : new HotfixContractBinding(assembly, _application, pendingContext,
+                    _rootServices?.GetService<NodeRoleCatalog>()?.LocalRoles
+                        ?? _rootServices?.GetService<LakonaGameRuntimeOptions>()?.Node.Roles,
+                    _rootServices?.GetService<ComponentStateRegistration>(), _requiredServiceContracts);
+            var scan = binding.Behaviors.Activate();
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -199,7 +206,8 @@ public sealed class HotfixManager
             var table = HotfixRuntimeComposition.CreateDispatchTable(scan, tableVersion, _rootServices);
             pendingTable = table;
             table.ValidateMethodShapes();
-            hotfixProvider = HotfixRuntimeComposition.BuildProvider(scan.StartupServices, manifest, table.ModuleTypes, _rootServices, dependencyWarnings);
+            hotfixProvider = HotfixRuntimeComposition.BuildProvider(scan.StartupServices, binding.Manifest,
+                binding.Components, table.ModuleTypes, _rootServices, dependencyWarnings);
             table.ValidateModuleActivation(hotfixProvider);
             table.ValidateTypedDispatchDelegates();
             var snapshot = new HotfixSnapshot(

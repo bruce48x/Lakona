@@ -73,10 +73,11 @@ internal static class LakonaGameServerBootstrapper
         // Gateway (registers RpcServersHostedService)
         builder.Services.AddLakonaGameServerGateway();
 
+        var states = ComponentStateRegistration.Register(builder.Services, [applicationAssembly]);
         var componentRegistration = await HotfixComponentRegistration.PrepareAsync(
             builder.Services, builder.Configuration, runtimeOptions.Node.Roles,
             CreateDefaultHotfixAssemblySource(baseDirectory, hotfixAdminOptions),
-            application.HostAssemblyNames, application).ConfigureAwait(false);
+            application.HostAssemblyNames, application, states).ConfigureAwait(false);
         var hotfixAssemblyPath = componentRegistration.AssemblyPath;
         builder.Services.AddSingleton(_ => componentRegistration);
         builder.Services.Replace(ServiceDescriptor.Singleton(
@@ -84,7 +85,6 @@ internal static class LakonaGameServerBootstrapper
 
         try
         {
-            ComponentStateRegistration.Register(builder.Services, [applicationAssembly]);
             ConfigureNodeLifecycle(builder.Services);
             LakonaHttpHosting.Configure(builder, runtimeOptions);
             var app = builder.Build();

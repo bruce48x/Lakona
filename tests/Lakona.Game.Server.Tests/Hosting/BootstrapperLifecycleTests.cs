@@ -80,18 +80,15 @@ public sealed class BootstrapperLifecycleTests
     }
 
     [Fact]
-    public async Task Full_Hotfix_load_retains_actionable_runtime_validation_without_analyzer()
+    public async Task Invalid_actor_contract_fails_build_before_component_registration_or_root_factories()
     {
         await using var fixture = new Fixture(invalidStartArgs: true);
-        var host = await fixture.BuildAsync(FreePort());
-        try
-        {
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(TestContext.Current.CancellationToken));
-            Assert.Contains(typeof(InvalidBootstrapStartArgs).FullName!, error.Message);
-            Assert.Contains(typeof(InvalidBootstrapStartArgs).Assembly.GetName().Name!, error.Message);
-            Assert.Contains("missing [MemoryPackable]", error.Message);
-        }
-        finally { await StopAndDisposeAsync(host); }
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.BuildAsync(FreePort()));
+        Assert.Contains(typeof(InvalidBootstrapStartArgs).FullName!, error.Message);
+        Assert.Contains(typeof(InvalidBootstrapStartArgs).Assembly.GetName().Name!, error.Message);
+        Assert.Contains("missing [MemoryPackable]", error.Message);
+        Assert.Equal(0, fixture.Probe.Registrations);
+        Assert.Null(fixture.Probe.Resource);
     }
 
     [Fact]
@@ -102,7 +99,11 @@ public sealed class BootstrapperLifecycleTests
         var ct = TestContext.Current.CancellationToken;
         try
         {
+            Assert.Equal(1, fixture.Probe.Registrations);
+            Assert.Equal(0, fixture.Probe.StartupCallsAtBuild);
             await host.StartAsync(ct);
+            Assert.Equal(1, fixture.Probe.Registrations);
+            Assert.Equal(1, fixture.Probe.StartupCallsAtStart);
             Assert.NotNull(host.Services.GetRequiredService<IHotfixManager>().Current.LoadedAtUtc);
             var placement = new ActorPlacement<BootstrapSnapshotActor, string>(host.Services.GetRequiredService<IActorPlacementService>(), "snapshot");
             var input = new BootstrapStartArgs { Snapshot = new BootstrapSnapshot { Name = "hero", Items = [3, 5], Scores = new() { ["level"] = 9 } } };
@@ -130,7 +131,7 @@ public sealed class BootstrapperLifecycleTests
         finally { await StopAndDisposeAsync(host); }
     }
 
-[Fact]
+    [Fact]
     public async Task Stable_component_services_are_configured_before_host_build_and_owned_by_root()
     {
         await using var fixture = new Fixture();
@@ -288,7 +289,8 @@ public sealed class BootstrapperLifecycleTests
 
     public sealed class LifecycleProbe
     {
-        public int Starts, Stops, ActorStarts;
+        public int Registrations, Starts, Stops, ActorStarts;
+        public int StartupCallsAtBuild = -1, StartupCallsAtStart = -1;
         public bool FailStop, ObservedStart, ObservedStop;
         public bool FailFactory, FailResourceDispose, BlockStart, BlockStop;
         public int Unloads, GenerationDisposals;
@@ -368,11 +370,19 @@ public sealed class BootstrapperLifecycleTests
                 using SnapshotActor = Lakona.Game.Testing.Fixtures.App.BootstrapSnapshotActor;
                 using StartArgs = Lakona.Game.Testing.Fixtures.App.BootstrapStartArgs;
                 [assembly: HotfixApplication(typeof(Lakona.Game.Testing.Fixtures.App.Generated.HotfixApplicationMarker))]
-                [assembly: HotfixManifest(1, 4, typeof(SnapshotBehavior), typeof(ProbeComponent), typeof(Registration))]
+                [assembly: HotfixManifest(1, 5, typeof(SnapshotBehavior), typeof(ProbeComponent), typeof(Registration), typeof(Startup))]
+                [assembly: HotfixEntry(typeof(Startup), HotfixEntryKind.ConfigureServices, "Configure", typeof(IServiceCollection))]
                 [assembly: HotfixEntry(typeof(SnapshotBehavior), HotfixEntryKind.ActorStart, "Start", typeof(SnapshotActor), typeof(ActorStartCall<StartArgs>))]
                 [assembly: HotfixEntry(typeof(ProbeComponent), HotfixEntryKind.ComponentConfigureServices, "Register", typeof(IServiceCollection), typeof(IConfiguration))]
                 [assembly: HotfixEntry(typeof(ProbeComponent), HotfixEntryKind.ComponentStart, "Start", typeof(CancellationToken))]
                 [assembly: HotfixEntry(typeof(ProbeComponent), HotfixEntryKind.ComponentStop, "Stop", typeof(CancellationToken))]
+                [HotfixStartup]
+                public static class Startup
+                {
+                    public static int Calls;
+                    [HotfixConfigureServices]
+                    public static void Configure(IServiceCollection services) => Calls++;
+                }
                 [HotfixBehaviorOf(typeof(SnapshotActor))]
                 public sealed class SnapshotBehavior(Probe probe)
                 {
@@ -394,10 +404,14 @@ public sealed class BootstrapperLifecycleTests
                     [ComponentConfigureServices]
                     public static void Register(IServiceCollection services, IConfiguration configuration)
                     {
+                        foreach (var descriptor in services)
+                            if (!descriptor.IsKeyedService && descriptor.ImplementationInstance is Probe owner)
+                                owner.Registrations++;
                         services.AddSingleton(provider =>
                         {
                             var probe = provider.GetRequiredService<Probe>();
                             var context = AssemblyLoadContext.GetLoadContext(typeof(ProbeComponent).Assembly);
+                            probe.StartupCallsAtBuild = Startup.Calls;
                             probe.PreparedContext = new WeakReference(context);
                             context.Unloading += _ => probe.Unloads++;
                             return probe.Resource = new Resource(configuration["Lakona:Node:Id"]) { FailDispose = probe.FailResourceDispose };
@@ -409,6 +423,7 @@ public sealed class BootstrapperLifecycleTests
                     [ComponentStart]
                     public async ValueTask Start(CancellationToken cancellationToken)
                     {
+                        probe.StartupCallsAtStart = Startup.Calls;
                         probe.Starts++;
                         probe.StartEntered.TrySetResult();
                         if (probe.BlockStart) await probe.StartRelease.Task.WaitAsync(cancellationToken);

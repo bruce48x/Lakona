@@ -720,14 +720,15 @@ Do not switch to all-to-all probing to reduce detection time.
 
 ## Startup And Shutdown
 
-Before node startup, host Build runs role-filtered `ComponentConfigureServices`
-and initializes root-owned resource factories. Component lifecycle and ownership
+Before node startup, host Build checks the initial Hotfix contracts and local
+component graph, runs role-filtered `ComponentConfigureServices` and initializes
+root-owned resource factories. Component lifecycle and ownership
 are defined in [Hotfix Components](./hotfix/components.md).
 
 Node startup order:
 
-1. load and validate the initial Hotfix, starting role-selected components
-   inside its activation;
+1. activate the prepared Hotfix, validate the resulting registrations and
+   start role-selected components;
 2. bind node-to-node RPC, verify the exact cluster BuildTag, and join the
    Membership Table as `Joining`;
 3. verify two-way connectivity and run recovery participants;
@@ -863,8 +864,8 @@ Dispose the lease before stopping the node. `UseHotfixAssembly` requires a
 file-backed Hotfix assembly and its matching ServerApp. The test node reads the
 generated App marker, checks that the file still matches the loaded module, and
 validates the DLL in a temporary collectible load context using the host's
-required contracts and dispatch boundary checks. It activates the already
-loaded types once. Use [full host tests](contributing/testing.md#full-application-host-tests)
+required contracts, dispatch boundary checks and component rules. Configuration
+hooks run only on the already loaded types. Use [full host tests](contributing/testing.md#full-application-host-tests)
 to exercise reload publication and rollback.
 
 This makes node join, graceful stop, abrupt stop, restart with a new

@@ -7,6 +7,7 @@ using Lakona.Game.Testing;
 using Lakona.Game.Testing.Fixtures.App;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -25,18 +26,31 @@ public sealed class HotfixApplicationContractTests : IDisposable
     [InlineData(FixtureMarker, "unowned", "is not declared by ServerApp")]
     [InlineData(FixtureMarker, "private", "must resolve from a shared AssemblyLoadContext")]
     [InlineData(null, "empty", "missing [HotfixApplication]")]
+    [InlineData(FixtureMarker, "bad-hook", "ValueTask(CancellationToken)")]
+    [InlineData(FixtureMarker, "cycle", "Component dependency cycle")]
     public async Task Production_and_in_process_reject_the_same_artifact_before_startup(
         string? marker, string scenario, string diagnostic)
     {
         var app = marker == TestMarker ? typeof(LakonaGameServerTests).Assembly : typeof(BootstrapSnapshotActor).Assembly;
         var application = HotfixApplicationContract.FromApp(app);
         var candidate = Compile(marker, scenario);
+        var services = new ServiceCollection();
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            using var registration = await HotfixComponentRegistration.PrepareAsync(
+                services, new ConfigurationBuilder().Build(), ["data"],
+                new CurrentDirectoryHotfixAssemblySource(directory.FullName, "Server.Hotfix.dll"),
+                application.HostAssemblyNames, application);
+        });
+        Assert.Contains(diagnostic, failure.Message);
+        Assert.Empty(services);
+
         await using var provider = CreateProvider(application);
         var token = TestContext.Current.CancellationToken;
         var validation = await provider.GetRequiredService<IHotfixManager>().ValidateAsync(token);
         Assert.False(validation.Succeeded);
         var reason = Assert.Single(validation.Diagnostics);
-        Assert.Contains(diagnostic, reason);
+        Assert.Equal(failure.Message, reason);
 
         await using var cluster = new LakonaTestClusterBuilder()
             .AddNode("data-1", "data")
@@ -75,14 +89,19 @@ public sealed class HotfixApplicationContractTests : IDisposable
         var manifest = scenario switch
         {
             "private" => """
-                [assembly: HotfixManifest(1, 2, typeof(Startup), typeof(LocalLifecycle))]
+                [assembly: HotfixManifest(1, 3, typeof(Startup), typeof(Resource), typeof(LocalLifecycle))]
                 [assembly: HotfixLifecycleContracts(typeof(LocalLifecycle), typeof(ILocalLifecycle))]
                 """,
             "wrong-call" or "unowned" => """
-                [assembly: HotfixManifest(1, 2, typeof(Startup), typeof(Service))]
+                [assembly: HotfixManifest(1, 3, typeof(Startup), typeof(Resource), typeof(Service))]
                 [assembly: HotfixEntry(typeof(Service), HotfixEntryKind.Rpc, "Run", typeof(IHotfixServiceCall<int>), RpcMethodId = 1)]
                 """,
-            "empty" => "[assembly: HotfixManifest(1, 1, typeof(Startup))]",
+            "empty" => "[assembly: HotfixManifest(1, 2, typeof(Startup), typeof(Resource))]",
+            "bad-hook" => """
+                [assembly: HotfixManifest(1, 3, typeof(Startup), typeof(Resource), typeof(BadHook))]
+                [assembly: HotfixEntry(typeof(BadHook), HotfixEntryKind.ComponentStart, "Start")]
+                """,
+            "cycle" => "[assembly: HotfixManifest(1, 2, typeof(Startup), typeof(Resource), typeof(Cyclic))]",
             _ => throw new ArgumentOutOfRangeException(nameof(scenario))
         };
         var contract = scenario == "unowned" ? "IUnowned" : TestMarker + ".GeneratedRequiredServiceForTest";
@@ -91,11 +110,24 @@ public sealed class HotfixApplicationContractTests : IDisposable
             using System.Threading.Tasks;
             using Lakona.Game.Server.Hotfix;
             using Lakona.Game.Server.Hotfix.Abstractions;
+            using Microsoft.Extensions.Configuration;
             using Microsoft.Extensions.DependencyInjection;
             using Lakona.Rpc.Core;
             {{link}}
             {{manifest}}
             [assembly: HotfixEntry(typeof(Startup), HotfixEntryKind.ConfigureServices, "Setup", typeof(IServiceCollection))]
+            [assembly: HotfixEntry(typeof(Resource), HotfixEntryKind.ComponentConfigureServices, "Setup", typeof(IServiceCollection), typeof(IConfiguration))]
+            [HotfixComponent]
+            public sealed class Resource
+            {
+                [ComponentConfigureServices]
+                public static void Setup(IServiceCollection services, IConfiguration configuration) =>
+                    throw new Exception("unexpected component registration");
+            }
+            [HotfixComponent]
+            public sealed class BadHook { [ComponentStart] public void Start() { } }
+            [HotfixComponent]
+            public sealed class Cyclic(Cyclic dependency) { }
             [HotfixStartup]
             public static class Startup
             {

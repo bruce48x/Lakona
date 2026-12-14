@@ -100,16 +100,16 @@ public sealed class LakonaInProcessClusterInfrastructure
         IConfiguration configuration)
     {
         var application = HotfixApplicationContract.FromHotfix(hotfixAssembly);
-        ValidateArtifact(hotfixAssembly, application);
+        var states = ComponentStateRegistration.Register(services, [application.Assembly]);
+        ValidateArtifact(hotfixAssembly, application, roles, states);
 
         // Keep the test assembly's type identity for generated ActorAccess and module assertions.
-        var manifest = HotfixContractIndex.Read(hotfixAssembly, application);
-        LakonaGameServerBootstrapper.RegisterApplicationServices(services, application);
-        var registration = HotfixComponentRegistration.Configure(services, manifest, configuration, roles);
-        services.AddSingleton(_ => registration);
-        ComponentStateRegistration.Register(services, [application.Assembly]);
-        var scan = HotfixBehaviorScanner.Bind(manifest, application, loadContext: null);
         var roleCatalog = new NodeRoleCatalog(roles, LakonaGameServerBootstrapper.DiscoverActorTypes(application.Assembly));
+        var binding = new HotfixContractBinding(hotfixAssembly, application, null, roleCatalog.LocalRoles, states);
+        LakonaGameServerBootstrapper.RegisterApplicationServices(services, application);
+        var registration = HotfixComponentRegistration.Configure(services, binding, configuration);
+        services.AddSingleton(_ => registration);
+        var scan = binding.Behaviors.Activate();
         services.RemoveAll<NodeRoleCatalog>();
         services.AddSingleton(roleCatalog);
 
@@ -126,13 +126,14 @@ public sealed class LakonaInProcessClusterInfrastructure
         services.AddSingleton<IHotfixRuntimeAccessor>(provider =>
             new InProcessHotfixRuntimeAccessor(
                 provider,
-                manifest,
+                binding,
                 scan,
                 hotfixVersion));
         services.AddSingleton<ILakonaNodeLifecycleParticipant, InProcessComponentParticipant>();
     }
 
-    private static void ValidateArtifact(Assembly hotfix, HotfixApplicationContract application)
+    private static void ValidateArtifact(Assembly hotfix, HotfixApplicationContract application,
+        IReadOnlyList<string> roles, ComponentStateRegistration states)
     {
         if (string.IsNullOrEmpty(hotfix.Location))
             throw new InvalidOperationException("UseHotfixAssembly requires a file-backed Hotfix DLL for collectible validation.");
@@ -143,8 +144,7 @@ public sealed class LakonaInProcessClusterInfrastructure
             var candidate = context.LoadMainAssemblyFromBytes(hotfix.Location);
             if (candidate.ManifestModule.ModuleVersionId != hotfix.ManifestModule.ModuleVersionId)
                 throw new InvalidOperationException($"'{hotfix.Location}' changed after loading. Restart the test with the same Hotfix build.");
-            var manifest = HotfixContractIndex.Read(candidate, application);
-            HotfixBehaviorScanner.Bind(manifest, application, context, invokeStartup: false);
+            _ = new HotfixContractBinding(candidate, application, context, roles, states);
         }
         finally
         {
@@ -173,7 +173,7 @@ public sealed class LakonaInProcessClusterInfrastructure
 
         internal InProcessHotfixRuntimeAccessor(
             IServiceProvider services,
-            HotfixContractIndex manifest,
+            HotfixContractBinding binding,
             HotfixBehaviorScanResult scan,
             string hotfixVersion)
         {
@@ -185,7 +185,7 @@ public sealed class LakonaInProcessClusterInfrastructure
                 table = HotfixRuntimeComposition.CreateDispatchTable(scan, 1, services);
                 table.ValidateMethodShapes();
                 generationServices = HotfixRuntimeComposition.BuildProvider(
-                    scan.StartupServices, manifest, table.ModuleTypes, services);
+                    scan.StartupServices, binding.Manifest, binding.Components, table.ModuleTypes, services);
                 table.ValidateModuleActivation(generationServices);
                 table.ValidateTypedDispatchDelegates();
                 services.GetRequiredService<Sessions.GameSessionLifecycleBindings>()
@@ -195,7 +195,7 @@ public sealed class LakonaInProcessClusterInfrastructure
                     generationServices,
                     table,
                     generationServices,
-                    manifest.Assembly,
+                    binding.Manifest.Assembly,
                     loadContext: null,
                     sourceVersion: hotfixVersion,
                     sourcePath: null,

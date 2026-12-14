@@ -51,27 +51,41 @@ public static class HotfixBehaviorScanner
         }
 
         return diagnostics.Count == 0
-            ? Bind(manifests, includedTypes, requiredServiceContracts)
+            ? ConfigureStartup(Discover(manifests, includedTypes, requiredServiceContracts))
             : new HotfixBehaviorScanResult([], [], diagnostics);
     }
 
-    internal static HotfixBehaviorScanResult Bind(
-        HotfixContractIndex manifest, HotfixApplicationContract? application, HotfixAssemblyLoadContext? loadContext,
-        IReadOnlyList<Type>? additionalContracts = null, bool invokeStartup = true)
+    // Binding only reads metadata. The host can validate the complete candidate and build
+    // its stable root before any per-generation Startup configuration is executed.
+    internal sealed record Binding(
+        HotfixBehaviorScanResult Declarations,
+        IReadOnlyList<(Type Type, MethodInfo? Actors, MethodInfo? Services)> StartupHooks)
     {
-        var result = Bind([manifest], null, additionalContracts, loadContext, application, invokeStartup);
+        internal HotfixBehaviorScanResult Activate() => RequireSuccess(ConfigureStartup(this));
+    }
+
+    internal static Binding Bind(
+        HotfixContractIndex manifest, HotfixApplicationContract? application, HotfixAssemblyLoadContext? loadContext,
+        IReadOnlyList<Type>? additionalContracts = null)
+    {
+        var binding = Discover([manifest], null, additionalContracts, loadContext, application);
+        RequireSuccess(binding.Declarations);
+        return binding;
+    }
+
+    private static HotfixBehaviorScanResult RequireSuccess(HotfixBehaviorScanResult result)
+    {
         if (!result.Succeeded)
             throw new InvalidOperationException(string.Join(Environment.NewLine, result.Diagnostics));
         return result;
     }
 
-    private static HotfixBehaviorScanResult Bind(
+    private static Binding Discover(
         IReadOnlyList<HotfixContractIndex> manifests,
         IReadOnlyList<Type>? includedTypes,
         IReadOnlyList<Type>? requiredServiceContracts,
         HotfixAssemblyLoadContext? loadContext = null,
-        HotfixApplicationContract? application = null,
-        bool invokeStartup = true)
+        HotfixApplicationContract? application = null)
     {
         var methods = new List<HotfixMethodBinding>();
         var services = new List<HotfixServiceMethodBinding>();
@@ -79,19 +93,13 @@ public static class HotfixBehaviorScanner
         var httpEndpoints = new List<HotfixHttpEndpointMethodBinding>();
         var actorMethods = new List<HotfixActorMethodDescriptor>();
         var timerMethods = new List<HotfixTimerMethodDescriptor>();
-        var actorStartups = new List<ActorStartupDeclaration>();
-        var actorPlacements = new List<ActorPlacementDeclaration>();
         var actorLifecycles = new Dictionary<Type, ActorLifecycleMethods>();
-        var startupServices = new List<ServiceDescriptor>();
         var diagnostics = new List<string>();
         var keys = new HashSet<HotfixMethodKey>();
         var actorMethodKeys = new HashSet<string>(StringComparer.Ordinal);
         var timerMethodKeys = new HashSet<string>(StringComparer.Ordinal);
         var serviceKeys = new HashSet<string>(StringComparer.Ordinal);
         var httpServiceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var startupActors = new HashSet<Type>();
-        var invalidStartupActors = new HashSet<Type>();
-        var placementActors = new HashSet<Type>();
         var serviceImplementations = new Dictionary<Type, HashSet<Type>>();
         var included = includedTypes is null ? null : new HashSet<Type>(includedTypes);
         var scanTypes = manifests.SelectMany(index => index.Modules
@@ -223,26 +231,18 @@ public static class HotfixBehaviorScanner
         if (diagnostics.Count == 0 && loadContext is not null)
             diagnostics.AddRange(HotfixDispatchBoundaryValidator.Validate(loadContext, methods, services, timerMethods, lifecycles, actorLifecycles.Keys));
 
-        // Collect declarations for every module before executing any application configuration.
-        if (diagnostics.Count == 0 && invokeStartup)
-        {
-            foreach (var hooks in startupHooks)
-                InvokeStartupHooks(hooks.Type, hooks.Actors, hooks.Services, actorStartups, actorPlacements,
-                    startupServices, diagnostics, startupActors, invalidStartupActors, placementActors);
-        }
-
-        return new HotfixBehaviorScanResult(
+        var declarations = new HotfixBehaviorScanResult(
             methods,
             services,
             actorMethods,
-            actorStartups,
-            actorPlacements,
+            [],
+            [],
             actorLifecycles
                 .OrderBy(static item => item.Key.FullName, StringComparer.Ordinal)
                 .Select(static item => item.Value.ToDescriptor(item.Key))
                 .ToArray(),
             timerMethods,
-            startupServices,
+            [],
             diagnostics)
         {
             Lifecycles = lifecycles,
@@ -251,6 +251,32 @@ public static class HotfixBehaviorScanner
                 .ThenBy(static endpoint => endpoint.Endpoint.Method, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(static endpoint => endpoint.Endpoint.RoutePattern, StringComparer.OrdinalIgnoreCase)
                 .ToArray()
+        };
+        return new Binding(declarations, startupHooks);
+    }
+
+    private static HotfixBehaviorScanResult ConfigureStartup(Binding binding)
+    {
+        if (!binding.Declarations.Succeeded || binding.StartupHooks.Count == 0)
+            return binding.Declarations;
+
+        var actorStartups = new List<ActorStartupDeclaration>();
+        var actorPlacements = new List<ActorPlacementDeclaration>();
+        var startupServices = new List<ServiceDescriptor>();
+        var diagnostics = new List<string>();
+        var startupActors = new HashSet<Type>();
+        var invalidStartupActors = new HashSet<Type>();
+        var placementActors = new HashSet<Type>();
+        foreach (var hooks in binding.StartupHooks)
+            InvokeStartupHooks(hooks.Type, hooks.Actors, hooks.Services, actorStartups, actorPlacements,
+                startupServices, diagnostics, startupActors, invalidStartupActors, placementActors);
+
+        return binding.Declarations with
+        {
+            ActorStartups = actorStartups,
+            ActorPlacements = actorPlacements,
+            StartupServices = startupServices,
+            Diagnostics = diagnostics
         };
     }
 

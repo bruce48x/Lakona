@@ -330,6 +330,7 @@ public sealed class AgarSessionLifecycleTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var provider = BuildLifecycleServices(includeActors: true).BuildReadyServiceProvider(ct);
+        await TestHotfix.LoadCurrentAsync(provider, ct);
         var actors = provider.GetRequiredService<IActorRuntime>();
         var id = new UserId("player-1");
         await provider.GetRequiredService<ActorActivationCatalog>()

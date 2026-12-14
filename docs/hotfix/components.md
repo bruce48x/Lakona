@@ -137,7 +137,10 @@ The signature is exactly public static non-generic `void(IServiceCollection,
 IConfiguration)`, with two mandatory by-value parameters, no `async`, and at
 most one marked method per component. Names are not binding. State itself remains
 framework-registered; the hook cannot register or replace any marked State or component.
-All declarations are validated before any registration method executes.
+The host checks [the full contract](architecture.md#contract-discovery) before
+calling the first registration method. A missing RPC implementation, invalid
+lifecycle signature, conflicting State owner or local component cycle fails
+`BuildAsync` before any component can register a root factory.
 
 The component's existing optional `NodeRole` filters registration as well as
 activation; unmarked means every node. Filtering occurs before construction or
@@ -169,9 +172,9 @@ previous successful resources are released with root DI if startup fails.
 
 Registrations belong to root DI. A registered singleton is shared by every
 Hotfix generation and is disposed by root DI after component Stop and generation
-cleanup. The first Hotfix assembly is loaded before root Build and handed directly
-to HotfixManager for first activation; a moving version pointer cannot select a
-different initial assembly. A host disposed without Start unloads this prepared
+cleanup. HotfixManager takes the first assembly and its validated bindings from
+the host at startup. A moving version pointer cannot select a different initial
+assembly. A host disposed without Start unloads this prepared
 assembly too. Hotfix Validate/reload validates the declaration but does not repeat
 registration. Editing registration logic takes effect only after node restart.
 Changing stable types still requires rebuilding App and Hotfix together. Existing

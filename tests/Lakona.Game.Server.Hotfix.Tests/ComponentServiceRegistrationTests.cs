@@ -33,7 +33,7 @@ public sealed class ComponentServiceRegistrationTests
             """);
         var services = new ServiceCollection();
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["value"] = "configured" }).Build();
-        using var registration = HotfixComponentRegistration.Configure(services, HotfixContractIndex.Read(assembly), config, [role]);
+        using var registration = HotfixComponentRegistration.Configure(services, Bind(assembly, [role]), config);
         RegistrationProbe[] resources;
         using (var root = services.BuildServiceProvider())
         {
@@ -76,7 +76,7 @@ public sealed class ComponentServiceRegistrationTests
             }
             """ + "[HotfixComponent, NodeRole(\"data\")] public sealed class Z { [ComponentConfigureServices] " + method + " }");
         var error = Assert.Throws<InvalidOperationException>(() => HotfixComponentRegistration.Configure(
-            new ServiceCollection(), HotfixContractIndex.Read(assembly), new ConfigurationBuilder().Build(), ["gateway"]));
+            new ServiceCollection(), Bind(assembly, ["gateway"]), new ConfigurationBuilder().Build()));
         Assert.Contains("public static", error.Message);
         Assert.DoesNotContain("USER_CODE_EXECUTED", error.Message);
     }
@@ -86,7 +86,7 @@ public sealed class ComponentServiceRegistrationTests
     public void Configuration_requires_one_method_on_a_hotfix_component(string source)
     {
         var error = Assert.Throws<InvalidOperationException>(() => HotfixComponentRegistration.Configure(
-            new ServiceCollection(), HotfixContractIndex.Read(Compile(source)), new ConfigurationBuilder().Build(), []));
+            new ServiceCollection(), Bind(Compile(source)), new ConfigurationBuilder().Build()));
         Assert.Contains("HotfixComponent", error.Message);
     }
 
@@ -102,7 +102,7 @@ public sealed class ComponentServiceRegistrationTests
     {
         var assembly = Compile("[HotfixComponent] public sealed class A { [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) { " + body + " } }");
         var error = Assert.Throws<InvalidOperationException>(() => HotfixComponentRegistration.Configure(
-            new ServiceCollection(), HotfixContractIndex.Read(assembly), new ConfigurationBuilder().Build(), []));
+            new ServiceCollection(), Bind(assembly), new ConfigurationBuilder().Build()));
         Assert.Contains("unkeyed singleton of closed stable types", error.Message);
     }
 
@@ -113,7 +113,7 @@ public sealed class ComponentServiceRegistrationTests
     {
         var assembly = Compile("[HotfixComponent] public sealed class A { [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) { " + body + " } }");
         var services = new ServiceCollection();
-        using var registration = HotfixComponentRegistration.Configure(services, HotfixContractIndex.Read(assembly), new ConfigurationBuilder().Build(), []);
+        using var registration = HotfixComponentRegistration.Configure(services, Bind(assembly), new ConfigurationBuilder().Build());
         using var root = services.BuildServiceProvider();
         var error = Assert.Throws<InvalidOperationException>(() => registration.Initialize(root));
         Assert.Contains("stable resource", error.Message);
@@ -133,7 +133,7 @@ public sealed class ComponentServiceRegistrationTests
             }
             """);
         var services = new ServiceCollection();
-        using var registration = HotfixComponentRegistration.Configure(services, HotfixContractIndex.Read(assembly), new ConfigurationBuilder().Build(), []);
+        using var registration = HotfixComponentRegistration.Configure(services, Bind(assembly), new ConfigurationBuilder().Build());
         var root = services.BuildServiceProvider();
         var error = Assert.Throws<ArgumentException>(() => registration.Initialize(root));
         Assert.Equal("broken root resource", error.Message);
@@ -237,6 +237,9 @@ public sealed class ComponentServiceRegistrationTests
                 services.AddSingleton(provider => { provider.GetRequiredService<RegistrationCounter>().FactoryCalls++; return new RegistrationProbe("{{version}}"); });
         }
         """;
+
+    private static HotfixContractBinding Bind(Assembly assembly, IReadOnlyList<string>? roles = null) =>
+        new(assembly, application: null, context: null, roles, states: null);
 
     private static Assembly Compile(string declarations) => AssemblyLoadContext.Default.LoadFromStream(new MemoryStream(CompileBytes(declarations)));
 

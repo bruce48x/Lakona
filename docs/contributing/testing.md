@@ -94,6 +94,10 @@ when a test needs production App discovery, full Hotfix DLL scanning/loading,
 component startup, readiness and listeners. Do not reflect into the internal
 bootstrapper or `BuildAsyncForTesting`.
 
+For Game.Server 0.56.1+, assert initial Hotfix contract failures at `BuildAsync`.
+A component registration probe should observe zero calls on failure. Use
+`StartAsync` to test per-generation Startup, service activation and rollback.
+
 ```csharp
 var host = await LakonaGameServer.BuildAsync(
     Array.Empty<string>(),

@@ -10,7 +10,7 @@ internal sealed class ComponentStateRegistration(IReadOnlySet<Type> types)
 {
     internal IReadOnlySet<Type> Types { get; } = types;
 
-    internal static void Register(IServiceCollection services, IEnumerable<Assembly> assemblies)
+    internal static ComponentStateRegistration Register(IServiceCollection services, IEnumerable<Assembly> assemblies)
     {
         var types = assemblies.Distinct().SelectMany(assembly => assembly.GetTypes())
             .OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
@@ -29,7 +29,9 @@ internal sealed class ComponentStateRegistration(IReadOnlySet<Type> types)
                 throw new InvalidOperationException($"Component state '{state.FullName}' must only be registered by the framework.");
             services.AddSingleton(state);
         }
-        services.AddSingleton(new ComponentStateRegistration(states));
+        var registration = new ComponentStateRegistration(states);
+        services.AddSingleton(registration);
+        return registration;
     }
 
     internal static bool IsState(Type type) => type.IsDefined(typeof(ComponentStateAttribute), false);

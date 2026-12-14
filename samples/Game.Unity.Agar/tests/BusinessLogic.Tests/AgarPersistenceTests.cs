@@ -28,7 +28,7 @@ public sealed class AgarPersistenceTests
             ["ConnectionStrings:AgarGamePostgres"] = "Host=localhost;Database=test;Username=test"
         }).Build();
         var services = new ServiceCollection();
-        using var registration = HotfixComponentRegistration.Configure(services, TestHotfix.ReadManifest(), configuration,
+        using var registration = await TestHotfix.PrepareComponentsAsync(services, configuration,
             Lakona.Game.Server.Configuration.LakonaGameNodeOptions.FromConfiguration(configuration.GetSection("Lakona:Node")).Roles);
         await using var provider = services.BuildServiceProvider();
         registration.Initialize(provider);
@@ -43,11 +43,12 @@ public sealed class AgarPersistenceTests
             ["Lakona:Node:Roles:0"] = "gateway"
         }).Build();
         var services = new ServiceCollection();
-        using var registration = HotfixComponentRegistration.Configure(services, TestHotfix.ReadManifest(), configuration, ["gateway"]);
+        using var registration = await TestHotfix.PrepareComponentsAsync(services, configuration, ["gateway"]);
         await using var provider = services.BuildServiceProvider();
         registration.Initialize(provider);
         Assert.Null(provider.GetService<NpgsqlDataSource>());
-        Assert.Null(provider.GetService<RedisLeaderboardState>());
+        // The host registers stable State on every node. Only the data role may open a connection.
+        Assert.Null(Assert.Single(provider.GetServices<RedisLeaderboardState>()).Connection);
     }
 
     [Fact]
