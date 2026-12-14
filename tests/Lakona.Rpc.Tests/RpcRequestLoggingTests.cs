@@ -175,7 +175,13 @@ public sealed class RpcRequestLoggingTests
     {
         LoopbackTransport.CreatePair(out var clientTransport, out var serverTransport);
         var serializer = new JsonRpcSerializer();
-        var loggerProvider = new CategoryRecordingLoggerProvider();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var completionLogged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loggerProvider = new CategoryRecordingLoggerProvider(entry =>
+        {
+            if (entry.Message.Contains("RPC request completed", StringComparison.Ordinal))
+                completionLogged.TrySetResult();
+        });
         using var loggerFactory = LoggerFactory.Create(logging =>
         {
             logging.SetMinimumLevel(LogLevel.Trace);
@@ -183,12 +189,12 @@ public sealed class RpcRequestLoggingTests
         });
         var requestLogger = loggerFactory.CreateLogger("Lakona.Rpc.Server.Request");
         var registry = new RpcServiceRegistry();
-        var server = new RpcSession(
+        await using var server = new RpcSession(
             serverTransport,
             serializer,
             registry: registry,
             connectionId: "request-log-test",
-            ownsTransport: false,
+            ownsTransport: true,
             requestLogger: requestLogger);
         registry.Register(1, 1, (_, req, ct) =>
         {
@@ -200,12 +206,14 @@ public sealed class RpcRequestLoggingTests
         });
 
         await server.StartAsync();
-        var client = new RpcClientRuntime(clientTransport, serializer);
-        await client.StartAsync();
+        await using var client = new RpcClientRuntime(clientTransport, serializer);
+        await client.StartAsync(deadline.Token);
 
-        var response = await client.CallAsync(EchoMethod, "ping");
+        var response = await client.CallAsync(EchoMethod, "ping", deadline.Token);
 
         Assert.Equal("echo:ping", response);
+        // The client can receive the response before the server logs completion.
+        await completionLogged.Task.WaitAsync(deadline.Token);
         Assert.Contains(loggerProvider.Entries, entry =>
             entry.Category == "Lakona.Rpc.Server.Request" &&
             entry.Level == LogLevel.Trace &&
@@ -216,10 +224,6 @@ public sealed class RpcRequestLoggingTests
             entry.Level == LogLevel.Trace &&
             entry.Message.Contains("RPC request completed", StringComparison.Ordinal) &&
             entry.Message.Contains("status=Ok", StringComparison.OrdinalIgnoreCase));
-
-        await client.DisposeAsync();
-        await server.StopAsync();
-        await clientTransport.DisposeAsync();
     }
 
     [Fact]

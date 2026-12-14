@@ -189,19 +189,29 @@ public sealed class RpcRouteTelemetryTests : IDisposable
     {
         using var metrics = new Metrics();
         var entered = Signal();
+        var releaseFirst = Signal();
         await using var fixture = new Fixture(new RpcServerLimits { MaxConcurrentRequestsPerSession = 1 });
         fixture.Registry.Register(10, 20, async (_, request, token) =>
         {
             entered.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            await releaseFirst.Task;
+            token.ThrowIfCancellationRequested();
             return RpcServerResponse.Encode(request.RequestId, RpcStatus.Ok, ReadOnlyMemory<byte>.Empty);
         });
         await fixture.StartAsync();
-        await fixture.SendAsync(1, 10, 20);
-        await entered.Task.WaitAsync(Deadline.Token);
-        await fixture.SendAsync(2, known ? 10 : 999, known ? 20 : 888);
-        await metrics.WaitAsync("started", 2);
-        await fixture.Server.StopAsync();
+        Task stop;
+        try
+        {
+            await fixture.SendAsync(1, 10, 20);
+            await entered.Task.WaitAsync(Deadline.Token);
+            await fixture.SendAsync(2, known ? 10 : 999, known ? 20 : 888);
+            await metrics.WaitAsync("started", 2);
+            stop = fixture.Server.StopAsync().AsTask();
+            // Hold the only slot until the queued request has recorded its terminal outcome.
+            await metrics.WaitAsync("duration", 1);
+        }
+        finally { releaseFirst.TrySetResult(); }
+        await stop.WaitAsync(Deadline.Token);
         await metrics.WaitAsync("duration", 2);
         Assert.Equal(7, metrics.Items.Count);
         Assert.Equal(1, metrics.Count("queue.duration"));
