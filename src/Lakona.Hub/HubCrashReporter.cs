@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -53,7 +52,7 @@ internal static class HubCrashReporter
             WriteAtomically(
                 SessionPath,
                 JsonSerializer.Serialize(
-                    new StoredHubSession(SchemaVersion, DateTimeOffset.UtcNow, CurrentVersion),
+                    new StoredHubSession(SchemaVersion, DateTimeOffset.UtcNow, HubDiagnostics.CurrentVersion),
                     HubJsonContext.Default.StoredHubSession));
 
             if (registerHandlers && !handlersRegistered)
@@ -68,7 +67,7 @@ internal static class HubCrashReporter
     {
         lock (Sync)
         {
-            activity = Sanitize(value);
+            activity = HubDiagnostics.RedactPaths(value);
         }
     }
 
@@ -165,8 +164,7 @@ internal static class HubCrashReporter
             .AppendLine()
             .AppendLine("Paths in this report were automatically redacted. Please review before submitting.")
             .ToString();
-        return "https://github.com/bruce48x/Lakona/issues/new?labels=bug%2Chub&title=" +
-               Uri.EscapeDataString(title) + "&body=" + Uri.EscapeDataString(body);
+        return HubDiagnostics.CreateIssueUrl(title, body);
     }
 
     private static void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e) =>
@@ -179,12 +177,12 @@ internal static class HubCrashReporter
             DateTimeOffset.UtcNow,
             source,
             activity,
-            CurrentVersion,
-            Sanitize(RuntimeInformation.OSDescription),
+            HubDiagnostics.CurrentVersion,
+            HubDiagnostics.RedactPaths(RuntimeInformation.OSDescription),
             RuntimeInformation.ProcessArchitecture.ToString(),
-            Sanitize(exceptionType),
-            Truncate(Sanitize(message), 2_000),
-            Truncate(Sanitize(stackTrace), MaximumTextLength));
+            HubDiagnostics.RedactPaths(exceptionType),
+            Truncate(HubDiagnostics.RedactPaths(message), 2_000),
+            Truncate(HubDiagnostics.RedactPaths(stackTrace), MaximumTextLength));
 
     private static StoredHubCrashReport? LoadReport()
     {
@@ -226,33 +224,8 @@ internal static class HubCrashReporter
         File.Move(temporaryPath, path, overwrite: true);
     }
 
-    private static string Sanitize(string value)
-    {
-        var result = value;
-        foreach (var (path, replacement) in SensitivePaths())
-        {
-            if (!string.IsNullOrWhiteSpace(path))
-            {
-                result = result.Replace(path, replacement, StringComparison.OrdinalIgnoreCase);
-            }
-        }
-
-        return result;
-    }
-
-    private static IEnumerable<(string Path, string Replacement)> SensitivePaths()
-    {
-        yield return (Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "<USER_PROFILE>");
-        yield return (Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "<LOCAL_APP_DATA>");
-        yield return (Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "<APP_DATA>");
-        yield return (Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), "<TEMP>");
-    }
-
     private static string Truncate(string value, int maximumLength) =>
         value.Length <= maximumLength ? value : value[..maximumLength] + "\n… truncated …";
-
-    private static string CurrentVersion =>
-        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "unknown";
 
     private static string DefaultDataDirectory()
     {

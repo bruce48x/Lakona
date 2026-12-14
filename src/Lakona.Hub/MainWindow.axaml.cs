@@ -5,6 +5,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
@@ -20,6 +21,8 @@ public sealed partial class MainWindow : Window
 {
     private const string HelpIssuesUrl = "https://github.com/bruce48x/Lakona/issues";
     private StoredHubCrashReport? pendingCrashReport;
+    private ProjectCreationFailure? creationFailure;
+    private readonly IFailureLogStore creationLogs;
 
     private readonly LakonaProjectInspector inspector = new();
     private readonly LakonaProjectCreator projectCreator = new();
@@ -95,8 +98,10 @@ public sealed partial class MainWindow : Window
         ManualApplicationStore manualApplicationStore,
         HubUserSettingsStore userSettingsStore,
         HubUserSettings settings,
-        bool enableStartupDetection)
+        bool enableStartupDetection,
+        IFailureLogStore? creationLogs = null)
     {
+        this.creationLogs = creationLogs ?? new FileFailureLogStore("creation");
         Localization = localization;
         ThemeSettings = new HubThemeSettings(localization, settings.Theme);
         EnvironmentWorkflow = new HubEnvironmentWorkflow(
@@ -548,7 +553,7 @@ public sealed partial class MainWindow : Window
 
     private async void ContinueCreateProject_Click(object? sender, RoutedEventArgs e)
     {
-        if (CreationForm.IsCreating)
+        if (CreationForm.IsCreating || creationFailure is not null)
         {
             return;
         }
@@ -559,11 +564,14 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        HideFeedback();
+        Sidebar.IsEnabled = MainContent.IsEnabled = false;
         CreationForm.IsCreating = true;
-        ShowFeedback(Localization.Text.CreatingProject(CreationForm.ProjectName.Trim()));
+        var progress = new CreationProgress(CreationForm.ReportProgress);
+        var draft = CreationForm.CaptureDraft();
+        var sdkVersion = EnvironmentWorkflow.SdkVersion;
         try
         {
-            var progress = new Progress<LakonaProjectCreationProgress>(CreationForm.ReportProgress);
             var clientEditorPath = EnvironmentWorkflow.FindClientEditorPath(
                 CreationForm.SelectedClient.Id,
                 CreationForm.SelectedClientVersion?.Id);
@@ -577,7 +585,20 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is LakonaProjectCreationException or IOException or UnauthorizedAccessException)
         {
-            ShowFeedback(Localization.Text.ProjectCreationFailed(ex.Message));
+            creationFailure = ProjectCreationFailure.Create(draft, sdkVersion, progress.Stage, ex, Localization.Text);
+            CreationFailureSummary.Text = creationFailure.Summary;
+            CopyCreationLabel.Text = Localization.Text.CopyDiagnostics;
+            CopyCreationDiagnostics.IsEnabled = true;
+            CreationFailureOverlay.IsVisible = true;
+            CopyCreationDiagnostics.Focus();
+            try
+            {
+                creationLogs.WriteFailureLog(creationFailure.Diagnostics);
+            }
+            catch (Exception logError) when (logError is IOException or UnauthorizedAccessException)
+            {
+                // Keep the in-memory report available even when the disk is full or read-only.
+            }
         }
         catch (OperationCanceledException) when (windowLifetime.IsClosing)
         {
@@ -585,7 +606,89 @@ public sealed partial class MainWindow : Window
         finally
         {
             CreationForm.IsCreating = false;
+            Sidebar.IsEnabled = MainContent.IsEnabled = creationFailure is null;
         }
+    }
+
+    // Progress<T> posts callbacks asynchronously. A synchronous failure can precede the UI update.
+    private sealed class CreationProgress(Action<LakonaProjectCreationProgress> update)
+        : Progress<LakonaProjectCreationProgress>(update)
+    {
+        internal LakonaProjectCreationStage Stage { get; private set; } = LakonaProjectCreationStage.Preparing;
+
+        protected override void OnReport(LakonaProjectCreationProgress value)
+        {
+            Stage = value.Stage;
+            base.OnReport(value);
+        }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && creationFailure is not null)
+        {
+            CloseCreationFailure();
+            e.Handled = true;
+            return;
+        }
+        base.OnKeyDown(e);
+    }
+
+    private void DismissCreationFailure_Click(object? sender, RoutedEventArgs e) => CloseCreationFailure();
+
+    private void CloseCreationFailure()
+    {
+        creationFailure = null;
+        CreationFailureOverlay.IsVisible = false;
+        Sidebar.IsEnabled = MainContent.IsEnabled = true;
+        ContinueCreation.Focus();
+    }
+
+    private async void CopyCreationDiagnostics_Click(object? sender, RoutedEventArgs e)
+    {
+        if (creationFailure is not { } failure || !CopyCreationDiagnostics.IsEnabled)
+            return;
+
+        CopyCreationDiagnostics.IsEnabled = false;
+        try
+        {
+            var clipboard = Clipboard ?? throw new InvalidOperationException();
+            await clipboard.SetTextAsync(failure.Diagnostics);
+            if (!ReferenceEquals(creationFailure, failure)) return;
+            CopyCreationLabel.Text = Localization.Text.DiagnosticsCopied;
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            if (ReferenceEquals(creationFailure, failure))
+                CopyCreationLabel.Text = Localization.Text.CopyDiagnostics;
+        }
+        catch (Exception error) when (IsLaunchFailure(error) || error is System.Runtime.InteropServices.ExternalException)
+        {
+            if (ReferenceEquals(creationFailure, failure))
+                CopyCreationLabel.Text = Localization.Text.CopyDiagnosticsFailed;
+        }
+        finally
+        {
+            if (ReferenceEquals(creationFailure, failure))
+                CopyCreationDiagnostics.IsEnabled = true;
+        }
+    }
+
+    private void ReportCreationFailure_Click(object? sender, RoutedEventArgs e)
+    {
+        if (creationFailure is not { } failure) return;
+        try
+        {
+            OpenIssueDraft(failure.IssueUrl);
+        }
+        catch (Exception ex) when (IsLaunchFailure(ex))
+        {
+            CreationFailureSummary.Text = failure.Summary + Environment.NewLine + Localization.Text.OpenReportFailed;
+        }
+    }
+
+    private static void OpenIssueDraft(string url)
+    {
+        // Shell activation can reuse an existing browser without returning a process handle.
+        using var browser = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
     }
 
     private void Projects_Click(object? sender, RoutedEventArgs e)
@@ -797,14 +900,7 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            var startInfo = new ProcessStartInfo(HubCrashReporter.CreateIssueUrl(pendingCrashReport))
-            {
-                UseShellExecute = true
-            };
-            if (Process.Start(startInfo) is null)
-            {
-                throw new InvalidOperationException("The default browser could not be started.");
-            }
+            OpenIssueDraft(HubCrashReporter.CreateIssueUrl(pendingCrashReport));
 
             CrashReportOverlay.IsVisible = false;
             pendingCrashReport = null;

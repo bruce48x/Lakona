@@ -122,6 +122,7 @@ public sealed class HubEnvironmentWorkflow : INotifyPropertyChanged, IDisposable
     }
 
     internal string? SdkExecutablePath => sdkStatus.ExecutablePath;
+    internal string? SdkVersion => sdkStatus.Version;
 
     public string SdkStatusText => sdkInspectionComplete
         ? sdkStatus.IsReady ? Text.DotNetReady : Text.DotNetSdkMissing

@@ -649,6 +649,22 @@ reports the current ProjectSystem stage: preparing the request, restoring and
 verifying client dependencies, writing the transactional project, initializing
 Git, and completing the operation.
 
+On creation failure the progress dialog switches to a persistent summary with
+two actions. **Copy diagnostics** copies the environment, generation options,
+failed stage, exception and available process output. The button confirms the
+copy in place for two seconds. **Report to developer** opens an editable GitHub
+Issue draft in the default browser. Its URL includes a structured summary, error
+code and relevant Lakona frame when available. It omits the project name,
+directory and raw logs. The user decides whether to submit on GitHub.
+Neither action dismisses the dialog. Close or Escape returns to the populated
+form so the user can adjust it or try again.
+
+Hub masks paths, URLs and common credential fields in the diagnostic text and
+keeps up to 262,144 characters of exception details, retaining both ends of long
+output. It saves the same text as UTF-8 under the per-user Hub logs directory
+(`creation-*.log`, latest 20, independent of packaging logs). Failure to write
+a log does not prevent copying or reporting.
+
 The project index persists when each project was added to Hub separately from
 when it was last opened. The default descending time sort uses the last-opened
 time when present and otherwise the added time, so a newly created or manually

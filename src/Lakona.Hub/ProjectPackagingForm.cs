@@ -15,63 +15,6 @@ public interface IArtifactFolderLauncher
     void OpenContainingFolder(string artifactPath);
 }
 
-internal interface IPackagingLogStore
-{
-    string WriteFailureLog(string contents);
-}
-
-internal sealed class FilePackagingLogStore : IPackagingLogStore
-{
-    private const int MaxRetainedLogs = 20;
-    private readonly string logDirectory;
-
-    public FilePackagingLogStore()
-        : this(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Lakona",
-            "Hub",
-            "logs"))
-    {
-    }
-
-    internal FilePackagingLogStore(string logDirectory)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(logDirectory);
-        this.logDirectory = Path.GetFullPath(logDirectory);
-    }
-
-    public string WriteFailureLog(string contents)
-    {
-        ArgumentNullException.ThrowIfNull(contents);
-        Directory.CreateDirectory(logDirectory);
-        var path = Path.Combine(
-            logDirectory,
-            $"package-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}.log");
-        File.WriteAllText(path, contents, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        PruneOldLogs(path);
-        return path;
-    }
-
-    private void PruneOldLogs(string currentPath)
-    {
-        foreach (var oldLog in Directory
-                     .EnumerateFiles(logDirectory, "package-*.log")
-                     .Where(path => !StringComparer.Ordinal.Equals(path, currentPath))
-                     .OrderByDescending(File.GetCreationTimeUtc)
-                     .Skip(MaxRetainedLogs - 1))
-        {
-            try
-            {
-                File.Delete(oldLog);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                // A stale log must not hide the current packaging failure.
-            }
-        }
-    }
-}
-
 public sealed class SystemArtifactFolderLauncher : IArtifactFolderLauncher
 {
     private readonly Func<ProcessStartInfo, Process?> startProcess;
@@ -109,7 +52,7 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
     private readonly ILakonaProjectPackager packager;
     private readonly HubLocalization localization;
     private readonly IArtifactFolderLauncher artifactFolderLauncher;
-    private readonly IPackagingLogStore packagingLogStore;
+    private readonly IFailureLogStore packagingLogStore;
     private ProjectPackagingChoice selectedKind = null!;
     private ProjectPackagingChoice selectedRuntime = null!;
     private ProjectPackagingChoice selectedConfiguration = null!;
@@ -135,7 +78,7 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
             packager ?? new LakonaProjectPackager(typeof(ProjectPackagingForm).Assembly),
             localization ?? new HubLocalization(),
             artifactFolderLauncher ?? new SystemArtifactFolderLauncher(),
-            new FilePackagingLogStore())
+            new FileFailureLogStore("package"))
     {
     }
 
@@ -145,7 +88,7 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
         ILakonaProjectPackager packager,
         HubLocalization localization,
         IArtifactFolderLauncher artifactFolderLauncher,
-        IPackagingLogStore packagingLogStore)
+        IFailureLogStore packagingLogStore)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(packager);

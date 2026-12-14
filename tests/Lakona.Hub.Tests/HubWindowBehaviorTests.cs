@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
@@ -30,7 +32,8 @@ public sealed class HubWindowBehaviorTests
             var store = new HubUserSettingsStore(Path.Combine(directory, "settings.json"));
             var window = new MainWindow(localization, new HubUpdateService(), new HubSdkManager(),
                 new InstalledApplicationCatalog(), new ManualApplicationStore(Path.Combine(directory, "applications.json")),
-                store, store.Load(HubLanguage.English), enableStartupDetection: false);
+                store, store.Load(HubLanguage.English), enableStartupDetection: false,
+                creationLogs: new FileFailureLogStore(directory, "creation"));
             try
             {
                 window.Show();
@@ -50,6 +53,7 @@ public sealed class HubWindowBehaviorTests
                 Assert.DoesNotContain("maximized", frame.Classes);
 
                 AssertNuGetForUnitySourceVisibility(window);
+                AssertCreationFailure(window, directory);
 
                 var minimize = Assert.Single(window.GetLogicalDescendants().OfType<Button>(),
                     button => Equals(ToolTip.GetTip(button), localization.Text.Minimize));
@@ -59,6 +63,46 @@ public sealed class HubWindowBehaviorTests
             finally { window.Close(); }
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void AssertCreationFailure(MainWindow window, string directory)
+    {
+        var form = window.CreationForm;
+        form.SelectedClient = ProjectCreationForm.Console;
+        form.OutputDirectory = directory;
+        form.ProjectName = "Occupied";
+        Directory.CreateDirectory(form.TargetPath);
+        File.WriteAllText(Path.Combine(form.TargetPath, "keep.txt"), "keep");
+        var draft = form.CaptureDraft();
+        var create = window.FindControl<Button>("ContinueCreation")!;
+        var overlay = window.FindControl<Border>("CreationFailureOverlay")!;
+        create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(overlay.IsVisible);
+        Assert.False(create.IsEffectivelyEnabled);
+        Assert.Equal(form.Text.CreationFolderOccupied, window.FindControl<TextBlock>("CreationFailureSummary")!.Text);
+        var log = File.ReadAllText(Assert.Single(Directory.GetFiles(directory, "creation-*.log")));
+        Assert.Contains("Stage: WritingProject", log);
+        Assert.DoesNotContain(directory, log);
+        window.FindControl<Button>("CopyCreationDiagnostics")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(form.Text.DiagnosticsCopied, window.FindControl<TextBlock>("CopyCreationLabel")!.Text);
+        Assert.Equal(log, window.Clipboard!.TryGetTextAsync().GetAwaiter().GetResult());
+        Assert.True(overlay.IsVisible);
+        window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(overlay.IsVisible);
+        Assert.Equal(draft, form.CaptureDraft());
+        Assert.True(create.IsEffectivelyEnabled);
+
+        create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(overlay.IsVisible);
+        Assert.Equal(form.Text.CopyDiagnostics, window.FindControl<TextBlock>("CopyCreationLabel")!.Text);
+        window.FindControl<Button>("DismissCreationFailure")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.False(overlay.IsVisible);
+        Assert.Equal(draft, form.CaptureDraft());
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(form.TargetPath, "keep.txt")));
     }
 
     private static void AssertNuGetForUnitySourceVisibility(MainWindow window)

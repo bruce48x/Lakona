@@ -308,7 +308,7 @@ public sealed class ProjectPackagingFormTests
             packager,
             new HubLocalization(HubLanguage.English),
             new RecordingArtifactFolderLauncher(),
-            new FilePackagingLogStore(Path.Combine(projectRoot, "hub-logs")));
+            new FileFailureLogStore(Path.Combine(projectRoot, "hub-logs"), "package"));
 
         await form.PackageAsync(TestContext.Current.CancellationToken);
 
@@ -335,7 +335,7 @@ public sealed class ProjectPackagingFormTests
             packager,
             new HubLocalization(HubLanguage.SimplifiedChinese),
             folderLauncher,
-            new FilePackagingLogStore(logDirectory));
+            new FileFailureLogStore(logDirectory, "package"));
 
         await form.PackageAsync(TestContext.Current.CancellationToken);
 
@@ -352,19 +352,22 @@ public sealed class ProjectPackagingFormTests
     }
 
     [Fact]
-    public void FilePackagingLogStore_retains_only_the_latest_twenty_logs()
+    public void FileFailureLogStore_retains_only_the_latest_twenty_logs()
     {
         var logDirectory = Path.Combine(
-            CreateProjectRoot(nameof(FilePackagingLogStore_retains_only_the_latest_twenty_logs)),
+            CreateProjectRoot(nameof(FileFailureLogStore_retains_only_the_latest_twenty_logs)),
             "hub-logs");
-        var store = new FilePackagingLogStore(logDirectory);
+        var store = new FileFailureLogStore(logDirectory, "package");
+        var creation = new FileFailureLogStore(logDirectory, "creation");
 
         for (var index = 0; index < 21; index++)
         {
             store.WriteFailureLog($"failure {index}");
+            creation.WriteFailureLog($"creation failure {index}");
         }
 
         Assert.Equal(20, Directory.GetFiles(logDirectory, "package-*.log").Length);
+        Assert.Equal(20, Directory.GetFiles(logDirectory, "creation-*.log").Length);
     }
 
     [Theory]
