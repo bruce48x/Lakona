@@ -1,299 +1,166 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-    Prepare a Game.Unity.Agar single-node server for Unity MCP PlayMode tests.
-
+    Prepare an isolated Agar server for an already open Unity MCP session.
 .DESCRIPTION
-    Verifies that Unity Editor and MCP for Unity are already running, builds
-    Server.App and Server.Hotfix, starts the Agar server with dotnet run in
-    single-node mode, and waits until the control endpoint is reachable. If
-    the local PostgreSQL or Redis dependency is not running, falls back to
-    samples/Game.Unity.Agar/server-ctl.ps1 -Topology single so the complete
-    single-node Compose topology supplies those dependencies.
-
-    This script does not run Unity tests directly. Use Codex MCP tools after
-    startup, then stop the server with -Stop.
+    Use -Stop -SessionId <id> to clean up only this run. The default brings
+    up single-1 with disposable Compose databases. -UseLocalPersistence builds
+    and starts the sample app against the configured development databases.
 #>
-
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Start')]
 param(
-    [ValidateSet("Login", "Matchmaking", "Battle", "Settlement", "Smoke")]
-    [string]$Scenario = "Smoke",
-
-    [string]$HostName = "127.0.0.1",
-    [int]$Port = 20000,
-    [int]$KcpPort = 20001,
-    [string]$Path = "/ws",
-    [int]$TimeoutSeconds = 90,
-    [string]$ArtifactRoot = "",
-    [switch]$Restore,
-    [switch]$StopExisting,
-    [switch]$Stop
+    [Parameter(ParameterSetName='Start')][switch]$UseLocalPersistence,
+    [Parameter(ParameterSetName='Start')][switch]$Restore,
+    [Parameter(ParameterSetName='Start')][ValidateRange(10,1800)][int]$TimeoutSeconds = 300,
+    [Parameter(Mandatory,ParameterSetName='Stop')][switch]$Stop,
+    [Parameter(Mandatory,ParameterSetName='Stop')][ValidatePattern('^[a-f0-9]{32}$')][string]$SessionId
 )
 
-$ErrorActionPreference = "Stop"
-$scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$repoRoot = (Resolve-Path (Join-Path $scriptRoot "../../..")).Path
-$sampleRoot = Join-Path $repoRoot "samples/Game.Unity.Agar"
-$serverAppProject = Join-Path $sampleRoot "Server/App/Server.App.csproj"
-$serverHotfixProject = Join-Path $sampleRoot "Server/Hotfix/Server.Hotfix.csproj"
-$serverControlScript = Join-Path $sampleRoot "server-ctl.ps1"
-$artifactRoot = if ([string]::IsNullOrWhiteSpace($ArtifactRoot)) {
-    Join-Path $repoRoot ".tmp/agar-single-node-unity-mcp"
-}
-else {
-    $ArtifactRoot
-}
-$pidFile = Join-Path $artifactRoot "server.pid"
-$composeMarkerFile = Join-Path $artifactRoot "server-ctl.started"
-$stdoutLog = Join-Path $artifactRoot "server.out.log"
-$stderrLog = Join-Path $artifactRoot "server.err.log"
+$ErrorActionPreference = 'Stop'
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+$sampleRoot = Join-Path $repoRoot 'samples/Game.Unity.Agar'
+$appDir = Join-Path $sampleRoot 'Server/App'
+$executable = Join-Path $appDir 'bin/Debug/net10.0/Server.App'
+if ($IsWindows) { $executable += '.exe' }
+if (!$Stop) { $SessionId = [guid]::NewGuid().ToString('N') }
+$artifactRoot = Join-Path $repoRoot ".tmp/agar-single-node-unity-mcp/$SessionId"
+$recordPath = Join-Path $artifactRoot 'server.json'
+$project = "lakona-agar-mcp-$SessionId"
+$override = Join-Path $artifactRoot 'compose.override.yml'
+$composeArgs = @('compose', '-p', $project, '-f', (Join-Path $sampleRoot 'docker-compose.yml'),
+    '-f', $override, '--profile', 'single')
 
-function Write-Step {
-    param([string]$Text)
-    Write-Host ""
-    Write-Host "== $Text ==" -ForegroundColor Cyan
-}
-
-function Stop-RecordedServer {
-    if (-not (Test-Path -LiteralPath $pidFile)) {
-        return
+function Assert-UnityMcpPrerequisites {
+    if (!(Test-Path -LiteralPath (Join-Path $sampleRoot 'Client/Temp/UnityLockfile')) -or
+        !(Get-Process -Name Unity -ErrorAction SilentlyContinue)) {
+        throw 'Open samples/Game.Unity.Agar/Client in Unity and connect MCP for Unity.'
     }
-
-    $pidValue = Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not [string]::IsNullOrWhiteSpace($pidValue)) {
-        Stop-Process -Id ([int]$pidValue) -Force -ErrorAction SilentlyContinue
-    }
-
-    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
-}
-
-function Stop-ManagedCompose {
-    if (-not (Test-Path -LiteralPath $composeMarkerFile)) {
-        return
-    }
-
-    Write-Step "Stop managed single-node Compose topology"
-    & pwsh -NoProfile -File $serverControlScript stop
-    if ($LASTEXITCODE -ne 0) {
-        throw "server-ctl.ps1 stop failed with exit code $LASTEXITCODE."
-    }
-
-    Remove-Item -LiteralPath $composeMarkerFile -Force -ErrorAction SilentlyContinue
-}
-
-function Test-TcpPort {
-    param(
-        [string]$TargetHost,
-        [int]$PortNumber
-    )
-
-    $client = [System.Net.Sockets.TcpClient]::new()
-    try {
-        $task = $client.ConnectAsync($TargetHost, $PortNumber)
-        if (-not $task.Wait(1000)) {
-            return $false
-        }
-
-        return $client.Connected
-    }
-    catch {
-        return $false
-    }
-    finally {
-        $client.Dispose()
-    }
-}
-
-function Test-HttpReady {
-    param([string]$Url)
-
-    try {
-        $response = Invoke-WebRequest -Uri $Url -Method Get -TimeoutSec 2 -UseBasicParsing
-        return $response.StatusCode -eq 200
-    }
-    catch {
-        return $false
-    }
-}
-
-function Test-LocalPersistenceReady {
-    return (Test-TcpPort "127.0.0.1" 5432) -and (Test-TcpPort "127.0.0.1" 6379)
-}
-
-function Invoke-ServerControlSingleTopology {
-    Write-Step "Start single-node topology with server-ctl.ps1"
-    & pwsh -NoProfile -File $serverControlScript start -Topology single
-    if ($LASTEXITCODE -ne 0) {
-        throw "server-ctl.ps1 start -Topology single failed with exit code $LASTEXITCODE."
-    }
-
-    New-Item -ItemType File -Force -Path $composeMarkerFile | Out-Null
-}
-
-function Assert-UnityMcpReady {
-    $unity = Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProcessName -eq "Unity" } |
-        Select-Object -First 1
-    if ($null -eq $unity) {
-        throw "Unity Editor is not running. Start samples/Game.Unity.Agar/Client in Unity and enable MCP for Unity before running this script."
-    }
-
-    foreach ($mcpPort in @(8180, 8080)) {
-        if (Test-TcpPort "127.0.0.1" $mcpPort) {
-            return $mcpPort
-        }
-    }
-
-    throw "MCP for Unity is not reachable at 127.0.0.1:8180 or 127.0.0.1:8080. Open the Unity project and start MCP for Unity, then rerun this script."
-}
-
-function Invoke-DotNetBuild {
-    param([string]$Project)
-
-    $arguments = @("build", $Project, "-c", "Debug")
-    if (-not $Restore) {
-        $arguments += "--no-restore"
-    }
-
-    Write-Host "dotnet $($arguments -join ' ')"
-    & dotnet @arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "dotnet build failed for $Project with exit code $LASTEXITCODE."
-    }
-}
-
-function Wait-ForServerReady {
-    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
-    while ([DateTimeOffset]::UtcNow -lt $deadline) {
-        if ((Test-TcpPort $HostName $Port) -and
-            (Test-Path -LiteralPath $stdoutLog) -and
-            ((Get-Content -LiteralPath $stdoutLog -Raw -ErrorAction SilentlyContinue) -match "udp://.+:$KcpPort")) {
-            return
-        }
-
-        $processAlive = $false
-        if (Test-Path -LiteralPath $pidFile) {
-            $pidValue = Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not [string]::IsNullOrWhiteSpace($pidValue)) {
-                $processAlive = $null -ne (Get-Process -Id ([int]$pidValue) -ErrorAction SilentlyContinue)
+    foreach ($port in 8180,8080) {
+        $client = [Net.Sockets.TcpClient]::new()
+        try {
+            if ($client.ConnectAsync('127.0.0.1', $port).Wait(1000) -and $client.Connected) {
+                Write-Host "TCP listener on $port. Confirm the Agar project through MCP."
+                return
             }
-        }
+        } catch [AggregateException] {
+            continue
+        } finally { $client.Dispose() }
+    }
+    throw 'No local MCP listener on 8180 or 8080.'
+}
 
-        if (-not $processAlive) {
-            throw "Agar single-node server exited before becoming ready. See $stdoutLog and $stderrLog."
-        }
+function Write-SessionCompose {
+    # Keep the sample's services but isolate container names, data and ports.
+    @"
+services:
+  single-1:
+    container_name: $project-single
+    ports: !override
+      - "127.0.0.1:20000:20000"
+      - "127.0.0.1:20001:20001/udp"
+      - "127.0.0.1:20080:20080"
+  postgres:
+    container_name: $project-postgres
+    ports: !reset []
+  redis:
+    container_name: $project-redis
+    ports: !reset []
+"@ | Set-Content -LiteralPath $override
+}
 
-        Start-Sleep -Milliseconds 500
+function Stop-AgarSession {
+    $record = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
+    if ($record.session -cne $SessionId -or $record.checkout -cne $repoRoot) {
+        throw "Session identity mismatch: $recordPath"
+    }
+    if ($record.kind -eq 'compose' -and $record.project -ceq $project) {
+        try {
+            & docker @composeArgs logs --no-color > (Join-Path $artifactRoot 'compose.log')
+        } catch { Write-Warning "Could not save Compose logs: $_" }
+        & docker @composeArgs down --volumes --rmi local
+        if ($LASTEXITCODE) { throw "Cleanup failed for $project. Retained $recordPath." }
+    } elseif ($record.kind -eq 'process') {
+        $process = Get-Process -Id $record.pid -ErrorAction SilentlyContinue
+        if ($process) {
+            if ($process.Path -ne $executable -or $process.StartTime.ToUniversalTime().Ticks -ne $record.started) {
+                throw "Refusing to stop a different process with PID $($record.pid)."
+            }
+            $process.Kill($true)
+            if (!$process.WaitForExit(10000)) { throw "Server did not exit. Retained $recordPath." }
+        }
+    } else {
+        throw "Unknown server identity: $recordPath"
+    }
+    Remove-Item -LiteralPath $recordPath
+}
+
+function Start-AgarSession {
+    $checkPort = Join-Path $PSScriptRoot '../ci/assert-agar-loopback-port.ps1'
+    & $checkPort 20000 tcp
+    & $checkPort 20001 udp
+    & $checkPort 20080 tcp
+    New-Item -ItemType Directory -Path $artifactRoot | Out-Null
+    Write-Host "Session: $SessionId  Logs: $artifactRoot"
+    $record = @{ session = $SessionId; checkout = $repoRoot }
+    if ($UseLocalPersistence) {
+        $build = @('build', (Join-Path $sampleRoot 'Server/Hotfix/Server.Hotfix.csproj'), '-c', 'Debug')
+        if (!$Restore) { $build += '--no-restore' }
+        & dotnet @build
+        if ($LASTEXITCODE) { throw 'Agar build failed. Use -Restore if assets are missing.' }
+        $launch = @{
+            FilePath = $executable
+            WorkingDirectory = $appDir
+            RedirectStandardOutput = Join-Path $artifactRoot 'server.out.log'
+            RedirectStandardError = Join-Path $artifactRoot 'server.err.log'
+            PassThru = $true
+        }
+        if ($IsWindows) { $launch.WindowStyle = 'Hidden' }
+        foreach ($key in 'DOTNET_ENVIRONMENT','Lakona__Feature','Lakona__Node__Id','Lakona__Endpoints') {
+            Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue
+        }
+        $process = Start-Process @launch
+        try {
+            $record.kind = 'process'
+            $record.pid = $process.Id
+            $record.started = $process.StartTime.ToUniversalTime().Ticks
+            $record | ConvertTo-Json | Set-Content -LiteralPath $recordPath
+        } catch {
+            if (!$process.HasExited) { $process.Kill($true) }
+            throw
+        }
+    } else {
+        if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Docker Compose is required.' }
+        Write-SessionCompose
+        $record.kind = 'compose'
+        $record.project = $project
+        $record | ConvertTo-Json | Set-Content -LiteralPath $recordPath
+        & docker @composeArgs up --build --detach single-1
+        if ($LASTEXITCODE) { throw "Compose startup failed for $project." }
     }
 
-    throw "Timed out waiting for Agar single-node server on ${HostName}:$Port and udp port $KcpPort. See $stdoutLog and $stderrLog."
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        if ($UseLocalPersistence -and $process.HasExited) { throw "Agar exited. See $artifactRoot." }
+        try {
+            $response = Invoke-WebRequest 'http://127.0.0.1:20080/_lakona/health/ready' -TimeoutSec 2
+            if ($response.StatusCode -eq 200) { return }
+        } catch { }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTimeOffset]::UtcNow -lt $deadline)
+    throw "Agar readiness timed out. See $artifactRoot."
 }
-
-if ($TimeoutSeconds -lt 10) {
-    throw "-TimeoutSeconds must be at least 10."
-}
-
-New-Item -ItemType Directory -Force -Path $artifactRoot | Out-Null
 
 if ($Stop) {
-    Write-Step "Stop Agar single-node server"
-    Stop-RecordedServer
-    Stop-ManagedCompose
-    Write-Host "Stopped recorded server if it was running."
-    exit 0
+    Stop-AgarSession
+    return
 }
-
-Write-Step "Preflight Unity MCP"
-$unityMcpPort = Assert-UnityMcpReady
-Write-Host "Unity Editor and MCP for Unity are reachable at 127.0.0.1:$unityMcpPort."
-
-if ($StopExisting) {
-    Write-Step "Stop previous Agar single-node server"
-    Stop-RecordedServer
-    Stop-ManagedCompose
-}
-elseif (Test-Path -LiteralPath $pidFile) {
-    $existingPid = Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not [string]::IsNullOrWhiteSpace($existingPid) -and
-        (Get-Process -Id ([int]$existingPid) -ErrorAction SilentlyContinue)) {
-        throw "A recorded Agar server is already running with PID $existingPid. Pass -StopExisting or run this script with -Stop."
-    }
-}
-
-if (Test-HttpReady "http://${HostName}:20080/_lakona/health/ready") {
-    Write-Step "Reuse already-ready single-node server"
-    Write-Host "Control endpoint: ws://${HostName}:$Port$Path"
-    Write-Host "Realtime KCP endpoint: udp://${HostName}:$KcpPort"
-    exit 0
-}
-
-if (-not (Test-LocalPersistenceReady)) {
-    Invoke-ServerControlSingleTopology
-    Write-Step "Ready"
-    Write-Host "Scenario: $Scenario"
-    Write-Host "Control endpoint: ws://${HostName}:$Port$Path"
-    Write-Host "Realtime KCP endpoint: udp://${HostName}:$KcpPort"
-    Write-Host "Managed topology marker: $composeMarkerFile"
-    Write-Host ""
-    Write-Host "Next: run the Unity PlayMode test through MCP for Unity, then stop this server with:"
-    Write-Host "pwsh -NoProfile -File scripts/game/local/test-agar-single-node-unity-mcp.ps1 -Stop"
-    exit 0
-}
-
-Write-Step "Build Server.App"
-Invoke-DotNetBuild $serverAppProject
-
-Write-Step "Build Server.Hotfix"
-Invoke-DotNetBuild $serverHotfixProject
-
-Write-Step "Start single-node server"
-Remove-Item -LiteralPath $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
-
-$previousEnvironment = @{
-    DOTNET_ENVIRONMENT = $env:DOTNET_ENVIRONMENT
-    Lakona__Feature = $env:Lakona__Feature
-    Lakona__Node__Id = $env:Lakona__Node__Id
-    Lakona__Endpoints = $env:Lakona__Endpoints
-}
-
+Assert-UnityMcpPrerequisites
 try {
-    $env:DOTNET_ENVIRONMENT = $null
-    $env:Lakona__Feature = $null
-    $env:Lakona__Node__Id = $null
-    $env:Lakona__Endpoints = $null
-
-    $runArgs = @(
-        "run",
-        "--project", $serverAppProject,
-        "--configuration", "Debug",
-        "--no-build"
-    )
-    $process = Start-Process -FilePath "dotnet" `
-        -ArgumentList $runArgs `
-        -WorkingDirectory $repoRoot `
-        -RedirectStandardOutput $stdoutLog `
-        -RedirectStandardError $stderrLog `
-        -PassThru `
-        -WindowStyle Hidden
-    $process.Id | Set-Content -LiteralPath $pidFile -Encoding ASCII
+    Start-AgarSession
+    Write-Host "Ready. Run PlayMode through MCP. Cleanup: pwsh -NoProfile -File `"$PSCommandPath`" -Stop -SessionId $SessionId"
+} catch {
+    if (Test-Path -LiteralPath $recordPath) {
+        Stop-AgarSession
+    }
+    throw
 }
-finally {
-    $env:DOTNET_ENVIRONMENT = $previousEnvironment.DOTNET_ENVIRONMENT
-    $env:Lakona__Feature = $previousEnvironment.Lakona__Feature
-    $env:Lakona__Node__Id = $previousEnvironment.Lakona__Node__Id
-    $env:Lakona__Endpoints = $previousEnvironment.Lakona__Endpoints
-}
-
-Wait-ForServerReady
-
-Write-Step "Ready"
-Write-Host "Scenario: $Scenario"
-Write-Host "Control endpoint: ws://${HostName}:$Port$Path"
-Write-Host "Realtime KCP endpoint: udp://${HostName}:$KcpPort"
-Write-Host "Server PID file: $pidFile"
-Write-Host "Server stdout: $stdoutLog"
-Write-Host "Server stderr: $stderrLog"
-Write-Host ""
-Write-Host "Next: run the Unity PlayMode test through MCP for Unity, then stop this server with:"
-Write-Host "pwsh -NoProfile -File scripts/game/local/test-agar-single-node-unity-mcp.ps1 -Stop"
