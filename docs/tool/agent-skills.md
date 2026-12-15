@@ -26,8 +26,10 @@ New Lakona projects include the official Skill Pack by default:
   validated, transactional generation plan as project source and documentation.
 - The generated project README explains that `.agents/skills/` should be
   committed so every developer and CI agent sees the same instructions.
-- Project creation does not require Node.js, network access, or a second
-  installation command.
+- Writing the embedded Skill Pack requires no Node.js, network access, or
+  separate installation command. [Dependency restoration for Unity and
+  Tuanjie](generation-architecture.md#pipeline) may still require network
+  access during project creation.
 
 Tool and Hub do not implement separate Skill installers. The ProjectSystem
 generation module owns the embedded resources, paths, validation, and write
