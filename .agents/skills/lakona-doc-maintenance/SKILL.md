@@ -1,67 +1,55 @@
 ---
 name: lakona-doc-maintenance
-description: Audit Lakona contributor documentation and report findings, or apply authorized cleanup to stale plans, duplicate authorities, and documentation maps within the requested scope.
+description: Review or clean up Lakona contributor documentation when asked to assess accuracy, find missing design rationale, consolidate conflicting guidance, or retire obsolete material.
 metadata:
   internal: true
 ---
 
 # Lakona Doc Maintenance
 
-Keep the contributor path focused on current rules and architecture. During
-authorized cleanup, preserve useful present-day contracts and delete obsolete
-material instead of archiving it.
+**What would a contributor get wrong if they followed these docs today?
+What would they have to rediscover if we deleted them?**
 
-## Mode And Authorization
+Follow [CONTRIBUTING](../../../CONTRIBUTING.md). An audit is read-only.
+Apply requested fixes or cleanup within the authorized scope. Leave other
+findings as proposals. Keep user-facing READMEs, samples, and blog content
+out of edits unless requested, except for necessary link and label repairs.
 
-- **Audit:** inspect and report findings, evidence, and proposed dispositions.
-  Do not edit or delete project files, move contracts, update maps, or advance
-  versions. An audit or review request alone does not authorize cleanup.
-- **Cleanup:** an explicit cleanup request or request to fix identified findings
-  authorizes changes within that scope. Reuse existing authorization; do not ask
-  again for routine edits it covers. Unselected findings remain proposals.
+## Read as a contributor
 
-Honor instructions to report first and wait for confirmation. If only an audit
-is requested, finish with its report; do not continue into cleanup automatically.
+Start from the relevant entry point and follow a real task through the docs.
+Where would a reader make a decision, and what would actually happen?
+Check consequential claims against the implementation, configuration, tests,
+or generated output. If they disagree, establish which behavior is intended
+before recommending a change. Flag unresolved conflicts.
 
-## Scope And Reading
+Imagine changing a default or a contract. Which pages would silently become
+wrong? Look for independent copies even when they agree today. Keep the
+definition with its owner and give other readers enough context and a link.
+Keep explanations that serve a distinct purpose.
 
-Follow `CONTRIBUTING.md` and reuse applicable instructions already read.
-`docs/**` contains durable maintainer documentation. User-facing content,
-including root and package README files, is outside cleanup scope unless
-requested, except for link repairs needed by the authorized cleanup. Repair
-those links and any directly associated link labels without expanding into a
-user-facing content rewrite.
+Before retiring a plan or merging pages, identify what only that text explains.
+When a constraint seems arbitrary or a decision is missing, check the relevant
+Git diffs and tests. What failure would the decision still prevent? Preserve
+that rationale and active compatibility requirements in the current authority.
+Retire completed plans and obsolete history once their useful content is safe.
 
-| Work | Reference to read |
-| --- | --- |
-| Classify a document, merge duplicates, or decide what to remove | [classification.md](references/classification.md) |
-| Assess documentation quality | [audit-checklist.md](references/audit-checklist.md) |
-| Run a full audit's inventory, searches, and link verification | [operations.md](references/operations.md) |
+## Check scope and evidence
 
-A full audit completes six independent passes: factual consistency, ownership,
-stale plans, duplication, competing authorities, and transitional wording.
-Read the complete audit checklist for that mode. For reduced scope, read and run
-each affected pass; justify any not-applicable decision with evidence. The full
-operations reference is not required reading for a small scoped correction.
+For a full audit, compare the maintained contributor docs with the
+[authority map](../../../CONTRIBUTING.md#required-reading) in both directions.
+Use `git ls-files --cached --others --exclude-standard -- '*.md'` to find
+material outside the map. Check for missing targets and competing or
+unlisted authorities. A focused task only needs the affected paths.
 
-## Work And Completion
+Before a move, deletion, or heading change, search the repository for incoming
+references, including filenames and fragments in scripts and hidden skills.
+During cleanup, repair affected references and update the map when ownership
+changes.
 
-1. Identify the requested documents and their incoming references. Use `rg` to
-   discover maintained files, references, and relevant headings.
-2. Apply the relevant classification and audit guidance. Check factual claims
-   against implementation, tests, configuration, or generated output.
-3. For audit mode, report evidence, findings, proposed dispositions and coverage
-   limitations. Give clear/findings/not-applicable results for each required
-   pass, then stop without applying the proposals. Full audits also complete
-   the operations reference's audit verification.
-4. For authorized cleanup only, check incoming links before deleting. Move any
-   durable rule into its current authority and update affected links and the
-   `CONTRIBUTING.md` map.
-5. Edit within scope. Repeat affected checks after edits; leave no conflicting
-   authority, broken incoming reference, or duplicate mutable fact caused by
-   the cleanup. Remove temporary planning docs created during the cleanup.
-6. Report the applied changes, evidence and results for affected passes.
-   Scoped corrections verify affected links and `git diff --check`.
+For a full audit or after edits, run
+`pwsh -NoProfile -File scripts/rpc/check-docs-consistency.ps1` from the repo
+root. After edits, recheck affected claims and run `git diff --check`.
 
-Follow the repository's validation stopping rules. Do not present a partial
-audit as complete or infer correctness merely from repeated documentation.
+Lead with the consequences for readers. Cite the claim and its evidence,
+explain the proposed or applied fix, and state what remains unverified.
