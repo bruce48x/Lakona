@@ -10,13 +10,7 @@ public sealed class E2eScriptRepositoryTests
     public void LocalFeed_builds_release_outputs_before_packing_without_rebuilding()
     {
         var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
-        var scriptPath = Path.Combine(
-            repositoryRoot,
-            ".agents",
-            "skills",
-            "lakona-e2e-testing",
-            "scripts",
-            "run-e2e.ps1");
+        var scriptPath = Path.Combine(repositoryRoot, "scripts", "run-e2e.ps1");
         var script = File.ReadAllText(scriptPath);
         const string buildCommand =
             "dotnet build $packSolution -c Release --nologo -v q";
@@ -34,10 +28,6 @@ public sealed class E2eScriptRepositoryTests
             script,
             StringComparison.Ordinal);
         Assert.Contains("foreach ($project in $buildProjects)", script, StringComparison.Ordinal);
-        Assert.Contains(
-            "foreach ($localFeedPath in @($feedDir, $packageCache))",
-            script,
-            StringComparison.Ordinal);
     }
 
     [Theory]

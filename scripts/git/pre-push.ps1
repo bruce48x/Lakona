@@ -170,7 +170,7 @@ if (Test-ValidationStamp $cacheContext "tests") {
     Write-ValidationStamp $cacheContext "tests"
 }
 
-$e2eScript = Join-Path $RepositoryRoot ".agents/skills/lakona-e2e-testing/scripts/run-e2e.ps1"
+$e2eScript = Join-Path $RepositoryRoot "scripts/run-e2e.ps1"
 if (-not (Test-Path $e2eScript -PathType Leaf)) {
     throw "Local package E2E script is missing: $e2eScript"
 }

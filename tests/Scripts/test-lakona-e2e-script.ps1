@@ -1,51 +1,20 @@
-#Requires -Version 5.1
+#Requires -Version 7.0
 
 $ErrorActionPreference = "Stop"
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Resolve-Path (Join-Path $scriptRoot "../..")
-$target = Join-Path $repoRoot ".agents/skills/lakona-e2e-testing/scripts/run-e2e.ps1"
+$target = Join-Path $repoRoot "scripts/run-e2e.ps1"
 $content = Get-Content -Raw -LiteralPath $target
 
-$functionMatch = [regex]::Match(
-    $content,
-    '(?s)function Set-GeneratedServerPort \{.*?(?=\r?\nfunction Test-PortAvailable)')
-
-if (-not $functionMatch.Success) {
-    throw "Could not find Set-GeneratedServerPort in $target"
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($target, [ref]$null, [ref]$errors)
+if ($errors.Count) { throw ($errors | Out-String) }
+foreach ($definition in $ast.FindAll({ param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst]
+}, $false)) {
+    . ([scriptblock]::Create($definition.Extent.Text))
 }
-
-Invoke-Expression $functionMatch.Value
-
-$portFunctionMatch = [regex]::Match(
-    $content,
-    '(?s)function Test-PortAvailable \{.*?(?=\r?\nfunction Find-AvailablePortBase)')
-
-if (-not $portFunctionMatch.Success) {
-    throw "Could not find Test-PortAvailable in $target"
-}
-
-Invoke-Expression $portFunctionMatch.Value
-
-$portSelectionFunctionMatch = [regex]::Match(
-    $content,
-    '(?s)function Find-AvailablePortBase \{.*?(?=\r?\nfunction Stop-ProcessTree)')
-
-if (-not $portSelectionFunctionMatch.Success) {
-    throw "Could not find Find-AvailablePortBase in $target"
-}
-
-Invoke-Expression $portSelectionFunctionMatch.Value
-
-$dependencyPatchMatch = [regex]::Match(
-    $content,
-    '(?s)function Patch-ServerDependencies \{.*?(?=\r?\n# ═+\r?\n# Main)')
-
-if (-not $dependencyPatchMatch.Success) {
-    throw "Could not find Patch-ServerDependencies in $target"
-}
-
-Invoke-Expression $dependencyPatchMatch.Value
 
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("lakona-e2e-script-test-" + [guid]::NewGuid().ToString("N"))
 $appDir = Join-Path $tempRoot "Server/App"
@@ -57,6 +26,22 @@ $tcpListener = $null
 $udpSocket = $null
 
 try {
+    $first = New-RunDirectory $tempRoot '.tmp/runs'
+    $report = Join-Path $first 'report.md'
+    'previous run' | Set-Content -LiteralPath $report
+    $second = New-RunDirectory $tempRoot '.tmp/runs'
+    if ($first -eq $second -or (Test-Path -LiteralPath (Join-Path $second 'report.md')) -or
+        (Get-Content -LiteralPath $report) -ne 'previous run') {
+        throw 'E2E runs must preserve and isolate previous results.'
+    }
+    foreach ($invalid in '.tmp/../src', '.tmp-other', $tempRoot) {
+        try {
+            New-RunDirectory $tempRoot $invalid | Out-Null
+            throw "Accepted unsafe output path: $invalid"
+        } catch {
+            if ($_.Exception.Message -notlike 'WorkDir must be under*') { throw }
+        }
+    }
     New-Item -ItemType Directory -Path $appDir -Force | Out-Null
     New-Item -ItemType Directory -Path $hotfixDir -Force | Out-Null
     New-Item -ItemType Directory -Path $sharedDir -Force | Out-Null

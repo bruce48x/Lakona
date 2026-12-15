@@ -4,18 +4,23 @@
     Unified E2E validation for Lakona.Tool scaffolded projects.
 
 .DESCRIPTION
-    Scaffolds, builds, and runtime-verifies Lakona.Tool generated projects
-    with three dependency modes:
+    Builds this checkout's Tool and scaffolds a project. Builds its server
+    and checks login and push with a temporary .NET client. Unity and Tuanjie
+    require a compatible editor during scaffolding.
 
-    ProjectReference — fastest dev feedback. Patches scaffolded csproj to
-      reference local source directly. No NuGet packing needed.
+.PARAMETER Feed
+    ProjectReference connects server and verifier to source after scaffolding.
+    LocalFeed packs this checkout. NuGetOrg uses published dependencies.
 
-    LocalFeed — pre-publish validation. Packs current src/Lakona.* projects
-      into a local NuGet feed and validates the generated project against
-      those packages. Simulates what users get after publishing.
+.PARAMETER WorkDir
+    Parent directory under the repository's .tmp. Each invocation creates its
+    own child directory for reports, logs, package cache and scaffolds.
 
-    NuGetOrg — post-publish verification. Uses published packages from
-      nuget.org (no local feed). Validates the real user experience.
+.PARAMETER SkipRuntime
+    Only scaffold and build the server. Required for external Membership.
+
+.PARAMETER Compose
+    Build the server in Docker and use Compose for runtime. Requires a package feed.
 #>
 
 [CmdletBinding()]
@@ -114,22 +119,20 @@ function Invoke-LoggedNativeCommand {
     }
 }
 
-function Resolve-RepoRoot {
-    $current = Resolve-Path "."
-    while ($current) {
-        if (Test-Path (Join-Path $current "CONTRIBUTING.md")) {
-            return $current.Path
-        }
-
-        $parent = Split-Path -Parent $current
-        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $current) {
-            break
-        }
-
-        $current = Resolve-Path $parent
+function New-RunDirectory([string]$RepoRoot, [string]$WorkDir) {
+    $temp = Join-Path $RepoRoot ".tmp"
+    $parent = [IO.Path]::GetFullPath($WorkDir, $RepoRoot)
+    $relative = [IO.Path]::GetRelativePath($temp, $parent)
+    if ([IO.Path]::IsPathRooted($relative) -or $relative -match '^\.\.([\\/]|$)') {
+        throw "WorkDir must be under $temp."
     }
-
-    throw "Could not find repository root containing CONTRIBUTING.md."
+    for ($dir = [IO.DirectoryInfo]::new($parent); $dir.FullName -ne $RepoRoot; $dir = $dir.Parent) {
+        if ($dir.Exists -and ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "WorkDir cannot traverse a link: $dir"
+        }
+    }
+    $path = Join-Path $parent ([IO.Path]::GetRandomFileName())
+    return (New-Item -ItemType Directory -Path $path).FullName
 }
 
 function Get-TransportPackageName {
@@ -198,27 +201,43 @@ function Get-SerializerConstructor {
     }
 }
 
-function Get-LocalPackageVersion {
-    param(
-        [string]$FeedDir,
-        [string]$PackageId
-    )
-
-    $prefix = "$PackageId."
-    $package = Get-ChildItem -LiteralPath $FeedDir -Filter "$PackageId.*.nupkg" |
-        Sort-Object LastWriteTimeUtc -Descending |
-        Select-Object -First 1
-
-    if (-not $package) {
-        throw "Local feed is missing $PackageId."
+function Initialize-UnityPackageCache([string]$FeedDir, [string]$PackageCache) {
+    # Tool restores before the scaffold exists, using its own NuGet.Config.
+    # PackageDownload seeds only the local archives, leaving dependency
+    # resolution and editor import to the real generator.
+    $project = Join-Path (Split-Path $FeedDir) 'Seed.csproj'
+    $downloads = foreach ($file in Get-ChildItem -LiteralPath $FeedDir -Filter '*.nupkg' -File) {
+        if ($file.BaseName -notmatch '^(Lakona\..+?)\.(\d+\.\d+\.\d+.*)$') {
+            throw "Unexpected package name: $file"
+        }
+        "    <PackageDownload Include=`"$($Matches[1])`" Version=`"[$($Matches[2])]`" />"
     }
+    @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup>
+  <ItemGroup>
+$($downloads -join "`n")
+  </ItemGroup>
+</Project>
+"@ | Set-Content -LiteralPath $project
+    dotnet restore $project --source $FeedDir --packages $PackageCache --verbosity quiet
+    if ($LASTEXITCODE) { throw "Could not seed local Unity packages from $FeedDir." }
+}
 
-    $name = [System.IO.Path]::GetFileNameWithoutExtension($package.Name)
-    if (-not $name.StartsWith($prefix, [StringComparison]::Ordinal)) {
-        throw "Could not parse package version from $($package.Name)."
+function Assert-UnityPackageCache([string]$ProjectDir, [string]$FeedDir, [string]$PackageCache) {
+    [xml]$manifest = Get-Content -LiteralPath (Join-Path $ProjectDir 'Client/Assets/packages.config') -Raw
+    $packages = @($manifest.packages.package | Where-Object { $_.id -like 'Lakona.*' })
+    if (!$packages.Count) { throw 'Unity manifest contains no Lakona packages.' }
+    foreach ($package in $packages) {
+        $file = "$($package.id).$($package.version).nupkg"
+        $local = Join-Path $FeedDir $file
+        $cached = Join-Path $PackageCache "$($package.id)/$($package.version)/$file".ToLowerInvariant()
+        if (!(Test-Path -LiteralPath $local -PathType Leaf) -or !(Test-Path -LiteralPath $cached -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $local).Hash -ne (Get-FileHash -LiteralPath $cached).Hash) {
+            throw "Unity dependency $file does not match this run's local feed."
+        }
     }
-
-    return $name.Substring($prefix.Length)
+    Write-Host "  Verified $($packages.Count) local Unity package hashes."
 }
 
 function Get-ClientPackageVersion {
@@ -282,8 +301,7 @@ function Get-ClientPackageVersion {
 function Write-NuGetConfig {
     param(
         [string]$Path,
-        [string]$FeedDir,
-        [bool]$IncludeNuGetOrg = $true
+        [string]$FeedDir
     )
 
     $escapedFeed = if ($FeedDir) {
@@ -301,11 +319,15 @@ function Write-NuGetConfig {
         $lines += "    <add key=`"local-lakona`" value=`"$escapedFeed`" />"
     }
 
-    if ($IncludeNuGetOrg) {
-        $lines += '    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
-    }
-
+    $lines += '    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
     $lines += '  </packageSources>'
+    if ($FeedDir) {
+        $lines += '  <packageSourceMapping>'
+        $lines += '    <clear />'
+        $lines += '    <packageSource key="local-lakona"><package pattern="Lakona.*" /></packageSource>'
+        $lines += '    <packageSource key="nuget.org"><package pattern="*" /></packageSource>'
+        $lines += '  </packageSourceMapping>'
+    }
     $lines += '</configuration>'
 
     $lines -join "`n" | Set-Content -LiteralPath $Path -Encoding UTF8
@@ -486,18 +508,10 @@ function New-E2EClient {
   </ItemGroup>
 "@
     } else {
-        # PackageReference mode (LocalFeed or NuGetOrg)
-        # Resolve versions
-        if ($Feed -eq "LocalFeed") {
-            $gameClientVersion = Get-LocalPackageVersion -FeedDir $FeedDir -PackageId "Lakona.Game.Client"
-            $transportVersion = Get-LocalPackageVersion -FeedDir $FeedDir -PackageId $transportPkg
-            $serializerVersion = Get-LocalPackageVersion -FeedDir $FeedDir -PackageId $serializerPkg
-        } else {
-            # NuGetOrg: verify exactly the dependencies generated for the client.
-            $gameClientVersion = Get-ClientPackageVersion -ProjectDir $ProjectDir -Engine $Engine -PackageId "Lakona.Game.Client"
-            $transportVersion = Get-ClientPackageVersion -ProjectDir $ProjectDir -Engine $Engine -PackageId $transportPkg
-            $serializerVersion = Get-ClientPackageVersion -ProjectDir $ProjectDir -Engine $Engine -PackageId $serializerPkg
-        }
+        # Both package modes must honor the versions emitted by the Tool.
+        $gameClientVersion = Get-ClientPackageVersion $ProjectDir $Engine "Lakona.Game.Client"
+        $transportVersion = Get-ClientPackageVersion $ProjectDir $Engine $transportPkg
+        $serializerVersion = Get-ClientPackageVersion $ProjectDir $Engine $serializerPkg
 
         $csprojContent += @"
 
@@ -518,12 +532,8 @@ function New-E2EClient {
 
     # Write NuGet.config for package-based modes
     if ($Feed -ne "ProjectReference") {
-        if ($Feed -eq "LocalFeed") {
-            Write-NuGetConfig -Path (Join-Path $e2eDir "NuGet.config") -FeedDir $FeedDir -IncludeNuGetOrg $true
-        } else {
-            # NuGetOrg: only nuget.org source
-            Write-NuGetConfig -Path (Join-Path $e2eDir "NuGet.config") -FeedDir $null -IncludeNuGetOrg $true
-        }
+        $source = if ($Feed -eq "LocalFeed") { $FeedDir }
+        Write-NuGetConfig -Path (Join-Path $e2eDir "NuGet.config") -FeedDir $source
     }
 
     # Generate Program.cs (same LakonaGameClient approach for all modes)
@@ -712,34 +722,22 @@ $compilerVisibleItems
 # Main
 # ═══════════════════════════════════════════════════════════════════════════════
 
-$repoRoot = Resolve-RepoRoot
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $repoRoot
 
-$workRoot = Join-Path $repoRoot $WorkDir
+$workRoot = New-RunDirectory $repoRoot $WorkDir
+Write-Host "Run directory: $workRoot"
 $feedDir = Join-Path $workRoot "feed"
 $packageCache = Join-Path $workRoot "packages"
-# Use relative paths for scaffold output to avoid Windows file-locking issues
-# in TransactionalOutputWriter when passing absolute paths to --output.
-$scaffoldRootRelative = Join-Path $WorkDir "scaffolds"
-$scaffoldRoot = Join-Path $repoRoot $scaffoldRootRelative
+$scaffoldRoot = Join-Path $workRoot "scaffolds"
+$scaffoldRootRelative = [IO.Path]::GetRelativePath($repoRoot, $scaffoldRoot)
 $logRoot = Join-Path $workRoot "logs"
 $reportPath = Join-Path $workRoot "report.md"
 $summaryPath = Join-Path $workRoot "summary.json"
-
-if ($Feed -eq "LocalFeed") {
-    foreach ($localFeedPath in @($feedDir, $packageCache)) {
-        if (Test-Path -LiteralPath $localFeedPath) {
-            Remove-Item -LiteralPath $localFeedPath -Recurse -Force
-        }
-    }
-}
-
-New-Item -ItemType Directory -Force -Path $feedDir, $packageCache, $scaffoldRoot, $logRoot | Out-Null
+New-Item -ItemType Directory -Path $scaffoldRoot, $logRoot | Out-Null
 
 $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = "1"
 
-# Godot mock packages workaround (prevents SDK resolution from scanning C:\Program Files)
-$scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $godotNupkgsPath = Join-Path $repoRoot "scripts/game/ci/mock-godot-nupkgs"
 if (Test-Path $godotNupkgsPath) {
     $env:LAKONA_RPC_GODOT_NUPKGS = (Resolve-Path $godotNupkgsPath).Path
@@ -765,7 +763,7 @@ if ($FindAvailablePort) {
 
 if ($Feed -eq "LocalFeed") {
     Write-Banner "[$Feed] Packing local Lakona packages"
-    $env:NUGET_PACKAGES = $packageCache
+    New-Item -ItemType Directory -Path $feedDir | Out-Null
 
     $packageProjects = Get-ChildItem -Path (Join-Path $repoRoot "src") -Recurse -Filter "Lakona.*.csproj" |
         Where-Object {
@@ -846,6 +844,15 @@ if ($LASTEXITCODE -ne 0) {
     throw "Lakona.Tool build failed."
 }
 
+# Only generated projects use this fresh cache. Keep the checkout's build
+# outputs independent of disposable E2E directories.
+if ($Feed -ne "ProjectReference") {
+    $env:NUGET_PACKAGES = $packageCache
+    if ($Feed -eq "LocalFeed" -and $Engine -ne "godot") {
+        Initialize-UnityPackageCache $feedDir $packageCache
+    }
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Step 3: Test matrix
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -884,8 +891,8 @@ foreach ($engineValue in $engines) {
                 ServerHost = if ($Compose) { "Compose" } else { "Process" }
                 Port = $casePort
                 Scaffold = "FAIL"
-                Build = "FAIL"
-                Runtime = if ($runRuntime) { "FAIL" } else { "SKIP" }
+                Build = "NOT RUN"
+                Runtime = if ($runRuntime) { "NOT RUN" } else { "SKIP" }
                 ProjectDir = $projectDir
                 Error = ""
                 ErrorDetail = ""
@@ -897,10 +904,6 @@ foreach ($engineValue in $engines) {
             $composeStarted = $false
 
             try {
-                if (Test-Path $projectDir) {
-                    Remove-Item -LiteralPath $projectDir -Recurse -Force
-                }
-
                 $caseLogPrefix = Join-Path $logRoot $projectName
 
                 # ── 3a. Scaffold ────────────────────────────────────────
@@ -913,9 +916,6 @@ foreach ($engineValue in $engines) {
                     if ($scaffoldAttempt -gt 1) {
                         Write-Host "  Retry $scaffoldAttempt/$scaffoldMaxAttempts after file-lock delay..." -ForegroundColor DarkYellow
                         Start-Sleep -Seconds 3
-                        # Clean up any leftover staging directory
-                        $stagingPattern = Join-Path $scaffoldRoot ".${projectName}.tmp-*"
-                        Remove-Item -Path $stagingPattern -Recurse -Force -ErrorAction SilentlyContinue
                     }
                     $scaffoldResult = Invoke-LoggedNativeCommand `
                         -LogPath "$caseLogPrefix.scaffold.log" `
@@ -934,16 +934,20 @@ foreach ($engineValue in $engines) {
                             "--nugetforunity-source", "embedded",
                             "--deploy-profile", $(if ($Compose) { "compose" } else { "none" }),
                             "--output", $scaffoldRootRelative)
-                } while ($scaffoldResult.ExitCode -ne 0 -and $scaffoldAttempt -lt $scaffoldMaxAttempts)
+                } while ($scaffoldResult.ExitCode -ne 0 -and $scaffoldAttempt -lt $scaffoldMaxAttempts -and
+                    $scaffoldResult.Output -match 'being used by another process|sharing violation|由另一进程使用')
 
                 if ($scaffoldResult.ExitCode -ne 0) {
                     $result.Error = "Scaffold failed."
                     $result.ErrorDetail = $scaffoldResult.Tail
                     $result.LogPath = $scaffoldResult.LogPath
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
+                if ($Feed -eq "LocalFeed" -and $engineValue -ne "godot") {
+                    Assert-UnityPackageCache $projectDir $feedDir $packageCache
+                }
                 $result.Scaffold = "PASS"
+                $result.Build = "FAIL"
                 Write-Host "  Scaffold: OK" -ForegroundColor Green
 
                 # ── 3b. Resolve dependencies ────────────────────────────
@@ -960,11 +964,11 @@ foreach ($engineValue in $engines) {
                             $serverFeed = ".e2e-feed"
                         }
                         Write-NuGetConfig -Path (Join-Path $projectDir "NuGet.config") `
-                            -FeedDir $serverFeed -IncludeNuGetOrg $true
+                            -FeedDir $serverFeed
                         Write-Host "  NuGet.config written for local feed" -ForegroundColor DarkGray
                     }
                     "NuGetOrg" {
-                        # No NuGet.config needed — uses default nuget.org source
+                        Write-NuGetConfig -Path (Join-Path $projectDir "NuGet.config")
                         Write-Host "  Using nuget.org packages (no local feed)" -ForegroundColor DarkGray
                     }
                 }
@@ -983,7 +987,6 @@ foreach ($engineValue in $engines) {
                 $serverSln = Join-Path $projectDir "Server/Server.slnx"
                 if (-not (Test-Path $serverSln)) {
                     $result.Error = "Server.slnx not found after scaffold."
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
 
@@ -1002,7 +1005,6 @@ foreach ($engineValue in $engines) {
                     $result.Error = "Generated server build failed."
                     $result.ErrorDetail = $buildResult.Tail
                     $result.LogPath = $buildResult.LogPath
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
                 $result.Build = "PASS"
@@ -1010,25 +1012,22 @@ foreach ($engineValue in $engines) {
 
                 # ── 3d. Runtime verification ────────────────────────────
                 if (-not $runRuntime) {
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
 
+                $result.Runtime = "FAIL"
                 if (-not (Test-PortAvailable $casePort)) {
                     $result.Error = "Port $casePort already has a TCP listener or UDP endpoint."
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
 
                 if (-not (Test-PortAvailable $clusterPort)) {
                     $result.Error = "Cluster port $clusterPort already has a TCP listener or UDP endpoint."
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
 
                 if (-not (Test-PortAvailable $managementPort)) {
                     $result.Error = "Management port $managementPort already has a TCP listener or UDP endpoint."
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
 
@@ -1050,7 +1049,6 @@ foreach ($engineValue in $engines) {
                     $result.Error = "E2E client build failed."
                     $result.ErrorDetail = $clientBuildResult.Tail
                     $result.LogPath = $clientBuildResult.LogPath
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
 
@@ -1067,7 +1065,7 @@ foreach ($engineValue in $engines) {
                     if ($startResult.ExitCode -ne 0) { throw "Compose startup failed: $($startResult.Tail)" }
                 } else {
                     $serverProc = Start-Process -FilePath "dotnet" `
-                    -ArgumentList "run", "--project", $serverProject, "--no-build" `
+                    -ArgumentList "run", "--project", "`"$serverProject`"", "--no-build" `
                     -NoNewWindow `
                     -PassThru `
                     -RedirectStandardOutput $serverOut `
@@ -1097,7 +1095,6 @@ foreach ($engineValue in $engines) {
                     $result.Error = "Server did not become ready. See $serverOut and $serverErr."
                     $result.ErrorDetail = "Server stdout: $serverOut`nServer stderr: $serverErr"
                     $result.LogPath = $serverErr
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
 
@@ -1111,17 +1108,14 @@ foreach ($engineValue in $engines) {
                     $result.Error = "Runtime E2E client failed."
                     $result.ErrorDetail = $clientRunResult.Tail
                     $result.LogPath = $clientRunResult.LogPath
-                    $results.Add([pscustomobject]$result)
                     continue
                 }
 
                 $result.Runtime = "PASS"
                 Write-Host "  E2E: PASS" -ForegroundColor Green
-                $results.Add([pscustomobject]$result)
             } catch {
                 $result.Error = $_.Exception.Message
                 $result.ErrorDetail = $_.Exception.ToString()
-                $results.Add([pscustomobject]$result)
             } finally {
                 Stop-ProcessTree $serverProc
                 if ($null -ne $composeArgs) {
@@ -1131,12 +1125,10 @@ foreach ($engineValue in $engines) {
                     $cleanup = Invoke-LoggedNativeCommand -LogPath "$caseLogPrefix.compose-down.log" `
                         -FilePath "docker" -ArgumentList ($composeArgs + @("down", "--rmi", "local", "--volumes"))
                     if ($cleanup.ExitCode -ne 0) {
-                        foreach ($record in $results | Where-Object ProjectDir -eq $projectDir) {
-                            $record.Runtime = "FAIL"
-                            $record.Error = "Compose cleanup failed: $($cleanup.Tail)"
-                        }
+                        $result.Error = "$($result.Error) Compose cleanup failed: $($cleanup.Tail)".Trim()
                     }
                 }
+                $results.Add([pscustomobject]$result)
             }
           }
         }
@@ -1147,12 +1139,15 @@ foreach ($engineValue in $engines) {
 # Report
 # ═══════════════════════════════════════════════════════════════════════════════
 
-$passCount = ($results | Where-Object {
-    $_.Scaffold -eq "PASS" -and $_.Build -eq "PASS" -and ($_.Runtime -eq "PASS" -or $_.Runtime -eq "SKIP")
-}).Count
+$passed = @($results | Where-Object {
+    !$_.Error -and $_.Scaffold -eq "PASS" -and $_.Build -eq "PASS" -and $_.Runtime -in "PASS", "SKIP"
+})
+$passCount = $passed.Count
 $failCount = $results.Count - $passCount
+$runtimePassed = @($results | Where-Object Runtime -eq "PASS").Count
+$runtimeSkipped = @($results | Where-Object Runtime -eq "SKIP").Count
 
-$results | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
+ConvertTo-Json -InputObject $results -Depth 4 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
 
 $report = New-Object System.Collections.Generic.List[string]
 $report.Add("# Lakona E2E Report ($Feed)")
@@ -1168,8 +1163,10 @@ if ($Feed -eq "LocalFeed") {
     $report.Add("- Local feed: $feedDir")
     $report.Add("- Isolated package cache: $packageCache")
 }
-$report.Add("- Passed: $passCount")
-$report.Add("- Failed: $failCount")
+$report.Add("- Cases passed: $passCount")
+$report.Add("- Cases failed: $failCount")
+$report.Add("- Runtime passed: $runtimePassed")
+$report.Add("- Runtime skipped: $runtimeSkipped")
 $report.Add("")
 $report.Add("| Engine | Transport | Serializer | Membership | Feed | Port | Scaffold | Build | Runtime | Error | Details | Log |")
 $report.Add("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
@@ -1187,12 +1184,20 @@ $results | Format-Table Engine, Transport, Serializer, MembershipProvider, Port,
 Write-Host ""
 Write-Host "Report: $reportPath"
 Write-Host "Summary: $summaryPath"
-Write-Host "Passed: $passCount | Failed: $failCount"
+Write-Host "Cases passed: $passCount | Failed: $failCount | Runtime passed: $runtimePassed | Runtime skipped: $runtimeSkipped"
 
 if (-not $KeepScaffolds) {
-    foreach ($item in $results) {
-        if ($item.Scaffold -eq "PASS" -and $item.Build -eq "PASS" -and ($item.Runtime -eq "PASS" -or $item.Runtime -eq "SKIP")) {
-            Remove-Item -LiteralPath $item.ProjectDir -Recurse -Force -ErrorAction SilentlyContinue
+    $disposable = @($passed.ProjectDir)
+    if (!$failCount -and $Feed -ne "ProjectReference") {
+        $disposable += $packageCache, $feedDir
+    }
+    foreach ($path in $disposable) {
+        if ($path -and (Test-Path -LiteralPath $path)) {
+            $target = [IO.Path]::GetFullPath($path)
+            if (!$target.StartsWith($workRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::Ordinal)) {
+                throw "Unexpected cleanup target: $target"
+            }
+            Remove-Item -LiteralPath $target -Recurse -Force
         }
     }
 }

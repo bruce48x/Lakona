@@ -360,7 +360,7 @@ public sealed class GitHookRepositoryTests
                 exit {{repositoryTestExitCode}}
                 """);
 
-            var e2eScript = Path.Combine(root, ".agents", "skills", "lakona-e2e-testing", "scripts", "run-e2e.ps1");
+            var e2eScript = Path.Combine(root, "scripts", "run-e2e.ps1");
             Directory.CreateDirectory(Path.GetDirectoryName(e2eScript)!);
             File.WriteAllText(
                 e2eScript,

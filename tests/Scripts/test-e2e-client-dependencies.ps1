@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$target = Join-Path $repoRoot '.agents/skills/lakona-e2e-testing/scripts/run-e2e.ps1'
+$target = Join-Path $repoRoot 'scripts/run-e2e.ps1'
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($target, [ref]$null, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
@@ -26,6 +26,28 @@ function Assert-DependencyError([scriptblock]$Action, [string]$Reason, [string]$
 
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('lakona-e2e-dependencies-' + [guid]::NewGuid().ToString('N'))
 try {
+    $run = New-RunDirectory $tempRoot '.tmp/check'
+    $feed = Join-Path $run 'feed'
+    $cache = Join-Path $run 'packages'
+    $assets = Join-Path $run 'Client/Assets'
+    New-Item -ItemType Directory -Path $feed, $assets | Out-Null
+
+    # A tiny offline package exercises NuGet's real cache layout.
+    $file = 'Lakona.Game.Client.1.2.3.nupkg'
+    $archive = [IO.Compression.ZipFile]::Open((Join-Path $feed $file), 'Create')
+    try {
+        $writer = [IO.StreamWriter]::new($archive.CreateEntry('Lakona.Game.Client.nuspec').Open())
+        try {
+            $writer.Write('<package><metadata><id>Lakona.Game.Client</id><version>1.2.3</version><authors>Test</authors><description>Test</description></metadata></package>')
+        } finally { $writer.Dispose() }
+    } finally { $archive.Dispose() }
+    '<packages><package id="Lakona.Game.Client" version="1.2.3" /><package id="Other" version="2.0.0" /></packages>' |
+        Set-Content -LiteralPath (Join-Path $assets 'packages.config')
+    Initialize-UnityPackageCache $feed $cache
+    Assert-UnityPackageCache $run $feed $cache
+    'different contents, same version' | Set-Content -LiteralPath (Join-Path $feed $file)
+    Assert-DependencyError { Assert-UnityPackageCache $run $feed $cache } 'does not match' $file
+
     foreach ($engine in 'godot', 'unity', 'tuanjie') {
         $projectDir = Join-Path $tempRoot $engine
         New-Item -ItemType Directory -Force (Join-Path $projectDir 'Shared'), (Join-Path $projectDir 'Client/Assets'), (Join-Path $projectDir 'Server/App') | Out-Null
@@ -69,6 +91,11 @@ try {
             Assert-Equal 'https://api.nuget.org/v3/index.json' $config.configuration.packageSources.add.value
         }
 
+        $arguments.Feed = 'LocalFeed'
+        $outputDir = New-E2EClient @arguments -FeedDir $feed
+        [xml]$config = Get-Content (Join-Path $outputDir 'NuGet.config') -Raw
+        $mapping = $config.SelectSingleNode("/configuration/packageSourceMapping/packageSource[@key='local-lakona']/package")
+        Assert-Equal 'Lakona.*' $mapping.pattern
         $read = { Get-ClientPackageVersion -ProjectDir $projectDir -Engine $engine -PackageId 'Lakona.Game.Client' }
         $closing = if ($isSdk) { '</ItemGroup>' } else { '</packages>' }
         $duplicate = if ($isSdk) { '<PackageReference Include="lakona.game.client" Version="1.2.3" />' } else { '<package id="lakona.game.client" version="1.2.3" />' }

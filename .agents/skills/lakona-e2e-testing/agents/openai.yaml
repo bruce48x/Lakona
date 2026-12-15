@@ -1,4 +1,4 @@
 interface:
   display_name: "Lakona E2E Testing"
-  short_description: "E2E validate Lakona.Tool projects with ProjectReference, local, or nuget.org packages"
-  default_prompt: "Use $lakona-e2e-testing to validate Lakona.Tool scaffolded projects end-to-end using the skill's feed-selection and coverage rules."
+  short_description: "Check generated Lakona projects and real RPC calls"
+  default_prompt: "Use $lakona-e2e-testing to verify a generated Lakona project and report which dependencies and runtime behavior were tested."
