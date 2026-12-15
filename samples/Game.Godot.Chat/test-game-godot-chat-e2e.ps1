@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+#Requires -Version 7.0
 <#
 .SYNOPSIS
     Dedicated end-to-end test for samples/Game.Godot.Chat.
@@ -7,15 +7,16 @@
     Builds the sample server, starts it as a real process, builds a temporary
     console client harness from the sample's LoginClient.cs and ChatClient.cs,
     sends real WebSocket/MemoryPack RPC requests, verifies the login response,
-    binds chat, sends a chat message, verifies the pushed chat callback, and
-    stops the server.
+    checks pushes and recovery with two clients, and stops the server.
+    -VerifyHotfixWatcher changes only this run's copy of the sample.
+    -TimeoutSeconds bounds server readiness and each client push or phase wait.
 #>
 
 [CmdletBinding()]
 param(
     [int]$Port = 20000,
 
-    [int]$TimeoutSeconds = 30,
+    [ValidateRange(1, 1800)][int]$TimeoutSeconds = 30,
 
     [string]$PlayerName = "E2E-GodotChat",
 
@@ -28,25 +29,23 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$sampleRoot = Resolve-Path $scriptRoot
-$repoRoot = Resolve-Path (Join-Path $sampleRoot "../..")
-$serverProject = Join-Path $sampleRoot "Server/App/Server.App.csproj"
-$hotfixProject = Join-Path $sampleRoot "Server/Hotfix/Server.Hotfix.csproj"
-$chatServiceSource = Join-Path $sampleRoot "Server/Hotfix/Chat/ChatService.cs"
-$artifactsRoot = Join-Path $sampleRoot "_artifacts/e2e"
+$sampleRoot = $PSScriptRoot
+$repoRoot = (Resolve-Path (Join-Path $sampleRoot '../..')).Path
+# Keep the same depth as samples/Game.Godot.Chat for references to src/.
+$artifactsRoot = Join-Path $repoRoot ".tmp/godot-chat-$([guid]::NewGuid().ToString('N'))"
+$serverProject = Join-Path $artifactsRoot "Server/App/Server.App.csproj"
+$hotfixProject = Join-Path $artifactsRoot "Server/Hotfix/Server.Hotfix.csproj"
 $harnessDir = Join-Path $artifactsRoot "client-harness"
 $serverOut = Join-Path $artifactsRoot "server.out.log"
 $serverErr = Join-Path $artifactsRoot "server.err.log"
 $clientOut = Join-Path $artifactsRoot "client.out.log"
 $endpoint = "ws://127.0.0.1:$Port/ws"
 $serverProcess = $null
+$completed = $false
 $previousPort = $env:Lakona__Endpoints__0__Port
 $previousHost = $env:Lakona__Endpoints__0__Host
 $previousPath = $env:Lakona__Endpoints__0__Path
 $previousMsBuildServer = $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER
-$chatServiceOriginalBytes = $null
-$chatServiceSourceRestored = $false
 
 function Write-Step {
     param([string]$Text)
@@ -65,39 +64,6 @@ function Invoke-Checked {
     if ($LASTEXITCODE -ne 0) {
         throw "$FailureMessage (exit code $LASTEXITCODE)"
     }
-}
-
-function Wait-Port {
-    param(
-        [string]$HostName,
-        [int]$HostPort,
-        [int]$Seconds,
-        [System.Diagnostics.Process]$Process
-    )
-
-    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($Seconds)
-    while ([DateTimeOffset]::UtcNow -lt $deadline) {
-        if ($Process.HasExited) {
-            return $false
-        }
-
-        $client = [System.Net.Sockets.TcpClient]::new()
-        try {
-            $connect = $client.ConnectAsync($HostName, $HostPort)
-            if ($connect.Wait(500) -and $client.Connected) {
-                return $true
-            }
-        }
-        catch {
-        }
-        finally {
-            $client.Dispose()
-        }
-
-        Start-Sleep -Milliseconds 500
-    }
-
-    return $false
 }
 
 function Test-PortOpen {
@@ -126,7 +92,7 @@ function Assert-PortAvailable {
     )
 
     if (Test-PortOpen -HostName $HostName -HostPort $HostPort) {
-        throw "Port $HostName`:$HostPort already accepts connections before the E2E server starts. Stop the existing process or rerun with -Port."
+        throw "Port $HostName`:$HostPort already accepts connections before the E2E server starts. Select a free -Port."
     }
 }
 
@@ -174,41 +140,32 @@ function Get-FileTail {
     return (Get-Content -LiteralPath $Path -Tail $LineCount) -join [Environment]::NewLine
 }
 
-function Restore-ChatServiceSource {
-    if ($null -ne $script:chatServiceOriginalBytes) {
-        [System.IO.File]::WriteAllBytes($script:chatServiceSource, $script:chatServiceOriginalBytes)
-        $script:chatServiceOriginalBytes = $null
-        $script:chatServiceSourceRestored = $true
-    }
-}
-
-function Restore-HotfixOutput {
-    if (-not $script:chatServiceSourceRestored) {
-        return
-    }
-
-    try {
-        Write-Step "Restore hotfix output after ChatService reset"
-        Invoke-Checked -FilePath "dotnet" -Arguments @("build", $script:hotfixProject, "--nologo", "--no-restore", "--no-dependencies") -FailureMessage "Hotfix output restore build failed"
-    }
-    catch {
-        Write-Warning $_
+function Copy-ChatSample([string]$Source, [string]$Destination) {
+    New-Item -ItemType Directory -Path $Destination | Out-Null
+    foreach ($folder in 'Server','Shared') {
+        foreach ($file in Get-ChildItem -LiteralPath (Join-Path $Source $folder) -Recurse -File) {
+            $relative = [IO.Path]::GetRelativePath($Source, $file.FullName)
+            if ($relative -match '[\\/](bin|obj)[\\/]') { continue }
+            $copy = Join-Path $Destination $relative
+            [IO.Directory]::CreateDirectory((Split-Path $copy)) | Out-Null
+            [IO.File]::Copy($file.FullName, $copy)
+        }
     }
 }
 
 function Set-ChatServiceWatcherLog {
     param([string]$Token)
 
+    $chatServiceSource = Join-Path $artifactsRoot 'Server/Hotfix/Chat/ChatService.cs'
+
     if (-not (Test-Path -LiteralPath $chatServiceSource)) {
         throw "Missing ChatService source file: $chatServiceSource"
     }
 
-    $script:chatServiceOriginalBytes = [System.IO.File]::ReadAllBytes($chatServiceSource)
     $content = [System.IO.File]::ReadAllText($chatServiceSource)
     $oldLine = '            _logger.LogInformation("Sending {CharacterCount} characters", text.Length);'
     $newLine = "            _logger.LogInformation(`"LakonaHotfixWatcherE2E $Token {CharacterCount} characters`", text.Length);"
     if (-not $content.Contains($oldLine)) {
-        Restore-ChatServiceSource
         throw "Could not find the expected SendAsync log line in $chatServiceSource"
     }
 
@@ -218,7 +175,7 @@ function Set-ChatServiceWatcherLog {
 function Write-HarnessProject {
     New-Item -ItemType Directory -Force -Path $harnessDir | Out-Null
 
-    $sharedProject = Join-Path $sampleRoot "Shared/Shared.csproj"
+    $sharedProject = Join-Path $artifactsRoot "Shared/Shared.csproj"
     $loginClientSource = Join-Path $sampleRoot "Client/Scripts/Login/LoginClient.cs"
     $chatClientSource = Join-Path $sampleRoot "Client/Scripts/Chat/ChatClient.cs"
     $coreProject = Join-Path $repoRoot "src/Lakona.Rpc.Core/Lakona.Rpc.Core.csproj"
@@ -280,7 +237,7 @@ using System.Collections.Concurrent;
 var endpoint = args.Length > 0 ? args[0] : "ws://127.0.0.1:20000/ws";
 var playerName = args.Length > 1 ? args[1] : "E2E-GodotChat";
 var messageText = args.Length > 2 ? args[2] : "E2E-GodotChat message";
-var timeout = TimeSpan.FromSeconds(15);
+var timeout = TimeSpan.FromSeconds(int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture));
 
 Console.WriteLine("[E2E] Starting client harness.");
 Console.WriteLine("[E2E] Endpoint: {0}", endpoint);
@@ -511,7 +468,7 @@ function Invoke-ClientFlow {
         [string]$Text
     )
 
-    $clientOutput = & dotnet run --project $harnessProject --no-build -- $endpoint $PlayerName $Text 2>&1
+    $clientOutput = & dotnet run --project $harnessProject --no-build -- $endpoint $PlayerName $Text $TimeoutSeconds 2>&1
     $clientExitCode = $LASTEXITCODE
     Add-Content -LiteralPath $clientOut -Value ""
     Add-Content -LiteralPath $clientOut -Value "== $Label =="
@@ -533,11 +490,12 @@ function Invoke-HotfixWatcherVerification {
     $token = "LakonaHotfixWatcherE2E-$([Guid]::NewGuid().ToString("N"))"
     Set-ChatServiceWatcherLog -Token $token
 
+    $reloadSignal = Join-Path (Split-Path -Parent $serverProject) "bin/Debug/net10.0/hotfix/reload.signal"
+    $previousSignal = Get-Content -LiteralPath $reloadSignal -Raw
     Write-Step "Rebuild hotfix after changing ChatService"
     Invoke-Checked -FilePath "dotnet" -Arguments @("build", $hotfixProject, "--nologo", "--no-restore", "--no-dependencies") -FailureMessage "Hotfix watcher rebuild failed"
 
-    $reloadSignal = Join-Path (Split-Path -Parent $serverProject) "bin/Debug/net10.0/hotfix/reload.signal"
-    if (-not (Test-Path -LiteralPath $reloadSignal)) {
+    if ((Get-Content -LiteralPath $reloadSignal -Raw) -eq $previousSignal) {
         throw "Hotfix rebuild did not write reload.signal: $reloadSignal"
     }
 
@@ -556,15 +514,13 @@ function Invoke-HotfixWatcherVerification {
 
 try {
     Set-Location $repoRoot
-    New-Item -ItemType Directory -Force -Path $artifactsRoot | Out-Null
-    Remove-Item -LiteralPath $serverOut, $serverErr, $clientOut -Force -ErrorAction SilentlyContinue
+    Assert-PortAvailable -HostName "127.0.0.1" -HostPort $Port
+    Write-Host "Run directory: $artifactsRoot"
+    Copy-ChatSample $sampleRoot $artifactsRoot
 
     $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = "1"
 
-    Write-Step "Build Game.Godot.Chat server"
-    Invoke-Checked -FilePath "dotnet" -Arguments @("build", $serverProject, "--nologo") -FailureMessage "Server build failed"
-
-    Write-Step "Build Game.Godot.Chat hotfix"
+    Write-Step "Build Game.Godot.Chat server and hotfix"
     Invoke-Checked -FilePath "dotnet" -Arguments @("build", $hotfixProject, "--nologo") -FailureMessage "Hotfix build failed"
 
     Write-Step "Generate dedicated E2E client harness"
@@ -578,19 +534,18 @@ try {
     $env:Lakona__Endpoints__0__Host = "127.0.0.1"
     $env:Lakona__Endpoints__0__Port = [string]$Port
     $env:Lakona__Endpoints__0__Path = "/ws"
-    Assert-PortAvailable -HostName "127.0.0.1" -HostPort $Port
     $serverWindowOptions = if ($env:OS -eq "Windows_NT") { @{ WindowStyle = "Hidden" } } else { @{ NoNewWindow = $true } }
     $serverProcess = Start-Process -FilePath "dotnet" `
-        -ArgumentList @("run", "--project", $serverProject, "--no-build") `
+        -ArgumentList @("run", "--project", "`"$serverProject`"", "--no-build") `
         -PassThru `
         @serverWindowOptions `
         -RedirectStandardOutput $serverOut `
         -RedirectStandardError $serverErr
 
-    if (-not (Wait-Port -HostName "127.0.0.1" -HostPort $Port -Seconds $TimeoutSeconds -Process $serverProcess)) {
+    if (-not (Wait-FileContains -Path $serverOut -Text "Lakona server started successfully" -Seconds $TimeoutSeconds -Process $serverProcess)) {
         $stderr = if (Test-Path -LiteralPath $serverErr) { Get-Content -Raw -LiteralPath $serverErr } else { "" }
         $stdout = if (Test-Path -LiteralPath $serverOut) { Get-Content -Raw -LiteralPath $serverOut } else { "" }
-        throw "Server did not listen on 127.0.0.1:$Port within $TimeoutSeconds seconds.`nSTDOUT:`n$stdout`nSTDERR:`n$stderr"
+        throw "Server did not report readiness for $endpoint within $TimeoutSeconds seconds.`nSTDOUT:`n$stdout`nSTDERR:`n$stderr"
     }
 
     Write-Host "Server is listening at $endpoint" -ForegroundColor Green
@@ -602,25 +557,27 @@ try {
         Invoke-HotfixWatcherVerification
     }
 
-    Write-Step "Game.Godot.Chat E2E passed"
+    $completed = $true
 }
 finally {
-    Restore-ChatServiceSource
-
-    if ($serverProcess -and -not $serverProcess.HasExited) {
+    if ($serverProcess -and !$serverProcess.HasExited) {
         Write-Host "Stopping server process $($serverProcess.Id)..." -ForegroundColor Yellow
-        Stop-Process -Id $serverProcess.Id -Force -ErrorAction SilentlyContinue
-        $serverProcess.WaitForExit(5000) | Out-Null
+        $serverProcess.Kill($true)
+        if (!$serverProcess.WaitForExit(10000)) { throw "Server did not exit. See $artifactsRoot." }
     }
-
-    Restore-HotfixOutput
 
     if ($null -eq $previousPort) { Remove-Item Env:Lakona__Endpoints__0__Port -ErrorAction SilentlyContinue } else { $env:Lakona__Endpoints__0__Port = $previousPort }
     if ($null -eq $previousHost) { Remove-Item Env:Lakona__Endpoints__0__Host -ErrorAction SilentlyContinue } else { $env:Lakona__Endpoints__0__Host = $previousHost }
     if ($null -eq $previousPath) { Remove-Item Env:Lakona__Endpoints__0__Path -ErrorAction SilentlyContinue } else { $env:Lakona__Endpoints__0__Path = $previousPath }
     if ($null -eq $previousMsBuildServer) { Remove-Item Env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER -ErrorAction SilentlyContinue } else { $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = $previousMsBuildServer }
 
-    if (-not $KeepArtifacts) {
-        Remove-Item -LiteralPath $harnessDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ($completed -and !$KeepArtifacts) {
+        foreach ($folder in 'client-harness','Server','Shared','_artifacts') {
+            $path = [IO.Path]::GetFullPath((Join-Path $artifactsRoot $folder))
+            if ((Split-Path $path -Parent) -eq $artifactsRoot -and (Test-Path -LiteralPath $path)) {
+                Remove-Item -LiteralPath $path -Recurse -Force
+            }
+        }
     }
 }
+Write-Step "Game.Godot.Chat E2E passed"
