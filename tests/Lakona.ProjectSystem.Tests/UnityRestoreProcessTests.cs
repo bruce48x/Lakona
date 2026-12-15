@@ -9,8 +9,11 @@ namespace Lakona.ProjectSystem.Tests;
 
 public sealed class UnityRestoreProcessTests
 {
-    [Fact]
-    public void Resolved_packages_follow_the_Unity_target_and_find_archives_in_fallback_folders()
+    [Theory]
+    [InlineData(3, ".NETStandard,Version=v2.1")]
+    [InlineData(4, "netstandard2.1")]
+    public void Resolved_packages_use_the_single_restore_target_and_find_archives_in_fallback_folders(
+        int version, string targetName)
     {
         var folder = Directory.CreateTempSubdirectory();
         try
@@ -21,16 +24,16 @@ public sealed class UnityRestoreProcessTests
             File.WriteAllBytes(archive, []);
             var assets = JsonSerializer.SerializeToElement(new
             {
+                version,
                 packageFolders = new Dictionary<string, object> { [folder.FullName] = new(), [cache.FullName] = new() },
                 libraries = new Dictionary<string, object> { ["Sample/1.2.3"] = new { path = "sample/1.2.3" } },
                 targets = new Dictionary<string, object>
                 {
-                    [".NETStandard,Version=v2.1"] = new Dictionary<string, object>
+                    [targetName] = new Dictionary<string, object>
                     {
                         ["Sample/1.2.3"] = new { type = "package" },
                         ["App/1.0.0"] = new { type = "project" }
-                    },
-                    ["net10.0"] = new Dictionary<string, object> { ["Sample/9.0.0"] = new { type = "package" } }
+                    }
                 }
             });
 
@@ -43,6 +46,20 @@ public sealed class UnityRestoreProcessTests
         {
             folder.Delete(recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("{}", "targets")]
+    [InlineData("""{"targets":[]}""", "targets")]
+    [InlineData("""{"targets":{}}""", "found 0")]
+    [InlineData("""{"targets":{"netstandard2.1":null}}""", "netstandard2.1")]
+    [InlineData("""{"targets":{"netstandard2.1":{},"net10.0":{}}}""", "netstandard2.1, net10.0")]
+    public void Invalid_restore_targets_report_the_problem(string json, string detail)
+    {
+        using var assets = JsonDocument.Parse(json);
+        var error = Assert.Throws<LakonaProjectCreationException>(() => UnityPackageResolver.ReadPackages(assets.RootElement));
+        Assert.Contains("project.assets.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains(detail, error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

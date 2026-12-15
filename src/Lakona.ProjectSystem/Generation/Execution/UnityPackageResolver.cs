@@ -47,22 +47,39 @@ internal static class UnityPackageResolver
 
     internal static IReadOnlyList<UnityPackage> ReadPackages(JsonElement assets)
     {
+        var target = ReadUnityTarget(assets);
         var folders = assets.GetProperty("packageFolders").EnumerateObject().Select(entry => entry.Name).ToArray();
         var libraries = assets.GetProperty("libraries");
         var packages = new List<UnityPackage>();
-        foreach (var target in assets.GetProperty("targets").GetProperty(".NETStandard,Version=v2.1").EnumerateObject())
+        foreach (var library in target.EnumerateObject())
         {
-            if (target.Value.GetProperty("type").GetString() != "package") continue;
-            var parts = target.Name.Split('/');
-            var path = libraries.GetProperty(target.Name).GetProperty("path").GetString()!;
+            if (library.Value.GetProperty("type").GetString() != "package") continue;
+            var parts = library.Name.Split('/');
+            var path = libraries.GetProperty(library.Name).GetProperty("path").GetString()!;
             var file = $"{parts[0]}.{parts[1]}.nupkg".ToLowerInvariant();
             var archive = folders.Select(folder => Path.GetFullPath(Path.Combine(folder, path, file))).FirstOrDefault(File.Exists)
-                ?? throw new LakonaProjectCreationException($"NuGet did not retain an archive for {target.Name}.");
+                ?? throw new LakonaProjectCreationException($"NuGet did not retain an archive for {library.Name}.");
             packages.Add(new UnityPackage(parts[0], parts[1], archive));
         }
         if (packages.Count == 0)
             throw new LakonaProjectCreationException("NuGet did not resolve any packages for netstandard2.1.");
         return packages.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private static JsonElement ReadUnityTarget(JsonElement assets)
+    {
+        if (assets.ValueKind != JsonValueKind.Object || !assets.TryGetProperty("targets", out var targets)
+            || targets.ValueKind != JsonValueKind.Object)
+            throw new LakonaProjectCreationException("Expected a targets object in project.assets.json.");
+
+        // Unity.csproj declares one framework and no runtime identifiers. NuGet versions name that target differently.
+        var entries = targets.EnumerateObject().ToArray();
+        if (entries.Length != 1)
+            throw new LakonaProjectCreationException(
+                $"Expected one Unity target in project.assets.json, found {entries.Length} [{string.Join(", ", entries.Select(entry => entry.Name))}].");
+        if (entries[0].Value.ValueKind != JsonValueKind.Object)
+            throw new LakonaProjectCreationException($"Invalid target '{entries[0].Name}' in project.assets.json. Expected an object.");
+        return entries[0].Value;
     }
 
     private static async Task RestoreAsync(string dotnet, string directory, CancellationToken ct)
