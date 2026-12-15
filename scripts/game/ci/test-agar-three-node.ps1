@@ -36,14 +36,14 @@ $repoRoot = (Resolve-Path (Join-Path $scriptRoot "../../..")).Path
 $sampleRoot = Join-Path $repoRoot "samples/Game.Unity.Agar"
 $clientRoot = Join-Path $sampleRoot "Client"
 $composeFile = Join-Path $sampleRoot "docker-compose.yml"
-$artifactRoot = Join-Path $repoRoot ".tmp/agar-three-node"
+$artifactRoot = Join-Path $repoRoot ".tmp/agar-three-node/$([IO.Path]::GetRandomFileName())"
+$topologyLog = Join-Path $artifactRoot 'topology.jsonl'
+$unityWorkspace = Join-Path $artifactRoot 'workspace'
 $overrideFile = Join-Path $artifactRoot "docker-compose.local-test.override.yml"
-$testResults = Join-Path $artifactRoot "TestResults.xml"
-$unityLog = Join-Path $artifactRoot "unity-editor.log"
+$unityLog = $null
 $composeLog = Join-Path $artifactRoot "docker-compose.log"
 $composeStartupLog = Join-Path $artifactRoot "docker-compose-startup.log"
 $composeJson = Join-Path $artifactRoot "docker-compose.ps.json"
-$lifecycleReport = Join-Path $artifactRoot "lifecycle-report.json"
 $topologyReady = Join-Path $artifactRoot "topology-traffic.ready"
 $topologyRelease = Join-Path $artifactRoot "topology-traffic.release"
 $unityResultValidator = Join-Path $scriptRoot "assert-unity-test-results.ps1"
@@ -241,6 +241,22 @@ function Resolve-UnityExecutable {
     }
 
     throw "Unity executable was not found. Pass -UnityPath or set UNITY_PATH."
+}
+
+function Copy-AgarClient {
+    # Unity rewrites package locks and platform settings even in batch mode.
+    # Preserve the relative UPM paths without importing the user's Library.
+    $copy = Join-Path $unityWorkspace 'Agar'
+    $client = Join-Path $copy 'Client'
+    New-Item -ItemType Directory -Path $client, "$copy/Shared", "$unityWorkspace/Common" | Out-Null
+    Copy-Item -LiteralPath "$repoRoot/samples/Common/UnityEditor" -Destination "$unityWorkspace/Common" -Recurse
+    Get-ChildItem -LiteralPath "$sampleRoot/Shared" -Force |
+        Where-Object Name -NotIn 'bin','obj' |
+        Copy-Item -Destination "$copy/Shared" -Recurse
+    foreach ($folder in 'Assets','Packages','ProjectSettings') {
+        Copy-Item -LiteralPath "$sampleRoot/Client/$folder" -Destination $client -Recurse
+    }
+    return $client
 }
 
 function Write-OverrideComposeFile {
@@ -471,6 +487,28 @@ function Assert-RequiredPortsAvailable {
     }
 }
 
+function Assert-TestProject {
+    $label = "label=com.docker.compose.project=$ProjectName"
+    $names = @(& docker ps -a --filter $label --format '{{.Names}}')
+    if ($LASTEXITCODE) { throw 'Could not check Compose containers.' }
+    if ($ReuseEnvironment) {
+        $expected = @('postgres','redis','data-1','gateway-1','battle-1') |
+            ForEach-Object { "lakona-agar-three-node-test-$_" }
+        if (!$names.Count -or (Compare-Object $expected $names -CaseSensitive)) {
+            throw "Refusing to reuse '$ProjectName'. Expected the five Agar test containers."
+        }
+        return
+    }
+
+    $volumes = @(& docker volume ls --filter $label -q)
+    if ($LASTEXITCODE) { throw 'Could not check Compose volumes.' }
+    $networks = @(& docker network ls --filter $label -q)
+    if ($LASTEXITCODE) { throw 'Could not check Compose networks.' }
+    if ($names.Count -or $volumes.Count -or $networks.Count) {
+        throw "Project '$ProjectName' already has resources. Use a fresh test project or explicitly reuse a dedicated test environment."
+    }
+}
+
 function Enter-TestRunLock {
     param([string]$Name = $(if ($IsWindows) { 'Global\Lakona.AgarThreeNodeE2E' } else { 'Lakona.AgarThreeNodeE2E' }))
     $mutex = [Threading.Mutex]::new($false, $Name)
@@ -652,14 +690,28 @@ function Test-SharedActiveClusterView {
     }
 }
 
+function Write-TopologyEvent([string]$Phase, [string]$Node, [string]$Incarnation) {
+    [ordered]@{
+        time = [DateTimeOffset]::UtcNow.ToString('o')
+        phase = $Phase
+        node = $Node
+        incarnation = $Incarnation
+    } | ConvertTo-Json -Compress | Add-Content -LiteralPath $topologyLog
+}
+
 function Run-UnityPlayModeTest {
     param(
         [string]$UnityExecutable,
         [int]$Timeout,
         [scriptblock]$DuringTraffic = $null,
-        [string]$TargetTest = $TestFilter
+        [string]$TargetTest = $TestFilter,
+        [ValidateSet('initial','recovery')][string]$Phase = 'initial'
     )
 
+    $stage = (New-Item -ItemType Directory -Path (Join-Path $artifactRoot $Phase)).FullName
+    $testResults = Join-Path $stage 'TestResults.xml'
+    $script:unityLog = Join-Path $stage 'unity-editor.log'
+    $lifecycleReport = Join-Path $stage 'lifecycle-report.json'
     $unityArgs = @(
         "-batchmode",
         "-projectPath", $clientRoot,
@@ -674,8 +726,6 @@ function Run-UnityPlayModeTest {
         "--lifecycle-report", $lifecycleReport
     )
     if ($null -ne $DuringTraffic) {
-        Remove-Item -LiteralPath $topologyReady -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $topologyRelease -Force -ErrorAction SilentlyContinue
         $unityArgs += @(
             "--topology-ready", $topologyReady,
             "--topology-release", $topologyRelease
@@ -685,11 +735,11 @@ function Run-UnityPlayModeTest {
     Write-Host "  Unity: $UnityExecutable"
     Write-Host "  Project: $clientRoot"
     Write-Host "  Test: $TargetTest"
-    Remove-Item -LiteralPath $testResults -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $lifecycleReport -Force -ErrorAction SilentlyContinue
-    $process = Start-Process -FilePath $UnityExecutable -ArgumentList $unityArgs -PassThru -NoNewWindow
-    if ($null -ne $DuringTraffic) {
-        try {
+    $launch = if ($IsWindows) { @{ WindowStyle = 'Hidden' } } else { @{ NoNewWindow = $true } }
+    $arguments = $unityArgs | ForEach-Object { if ($_ -match '\s') { '"'+$_+'"' } else { $_ } }
+    $process = Start-Process -FilePath $UnityExecutable -ArgumentList $arguments -PassThru @launch
+    try {
+        if ($null -ne $DuringTraffic) {
             Wait-Until "Unity client is sending live game traffic" {
                 $process.Refresh()
                 if ($process.HasExited) {
@@ -700,19 +750,17 @@ function Run-UnityPlayModeTest {
             & $DuringTraffic
             "continue" | Set-Content -LiteralPath $topologyRelease -Encoding ASCII
         }
-        catch {
-            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-            throw
+
+        $waitSeconds = [Math]::Min($Timeout, (Get-RemainingSeconds))
+        if (!$process.WaitForExit($waitSeconds * 1000)) {
+            throw "Unity PlayMode test timed out after $waitSeconds seconds."
+        }
+    } finally {
+        if (!$process.HasExited) {
+            $process.Kill($true)
+            $process.WaitForExit()
         }
     }
-
-    $waitSeconds = [Math]::Min($Timeout, (Get-RemainingSeconds))
-    if (-not $process.WaitForExit($waitSeconds * 1000)) {
-        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-        throw "Unity PlayMode test timed out after $Timeout seconds."
-    }
-
-    $process.Refresh()
     if ($process.ExitCode -ne 0) {
         throw "Unity PlayMode test failed with exit code $($process.ExitCode)."
     }
@@ -757,19 +805,12 @@ try {
         throw "Unity client project was not found: $clientRoot"
     }
 
-    Assert-RequiredPortsAvailable -AllowTargetProject
-
+    Assert-TestProject
+    Assert-RequiredPortsAvailable -AllowTargetProject:$ReuseEnvironment
+    $clientRoot = Copy-AgarClient
     $script:deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
 
     Write-Banner "Start Agar three-node topology"
-    if (-not $ReuseEnvironment) {
-        & docker compose -p $ProjectName -f $composeFile -f $overrideFile down --volumes --remove-orphans
-        if ($LASTEXITCODE -ne 0) {
-            throw "docker compose down failed before startup."
-        }
-        Assert-RequiredPortsAvailable
-    }
-
     $upArgs = @("up", "-d")
     if (-not $SkipBuild) {
         $upArgs += "--build"
@@ -796,12 +837,14 @@ try {
     if ($supportsTopologyChangeWindow) {
         Write-Banner "Run Unity traffic while restarting data node"
         $dataIncarnationBefore = Get-ActiveNodeIncarnation "data-1"
+        Write-TopologyEvent 'before-live-restart' 'data-1' $dataIncarnationBefore
         Run-UnityPlayModeTest $unity (Get-RemainingSeconds) {
             Invoke-Compose @("restart", "data-1")
             Wait-Until "restarted data-1 ready during live traffic" { Test-ReadinessEndpoint 20081 } (Get-RemainingSeconds)
             Wait-Until "three nodes reconverge during live traffic" { Test-SharedActiveClusterView } (Get-RemainingSeconds)
         }
         $dataIncarnationAfter = Get-ActiveNodeIncarnation "data-1"
+        Write-TopologyEvent 'after-live-restart' 'data-1' $dataIncarnationAfter
         if ($dataIncarnationBefore -eq $dataIncarnationAfter) {
             throw "data-1 restart reused its previous membership incarnation."
         }
@@ -814,10 +857,12 @@ try {
 
     Write-Banner "Verify exact-incarnation gateway restart"
     $gatewayIncarnationBefore = Get-ActiveNodeIncarnation "gateway-1"
+    Write-TopologyEvent 'before-restart' 'gateway-1' $gatewayIncarnationBefore
     Invoke-Compose @("restart", "gateway-1")
     Wait-Until "restarted gateway-1 ready" { Test-ReadinessEndpoint 20080 } (Get-RemainingSeconds)
     Wait-Until "three nodes reconverge on one Active membership view" { Test-SharedActiveClusterView } (Get-RemainingSeconds)
     $gatewayIncarnationAfter = Get-ActiveNodeIncarnation "gateway-1"
+    Write-TopologyEvent 'after-restart' 'gateway-1' $gatewayIncarnationAfter
     if ($gatewayIncarnationBefore -eq $gatewayIncarnationAfter) {
         throw "gateway-1 restart reused its previous membership incarnation."
     }
@@ -829,6 +874,9 @@ try {
         "gateway-1" = Get-ActiveNodeIncarnation "gateway-1"
         "battle-1" = Get-ActiveNodeIncarnation "battle-1"
     }
+    foreach ($nodeId in $incarnationsBeforeCrash.Keys) {
+        Write-TopologyEvent 'before-crash' $nodeId $incarnationsBeforeCrash[$nodeId]
+    }
     Invoke-Compose @("kill", "data-1", "gateway-1", "battle-1")
     Invoke-Compose @("up", "-d", "data-1", "gateway-1", "battle-1")
     Wait-Until "crash-recovered data-1 ready" { Test-ReadinessEndpoint 20081 } (Get-RemainingSeconds)
@@ -836,24 +884,22 @@ try {
     Wait-Until "crash-recovered battle-1 ready" { Test-ReadinessEndpoint 20082 } (Get-RemainingSeconds)
     Wait-Until "crash-recovered nodes share one Active membership view" { Test-SharedActiveClusterView } (Get-RemainingSeconds)
     foreach ($nodeId in @("data-1", "gateway-1", "battle-1")) {
-        if ($incarnationsBeforeCrash[$nodeId] -eq (Get-ActiveNodeIncarnation $nodeId)) {
+        $current = Get-ActiveNodeIncarnation $nodeId
+        Write-TopologyEvent 'after-crash' $nodeId $current
+        if ($incarnationsBeforeCrash[$nodeId] -eq $current) {
             throw "$nodeId reused its previous membership incarnation after a crash restart."
         }
     }
     Write-Host "  OK: all three crashed nodes rejoined with new incarnations" -ForegroundColor Green
 
     Write-Banner "Run Unity PlayMode smoke after whole-cluster recovery"
-    Run-UnityPlayModeTest -UnityExecutable $unity -Timeout (Get-RemainingSeconds) -TargetTest $defaultSmokeTest
+    Run-UnityPlayModeTest -UnityExecutable $unity -Timeout (Get-RemainingSeconds) -TargetTest $defaultSmokeTest -Phase recovery
 
     Write-Banner "Verify membership startup log"
     Save-ComposeArtifacts
     Assert-NoMembershipProbeHandlerError
     Assert-NoStaleActorRegistryViewError
 
-    Write-Banner "Agar three-node local test passed"
-    Write-Host "  Test results: $testResults" -ForegroundColor Green
-    Write-Host "  Unity log:    $unityLog" -ForegroundColor Green
-    Write-Host "  Compose log:  $composeLog" -ForegroundColor Green
 }
 catch {
     $failed = $true
@@ -861,7 +907,7 @@ catch {
     Write-Host "Agar three-node local test failed: $($_.Exception.Message)" -ForegroundColor Red
     if ($composeStarted) {
         Save-ComposeArtifacts
-        Show-LogTail $unityLog "Unity editor log"
+        if ($unityLog) { Show-LogTail $unityLog "Unity editor log" }
         Show-LogTail $composeLog "Docker Compose log"
     }
 
@@ -871,23 +917,29 @@ catch {
 }
 finally {
     try {
-        if ($composeStarted -and -not $failed) {
-            Save-ComposeArtifacts
-        }
-
         if ($KeepEnvironment -or $ReuseEnvironment) {
             Write-Host "Preserving Docker Compose environment: project=$ProjectName" -ForegroundColor Yellow
         }
         elseif ($composeStarted) {
             Write-Banner "Cleanup"
-            & docker compose -p $ProjectName -f $composeFile -f $overrideFile down --volumes --remove-orphans
+            & docker compose -p $ProjectName -f $composeFile -f $overrideFile down --volumes
             if ($LASTEXITCODE -ne 0) {
-                Write-Host "docker compose down failed during cleanup." -ForegroundColor Red
+                if (!$failed) { throw "Cleanup failed for $ProjectName. See $artifactRoot." }
+                Write-Warning "Cleanup also failed for $ProjectName."
             }
         }
     }
     finally {
-        $runLock.ReleaseMutex()
-        $runLock.Dispose()
+        try {
+            $path = [IO.Path]::GetFullPath($unityWorkspace)
+            if ((Split-Path $path -Parent) -eq $artifactRoot -and (Test-Path -LiteralPath $path)) {
+                Remove-Item -LiteralPath $path -Recurse -Force
+            }
+        } finally {
+            $runLock.ReleaseMutex()
+            $runLock.Dispose()
+        }
     }
 }
+Write-Banner "Agar three-node local test passed"
+Write-Host "Artifacts: $artifactRoot" -ForegroundColor Green

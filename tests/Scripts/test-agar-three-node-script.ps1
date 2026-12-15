@@ -7,7 +7,7 @@ $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($target, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count -ne 0) { throw "Could not parse $target" }
-foreach ($name in @('Wait-Until', 'Run-UnityPlayModeTest', 'Get-DockerPublishedPorts', 'Assert-RequiredPortsAvailable', 'Enter-TestRunLock')) {
+foreach ($name in @('Wait-Until', 'Run-UnityPlayModeTest', 'Get-DockerPublishedPorts', 'Assert-RequiredPortsAvailable', 'Enter-TestRunLock', 'Assert-TestProject', 'Write-TopologyEvent')) {
     $definition = $ast.Find({ param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $true)
@@ -17,11 +17,18 @@ foreach ($name in @('Wait-Until', 'Run-UnityPlayModeTest', 'Get-DockerPublishedP
 
 # Exercise the production traffic wait without launching Unity or Docker.
 function Start-Process {
-    $fake = [pscustomobject]@{ Id = 123; HasExited = $true; ExitCode = $script:unityExitCode }
+    param($FilePath, $ArgumentList)
+    $fake = [pscustomobject]@{ HasExited = $true; ExitCode = $script:unityExitCode }
     $fake | Add-Member -MemberType ScriptMethod -Name Refresh -Value { }
+    $fake | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { $true }
+    foreach ($flag in '-testResults','-logFile','--lifecycle-report') {
+        $file = $ArgumentList[$ArgumentList.IndexOf($flag) + 1].Trim('"')
+        if ($flag -ne '--lifecycle-report' -or $script:emitLifecycle) {
+            Set-Content -LiteralPath $file -Value $script:stageContent
+        }
+    }
     return $fake
 }
-function Stop-Process { $script:stopRequested = $true }
 function Get-RemainingSeconds { return 2 }
 
 $clientRoot = $repoRoot
@@ -29,26 +36,48 @@ $TestFilter = 'test'
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('agar-script-contract-' + [guid]::NewGuid().ToString('N'))
 $topologyReady = Join-Path $tempRoot 'ready'
 $topologyRelease = Join-Path $tempRoot 'release'
-$testResults = Join-Path $tempRoot 'results.xml'
-$unityLog = Join-Path $tempRoot 'unity.log'
-$lifecycleReport = Join-Path $tempRoot 'lifecycle.json'
-foreach ($script:unityExitCode in @(1, 0)) {
-    $script:stopRequested = $false
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    $failure = $null
-    try {
-        Run-UnityPlayModeTest -UnityExecutable 'fake-unity' -Timeout 2 -DuringTraffic {
-            throw 'Topology changes must not run after Unity exits.'
+$artifactRoot = $tempRoot
+$topologyLog = Join-Path $tempRoot 'topology.jsonl'
+$unityResultValidator = { param($ResultsPath,$TargetTestName)
+    if ((Get-Content -LiteralPath $ResultsPath) -ne $TargetTestName) { throw 'Wrong phase results.' }
+}
+try {
+    foreach ($script:unityExitCode in @(1, 0)) {
+        $artifactRoot = Join-Path $tempRoot "early-$unityExitCode"
+        $failure = $null
+        try {
+            Run-UnityPlayModeTest -UnityExecutable 'fake-unity' -Timeout 2 -DuringTraffic {
+                throw 'Topology changes must not run after Unity exits.'
+            }
+        } catch { $failure = $_.Exception.Message }
+        if ($failure -notlike "Unity exited with code $script:unityExitCode before live game traffic was ready.*") {
+            throw "Expected immediate Unity exit failure. Got $failure"
         }
     }
-    catch { $failure = $_.Exception.Message }
-    if ($failure -notlike "Unity exited with code $script:unityExitCode before live game traffic was ready.*") {
-        throw "Expected immediate Unity exit failure; got: $failure"
+    $artifactRoot = $tempRoot
+    $script:stageContent = 'settlement'
+    $script:emitLifecycle = $true
+    Run-UnityPlayModeTest fake-unity 2 -TargetTest settlement
+    Write-TopologyEvent before-crash data-1 old
+    Write-TopologyEvent after-crash data-1 new
+    $script:stageContent = 'smoke'
+    $script:emitLifecycle = $false
+    Run-UnityPlayModeTest fake-unity 2 -TargetTest smoke -Phase recovery
+    foreach ($file in 'TestResults.xml','unity-editor.log','lifecycle-report.json') {
+        if ((Get-Content -LiteralPath "$tempRoot/initial/$file") -ne 'settlement') { throw "Lost initial $file." }
     }
-    if ($watch.Elapsed.TotalSeconds -ge 2 -or -not $script:stopRequested) {
-        throw 'Exited Unity process was not handled promptly.'
+    if ((Test-Path -LiteralPath "$tempRoot/recovery/lifecycle-report.json") -or
+        (Get-Content -LiteralPath "$tempRoot/recovery/unity-editor.log") -ne 'smoke' -or
+        ((Get-Content -LiteralPath $topologyLog | ConvertFrom-Json).incarnation -join ',') -ne 'old,new') {
+        throw 'Incorrect recovery evidence.'
+    }
+} finally {
+    if ((Split-Path $tempRoot -Parent) -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -and
+        (Test-Path -LiteralPath $tempRoot)) {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force
     }
 }
+
 # Exercise port ownership through structured Docker inspection, including IPv6
 # duplicate bindings and mixed protocols, without modifying real containers.
 function docker {
@@ -146,14 +175,18 @@ foreach ($statement in $mainTry.Body.Statements) {
     if ($statement.Extent.Text.StartsWith('Invoke-ComposeStartup ')) { break }
 }
 function Write-OverrideComposeFile { }
+function Copy-AgarClient { return $repoRoot }
 function Write-Banner { }
 function Resolve-UnityExecutable { return 'fake-unity' }
 function Test-Command { return $true }
 function docker {
     $global:LASTEXITCODE = 0
-    if ($args -contains 'down') {
-        $script:startupEvents.Add('down')
-        $script:targetRunning = $false
+    if ($args -contains 'down') { throw 'Startup cannot remove existing resources.' }
+    if ($args[0] -eq 'volume' -and $script:retainedVolume) { 'existing-volume' }
+    if ($args[0] -eq 'ps' -and $script:targetRunning) {
+        foreach ($service in 'postgres','redis','data-1','gateway-1','battle-1') {
+            "lakona-agar-three-node-test-$service"
+        }
     }
 }
 function Assert-RequiredPortsAvailable {
@@ -171,18 +204,22 @@ $TimeoutSeconds = 600
 $SkipBuild = $true
 try {
     foreach ($case in @(
-        @{ Reuse = $false; Foreign = $false; Expected = 'ports:True,down,ports:False,up'; Error = 'startup-observed' }
-        @{ Reuse = $true; Foreign = $false; Expected = 'ports:True,up'; Error = 'startup-observed' }
-        @{ Reuse = $false; Foreign = $true; Expected = 'ports:True'; Error = 'Port conflict.' }
+        @{ Expected = 'ports:False,up'; Error = 'startup-observed' }
+        @{ Running = $true; Reuse = $true; Expected = 'ports:True,up'; Error = 'startup-observed' }
+        @{ Running = $true; Expected = ''; Error = 'Project * already has resources.*' }
+        @{ Volume = $true; Expected = ''; Error = 'Project * already has resources.*' }
+        @{ Reuse = $true; Expected = ''; Error = 'Refusing to reuse *' }
+        @{ Foreign = $true; Expected = 'ports:False'; Error = 'Port conflict.' }
     )) {
-        $ReuseEnvironment = $case.Reuse
+        $ReuseEnvironment = [bool]$case.Reuse
         $script:foreignPortOccupied = $case.Foreign
-        $script:targetRunning = $true
+        $script:targetRunning = $case.Running
+        $script:retainedVolume = $case.Volume
         $script:startupEvents = [Collections.Generic.List[string]]::new()
         $failure = ''
         try { Invoke-Expression ($startupStatements -join "`n") }
         catch { $failure = $_.Exception.Message }
-        if ($failure -ne $case.Error -or ($script:startupEvents -join ',') -ne $case.Expected) {
+        if ($failure -notlike $case.Error -or ($script:startupEvents -join ',') -ne $case.Expected) {
             throw "Unexpected startup behavior: $failure; $($script:startupEvents -join ',')"
         }
     }

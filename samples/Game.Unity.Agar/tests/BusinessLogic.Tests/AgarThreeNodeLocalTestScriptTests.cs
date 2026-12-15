@@ -68,7 +68,6 @@ public sealed class AgarThreeNodeLocalTestScriptTests
         Assert.Contains("-testPlatform", script, StringComparison.Ordinal);
         Assert.Contains("PlayMode", script, StringComparison.Ordinal);
         Assert.Contains("TestResults.xml", script, StringComparison.Ordinal);
-        Assert.Contains("Remove-Item -LiteralPath $testResults", script, StringComparison.Ordinal);
         Assert.Contains("assert-unity-test-results.ps1", script, StringComparison.Ordinal);
         Assert.Contains("-ResultsPath $testResults", script, StringComparison.Ordinal);
         Assert.Contains("-TargetTestName $TargetTest", script, StringComparison.Ordinal);
