@@ -10,12 +10,12 @@ public sealed partial class LakonaRpcSourceGenerator
 {
     private static class RpcSymbolReader
     {
-        public static List<RpcServiceModel> FindServices(Compilation compilation, bool isServerApp)
+        public static List<RpcServiceModel> FindServices(Compilation compilation, bool isServerApp, string? directProjects)
         {
             var notificationContracts = new Dictionary<string, NotificationContractModel>(StringComparer.Ordinal);
             var services = new List<RpcServiceModel>();
 
-            foreach (var type in EnumerateCandidateTypes(compilation, isServerApp))
+            foreach (var type in EnumerateCandidateTypes(compilation, isServerApp, directProjects))
             {
                 if (type.TypeKind != TypeKind.Interface)
                     continue;
@@ -61,10 +61,10 @@ public sealed partial class LakonaRpcSourceGenerator
             return orderedServices;
         }
 
-        private static IEnumerable<INamedTypeSymbol> EnumerateCandidateTypes(Compilation compilation, bool isServerApp)
+        private static IEnumerable<INamedTypeSymbol> EnumerateCandidateTypes(Compilation compilation, bool isServerApp, string? directProjects)
         {
             var assemblies = isServerApp
-                ? ServerAppRpcContracts.Sources(compilation)
+                ? ServerAppRpcContracts.Sources(compilation, directProjects)
                 : compilation.SourceModule.ReferencedAssemblySymbols.Prepend(compilation.Assembly);
             foreach (var assembly in assemblies)
             {

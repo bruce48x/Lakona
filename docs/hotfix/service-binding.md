@@ -108,23 +108,25 @@ discovered catalog with `["*"]`. `ExcludeRpcServices` removes names from that
 selection before the host binds services. `LakonaGameServer.RunAsync` discovers
 the generated `LakonaRpcServiceBinder` adapters in the application assembly.
 
-The App owns its local `[RpcService]` interfaces. To include services from a
-shared library, declare the library once in Server.App. Use any named type in
-that assembly as the marker. The generated starter uses the following declaration
-above the first statement in `Program.cs`.
+Server.App owns its local `[RpcService]` interfaces. It can also use one
+directly referenced Shared project. In the contract project's `PropertyGroup`,
+set the role once. The generated starter already includes this setting.
 
-```csharp
-using Lakona.Game.Server.Hosting;
-
-[assembly: RpcContractAssembly(typeof(Shared.Contracts.RpcContractIds))]
+```xml
+<LakonaProjectRole>Shared</LakonaProjectRole>
 ```
 
-This selects **all** RPC services in the marker's assembly. Repeat the attribute
-for additional contract assemblies. Ordinary project and package references
-contribute no services. Place unrelated services in separate assemblies when
-they should belong to different Apps. The RPC binder and Hotfix generators
-share this selection before validating service IDs or emitting notification
-helpers. An assembly name, namespace or reference order cannot change it.
+The analyzer supplied by `Lakona.Rpc.Core` writes the role into the contract
+assembly's metadata. Add a direct `ProjectReference` from Server.App to this
+project. The RPC binder and Hotfix generators include **all** its RPC services
+before validating service IDs or generating notification helpers. Project and
+assembly names can differ. Unmarked libraries, transitive projects and NuGet
+dependencies contribute no services.
+
+An App with only local contracts needs no Shared project. Multiple direct
+Shared references produce `LAKONA20067` listing the conflicting assemblies.
+Keep the RPC interfaces for one App in a single Shared project. Separate Apps
+can reference the same Shared project. DTOs can live in ordinary libraries.
 
 The ServerApp compiler records each selected interface and its exact call type
 in `HotfixRequiredServiceAttribute`. Both the Hotfix compiler and host read

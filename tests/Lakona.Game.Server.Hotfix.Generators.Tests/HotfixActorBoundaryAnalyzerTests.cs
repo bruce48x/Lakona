@@ -15,12 +15,14 @@ public sealed class HotfixActorBoundaryAnalyzerTests
         Assert.Equal("LAKONA20048", diagnostic.Id);
         Assert.Equal(Microsoft.CodeAnalysis.DiagnosticSeverity.Error, diagnostic.Severity);
         Assert.Equal(
-            "LakonaProjectRole 'ServerAp' is invalid. Expected 'ServerApp' or 'Hotfix'.",
+            "LakonaProjectRole 'ServerAp' is invalid. Expected 'Shared', 'ServerApp' or 'Hotfix'.",
             diagnostic.GetMessage());
     }
 
     [Theory]
     [InlineData("")]
+    [InlineData("Shared")]
+    [InlineData("  shared  ")]
     [InlineData("ServerApp")]
     [InlineData("serverapp")]
     [InlineData("Hotfix")]

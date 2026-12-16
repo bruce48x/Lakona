@@ -2354,10 +2354,11 @@ public sealed class HotfixGeneratorTests
     [Fact]
     public void Generator_discovers_shared_rpc_service_contract_from_metadata_reference()
     {
-        var sharedSource = """
+        static string SharedSource(string metadata) => $$"""
             using System.Threading.Tasks;
             using Lakona.Rpc.Core;
 
+            {{metadata}}
             namespace Shared.Contracts.Login
             {
                 public sealed class LoginRequest
@@ -2404,18 +2405,19 @@ public sealed class HotfixGeneratorTests
             }
             """;
 
+        var shared = GeneratorTestHost.Run(SharedSource(""),
+            new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "Shared" });
+        Assert.DoesNotContain("GeneratedClientNotificationExtensions", shared.GeneratedSource);
+
         var options = new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "ServerApp" };
-        var unrelated = GeneratorTestHost.RunWithReference(appSource, sharedSource, options);
+        var unrelated = GeneratorTestHost.RunWithReference(appSource, SharedSource(""), options);
         Assert.Empty(unrelated.ErrorDiagnostics);
         Assert.DoesNotContain("LoginServiceProxy", unrelated.GeneratedSource);
         Assert.DoesNotContain("HotfixRequiredServiceAttribute", unrelated.GeneratedSource);
         Assert.DoesNotContain("GeneratedClientNotificationExtensions", unrelated.GeneratedSource);
 
-        var result = GeneratorTestHost.RunWithReference("""
-            using Lakona.Game.Server.Hosting;
-            [assembly: RpcContractAssembly(typeof(Shared.Contracts.Login.ILoginService))]
-            [assembly: RpcContractAssembly(typeof(Shared.Contracts.Login.LoginRequest))]
-            """ + Environment.NewLine + appSource, sharedSource, options, "Lakona.Custom.Contracts");
+        var marked = SharedSource("[assembly: System.Reflection.AssemblyMetadata(\"LakonaProjectRole\", \"Shared\")]");
+        var result = GeneratorTestHost.RunWithReference(appSource, marked, options, "Lakona.Custom.Contracts");
 
         Assert.Empty(result.ErrorDiagnostics);
         Assert.Contains("ILoginService", result.GeneratedSource, StringComparison.Ordinal);

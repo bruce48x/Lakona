@@ -59,19 +59,10 @@ public sealed class LakonaRpcSourceGeneratorTests
     [Fact]
     public void ServerApp_selects_contract_assemblies_before_checking_service_ids()
     {
-        var shared = AnalyzerTestHelpers.EmitReference(AnalyzerTestHelpers.CreateCompilation(
-            ContractWithCallbackSource, "Microsoft.Game.Contracts"));
-        const string declaration = """
-            namespace Lakona.Game.Server.Hosting
-            {
-                public sealed class RpcContractAssemblyAttribute : System.Attribute
-                {
-                    public RpcContractAssemblyAttribute(System.Type marker) { }
-                }
-            }
-            """;
+        var unmarked = AnalyzerTestHelpers.EmitReference(AnalyzerTestHelpers.CreateCompilation(
+            ContractWithCallbackSource, "Shared"));
         var options = new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "ServerApp" };
-        var local = AnalyzerTestHelpers.CreateCompilation(declaration + """
+        var local = AnalyzerTestHelpers.CreateCompilation("""
             namespace Local
             {
                 [Lakona.Rpc.Core.RpcService(1)]
@@ -81,7 +72,7 @@ public sealed class LakonaRpcSourceGeneratorTests
                     System.Threading.Tasks.ValueTask RunAsync(int request);
                 }
             }
-            """, additionalReferences: [shared]);
+            """, additionalReferences: [unmarked]);
         var result = AnalyzerTestHelpers.RunGenerator(local, options, out var output);
         Assert.Empty(result.Diagnostics);
         Assert.Empty(AnalyzerTestHelpers.ErrorDiagnostics(output));
@@ -89,9 +80,17 @@ public sealed class LakonaRpcSourceGeneratorTests
         Assert.Contains(sources, item => item.HintName == "LocalServiceBinder.g.cs");
         Assert.DoesNotContain(sources, item => item.HintName == "PingServiceBinder.g.cs");
 
-        var imported = AnalyzerTestHelpers.CreateCompilation(
-            "[assembly: Lakona.Game.Server.Hosting.RpcContractAssembly(typeof(Game.Contracts.IPingService))]\n" + declaration,
-            additionalReferences: [shared]);
+        var contracts = AnalyzerTestHelpers.CreateCompilation(ContractWithCallbackSource, "Microsoft.Game.Contracts",
+            includeServerRuntimeReference: false, includeGameClientReference: false, includeClientRuntimeReference: false);
+        var role = AnalyzerTestHelpers.RunGenerator(contracts,
+            new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "  sHaReD  " }, out var marked);
+        Assert.Empty(role.Diagnostics);
+        Assert.Equal("LakonaSharedRole.g.cs", Assert.Single(role.Results.Single().GeneratedSources).HintName);
+        var shared = AnalyzerTestHelpers.EmitReference((Microsoft.CodeAnalysis.CSharp.CSharpCompilation)marked);
+        var imported = AnalyzerTestHelpers.CreateCompilation("", additionalReferences: [shared]);
+        options["build_property._LakonaDirectProjectAssemblies"] = "Other";
+        Assert.Empty(AnalyzerTestHelpers.RunGenerator(imported, options, out _).Results.Single().GeneratedSources);
+        options["build_property._LakonaDirectProjectAssemblies"] = "Other|Microsoft.Game.Contracts";
         result = AnalyzerTestHelpers.RunGenerator(imported, options, out output);
         Assert.Empty(result.Diagnostics);
         Assert.Empty(AnalyzerTestHelpers.ErrorDiagnostics(output));

@@ -145,7 +145,7 @@ Lakona Hub. Keep configuration changes aligned with the package upgrade.
 - `LAKONA20063`: direct State access outside its class and owning component.
 - `LAKONA20065` reports an RPC implementation that fails to satisfy the [required App contract](hotfix/service-binding.md#generated-binding).
 - `LAKONA20066` reports a Hotfix module or hook that cannot be represented in the [contract manifest](hotfix/architecture.md#contract-discovery).
-- `LAKONA20067` reports invalid [RPC contract assembly declarations](hotfix/service-binding.md#generated-binding), missing or ambiguous ServerApp references, or invalid required service metadata.
+- `LAKONA20067` reports multiple directly referenced [Shared projects](hotfix/service-binding.md#generated-binding), missing or ambiguous ServerApp references, or invalid required service metadata.
 
 Runtime candidate checks also enforce State registration/ownership, role filtering,
 fixed component identity and compatible activation order. See

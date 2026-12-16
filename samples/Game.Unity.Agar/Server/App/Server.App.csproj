@@ -11,9 +11,7 @@
     <LakonaProjectRole>ServerApp</LakonaProjectRole>
   </PropertyGroup>
 
-  <ItemGroup>
-    <CompilerVisibleProperty Include="LakonaProjectRole" />
-  </ItemGroup>
+  <Import Project="..\..\..\..\src\Lakona.Game.Server\buildTransitive\Lakona.Game.Server.props" />
 
   <ItemGroup>
     <PackageReference Include="Dapper" Version="2.1.79" />

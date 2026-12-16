@@ -654,7 +654,8 @@ function Patch-ServerDependencies {
         # Analyzer ProjectReferences do not flow transitively. Package mode gets
         # the RPC analyzer from Lakona.Rpc.Core, while source mode must attach
         # the internal analyzer project directly to projects that generate RPC.
-        if ($content.Contains("<LakonaProjectRole>ServerApp</LakonaProjectRole>") -and
+        $isShared = $content.Contains("<LakonaProjectRole>Shared</LakonaProjectRole>")
+        if (($isShared -or $content.Contains("<LakonaProjectRole>ServerApp</LakonaProjectRole>")) -and
             -not $content.Contains("Lakona.Rpc.Analyzers.csproj")) {
             $analyzerProjectPath = Join-Path $RepoRoot "src/Lakona.Rpc.Analyzers/Lakona.Rpc.Analyzers.csproj"
             $analyzerReference = @"
@@ -671,7 +672,7 @@ function Patch-ServerDependencies {
         # Package mode gets the Hotfix generator from Lakona.Game.Server.
         # ProjectReference mode must
         # attach the internal compiler project directly.
-        if ($content.Contains("<LakonaProjectRole>") -and
+        if (-not $isShared -and $content.Contains("<LakonaProjectRole>") -and
             -not $content.Contains("Lakona.Game.Server.Hotfix.Generators.csproj")) {
             $hotfixAnalyzerProjectPath = Join-Path $RepoRoot "src/Lakona.Game.Server.Hotfix.Generators/Lakona.Game.Server.Hotfix.Generators.csproj"
             $hotfixAnalyzerReference = @"
@@ -685,29 +686,12 @@ function Patch-ServerDependencies {
             Write-Host "    Lakona.Game.Server.Hotfix.Generators -> ProjectReference (analyzer)" -ForegroundColor DarkGray
         }
 
-        # buildTransitive assets do not flow through ProjectReference. Mirror
-        # only the compiler-property wiring required by this source-mode
-        # adapter, while generated package-mode projects stay free of it.
-        $compilerVisibleProperties = @(
-            "LakonaProjectRole"
-        ) | Where-Object {
-            $content.Contains("<$_>") -and
-            -not $content.Contains("<CompilerVisibleProperty Include=`"$_`" />")
-        }
-
-        if ($compilerVisibleProperties.Count -gt 0) {
-            $compilerVisibleItems = ($compilerVisibleProperties | ForEach-Object {
-                "    <CompilerVisibleProperty Include=`"$_`" />"
-            }) -join "`n"
-            $compilerVisibleGroup = @"
-
-  <ItemGroup>
-$compilerVisibleItems
-  </ItemGroup>
-"@
-            $content = $content.Replace("</Project>", "$compilerVisibleGroup`n</Project>")
+        # Source references do not import NuGet buildTransitive assets.
+        if ($content.Contains("<LakonaProjectRole>")) {
+            $owner = if ($isShared) { "Lakona.Rpc.Core" } else { "Lakona.Game.Server" }
+            $props = Join-Path $RepoRoot "src/$owner/buildTransitive/$owner.props"
+            $content = $content.Replace("</Project>", "  <Import Project=`"$props`" />`n</Project>")
             $modified = $true
-            Write-Host "    CompilerVisibleProperty wiring -> source-mode adapter" -ForegroundColor DarkGray
         }
 
         if ($modified) {

@@ -160,8 +160,6 @@ internal sealed class ServerAppRenderer : IPlanContributor
         {{transportUsing}}
         using Microsoft.Extensions.Logging;
 
-        [assembly: RpcContractAssembly(typeof(Shared.Contracts.RpcContractIds))]
-
         return await LakonaGameServer.RunAsync(args, static server => server
             {{(membershipRegistration is null ? "" : membershipRegistration + "\n    ")}}.ConfigureLogging(static logging => logging.AddSimpleConsole(options =>
             {

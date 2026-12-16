@@ -17,19 +17,22 @@ Server.Hotfix
   user-authored Hotfix service, resource components/registration, business decisions
 ```
 
-For Game.Server 0.56.0 and later, check the App's
-`[assembly: RpcContractAssembly(typeof(...))]` declarations when using a new
-shared library. Any marker in the library selects all its RPC interfaces.
-The generated starter already includes Shared.
+For Game.Server 0.58.0 and later, check that Server.App directly references
+the contract project and that it declares the Shared role. At most one direct
+project can have that role. Versions 0.56 and 0.57 used a contract assembly
+attribute in Server.App instead.
 
 Adding a Shared service and a matching Hotfix implementation must not require a
 hand-written stable proxy, endpoint marker, or binding configurator.
 
 ## Discover the Project Shape
 
-Inspect the App and Hotfix project files for properties such as:
+Inspect the Shared, App and Hotfix project files for properties such as:
 
 ```xml
+<!-- shared contracts -->
+<LakonaProjectRole>Shared</LakonaProjectRole>
+
 <!-- stable App -->
 <LakonaProjectRole>ServerApp</LakonaProjectRole>
 
@@ -44,7 +47,7 @@ Useful discovery commands include:
 
 ```powershell
 rg -n "\[RpcService|\[HotfixService" Shared Server -g "*.cs"
-rg -n "LakonaProjectRole|RootNamespace" Server -g "*.csproj"
+rg -n "LakonaProjectRole|RootNamespace" Shared Server -g "*.csproj"
 ```
 
 Adapt roots and commands to the repository instead of assuming these names.

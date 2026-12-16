@@ -1,5 +1,6 @@
 <Project>
   <ItemGroup>
+    <CompilerVisibleProperty Include="LakonaProjectRole" Exclude="@(CompilerVisibleProperty)" />
     <CompilerVisibleProperty Include="LakonaRpcGeneratedNamespace" />
     <CompilerVisibleProperty Include="LakonaRpcServerGeneratedNamespace" />
   </ItemGroup>

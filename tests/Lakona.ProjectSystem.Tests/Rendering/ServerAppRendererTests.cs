@@ -20,7 +20,7 @@ public sealed class ServerAppRendererTests
         Assert.Contains("using Lakona.Rpc.Serializer.MemoryPack;", program, StringComparison.Ordinal);
         Assert.Contains("using Lakona.Rpc.Transport.Kcp;", program, StringComparison.Ordinal);
         Assert.Contains("using Microsoft.Extensions.Logging;", program, StringComparison.Ordinal);
-        Assert.Contains("[assembly: RpcContractAssembly(typeof(Shared.Contracts.RpcContractIds))]", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("RpcContractAssembly", program, StringComparison.Ordinal);
         Assert.Contains("ConfigureLogging", program, StringComparison.Ordinal);
         Assert.Contains("logging.AddSimpleConsole", program, StringComparison.Ordinal);
         Assert.Contains("RegisterEndpointTransport(\"kcp\"", program, StringComparison.Ordinal);

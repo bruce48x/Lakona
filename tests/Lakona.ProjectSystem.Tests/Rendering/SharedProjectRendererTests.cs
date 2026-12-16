@@ -13,6 +13,7 @@ public sealed class SharedProjectRendererTests
         var plan = Render(Spec(ClientEngine.Unity, SerializerKind.MemoryPack));
 
         var project = AssertPath(plan, "Shared/Shared.csproj").Content;
+        Assert.Contains("<LakonaProjectRole>Shared</LakonaProjectRole>", project, StringComparison.Ordinal);
         Assert.Contains("<TargetFrameworks>netstandard2.1;net10.0</TargetFrameworks>", project, StringComparison.Ordinal);
         Assert.DoesNotContain("Lakona.Rpc.Serializer.MemoryPack", project, StringComparison.Ordinal);
         Assert.Contains("MemoryPack.Generator", project, StringComparison.Ordinal);
@@ -42,6 +43,7 @@ public sealed class SharedProjectRendererTests
     {
         var plan = Render(Spec(ClientEngine.Godot, SerializerKind.Json));
         var project = AssertPath(plan, "Shared/Shared.csproj").Content;
+        Assert.Contains("<LakonaProjectRole>Shared</LakonaProjectRole>", project, StringComparison.Ordinal);
         Assert.Contains("<TargetFrameworks>net8.0;net10.0</TargetFrameworks>", project, StringComparison.Ordinal);
         Assert.Contains("MemoryPack.Generator", project, StringComparison.Ordinal);
         Assert.Contains(

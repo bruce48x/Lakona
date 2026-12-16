@@ -539,9 +539,8 @@ stays in Shared, not duplicated in server or Godot clients.
 compatibility control in the IDE's default solution view.
 
 `Program.cs` should stay a thin composition root and delegate lifecycle to
-`LakonaGameServer.RunAsync`. One assembly attribute selects the Shared
-[RPC contract source](../hotfix/service-binding.md#generated-binding).
-It explicitly registers only the transport and
+`LakonaGameServer.RunAsync`. The [Shared project role](../hotfix/service-binding.md#generated-binding)
+identifies the RPC contract source. Startup registers only the transport and
 serializer implementations selected during generation. Do not render a
 low-level `RpcServerHostBuilder` program or unrelated framework wiring.
 A generated KCP + MemoryPack host has this shape:
@@ -549,8 +548,6 @@ A generated KCP + MemoryPack host has this shape:
 ```csharp
 using Lakona.Game.Server.Hosting;
 using Microsoft.Extensions.Logging;
-
-[assembly: RpcContractAssembly(typeof(Shared.Contracts.RpcContractIds))]
 
 return await LakonaGameServer.RunAsync(args, static server => server
     .ConfigureLogging(static logging => logging.AddSimpleConsole())

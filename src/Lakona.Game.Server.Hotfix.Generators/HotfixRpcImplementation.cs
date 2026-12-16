@@ -24,7 +24,7 @@ internal sealed class HotfixRpcImplementation(
         }
         if (!requirements.ContainsKey(contract) && HotfixRpcServiceGenerator.HasRpcServiceAttribute(contract))
         {
-            Error(service, $"'{contract}' is not declared by ServerApp. Check the App's [RpcContractAssembly] declarations.");
+            Error(service, $"'{contract}' is not declared by ServerApp. Check the ServerApp project reference and LakonaProjectRole=Shared in the contract project.");
             return;
         }
         if (!provided.Add(contract)) Error(service, $"duplicate implementation of '{contract}'");

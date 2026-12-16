@@ -15,7 +15,7 @@ time and emits:
 - generated binder assembly metadata
 
 For `LakonaProjectRole=ServerApp`, the binder and Hotfix generators share
-[explicit contract assembly selection](../hotfix/service-binding.md#generated-binding)
+[the same rules for selecting local and Shared contracts](../hotfix/service-binding.md#generated-binding)
 before checking service IDs. Standalone RPC projects continue to search the
 current compilation and referenced contract assemblies. Discovery traverses
 namespaces and nested types once per selected assembly. Public service and notification
@@ -53,9 +53,12 @@ Shared contract projects may reference Core directly.
 
 ## Project Configuration
 
-Generated Lakona Game server projects declare one project role:
+Generated Lakona Game projects declare these roles in their respective project files.
 
 ```xml
+<!-- Shared -->
+<LakonaProjectRole>Shared</LakonaProjectRole>
+
 <!-- Server.App -->
 <LakonaProjectRole>ServerApp</LakonaProjectRole>
 
@@ -75,13 +78,11 @@ service-call contexts; `Server.Hotfix` owns replaceable implementations and
 actor behavior. The complete ownership and dispatch contract lives in
 [Generated Hotfix Service Binding](../hotfix/service-binding.md).
 
-`LakonaProjectRole` is optional for RPC-only projects, but every non-empty value
-must be `ServerApp` or `Hotfix` (case-insensitive). The compiler reports
-`LAKONA20048` with both supported values when a project declares an unknown
-role, so a typo cannot silently disable role-owned generation and Hotfix
-validation. `RootNamespace` is already a compiler-visible property owned by the
-.NET SDK; Lakona's transitive build asset exposes only the Lakona-owned role
-property and does not redeclare that SDK contract.
+`LakonaProjectRole` is optional for RPC-only projects. Supported roles are
+`Shared`, `ServerApp` and `Hotfix`. Role matching ignores case and surrounding
+whitespace. The Game.Server analyzer reports `LAKONA20048` for unknown roles.
+The SDK exposes `RootNamespace`. Lakona's transitive build assets expose the
+role and supply resolved direct project assembly names to the App generators.
 
 RPC-only projects outside Lakona Game may configure the generated server
 namespace through `LakonaRpcServerGeneratedNamespace`.
@@ -97,6 +98,7 @@ contracts for any RPC glue to be emitted.
 | No Game server role; Game client and RPC client runtimes, no RPC server runtime | RPC client glue and `LakonaGameClient` |
 | No Game server role; RPC server runtime | Server RPC glue |
 | No Game server role; both RPC client and server runtimes | Both RPC client and server glue; no Game wrapper |
+| `Shared` | Assembly role metadata only |
 | `ServerApp` | Stable server RPC glue only |
 | `Hotfix` | No stable RPC glue |
 
@@ -112,7 +114,7 @@ moves to `LakonaRpcGeneratedNamespace`. Old generation properties have no effect
 RPC-only projects that previously disabled server generation now emit server
 bindings whenever they reference the RPC server runtime. Keep contract-only
 projects free of runtime references; Game projects must declare their actual
-`ServerApp` or `Hotfix` role.
+`Shared`, `ServerApp` or `Hotfix` role.
 
 The generator emits `LakonaGameClient` in the same namespace as
 the generated `RpcClient`. The wrapper supplies the typed API and static callback

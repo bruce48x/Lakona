@@ -185,7 +185,7 @@ public static class HotfixBehaviorScanner
                     if (serviceBinding.Kind == HotfixServiceBindingKind.Service &&
                         !application.RequiredServices.ContainsKey(serviceContract) && serviceContract.IsDefined(typeof(RpcServiceAttribute)))
                     {
-                        diagnostics.Add($"Hotfix service '{serviceContract}' is not declared by ServerApp. Check the App's [RpcContractAssembly] declarations.");
+                        diagnostics.Add($"Hotfix service '{serviceContract}' is not declared by ServerApp. Check the ServerApp project reference and LakonaProjectRole=Shared in the contract project.");
                         continue;
                     }
                     if (serviceBinding.Kind == HotfixServiceBindingKind.Lifecycle && application.RequiredServices.ContainsKey(serviceContract))

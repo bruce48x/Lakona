@@ -226,15 +226,26 @@ public sealed class HotfixManifestTests
             d.GetMessage().Contains("Fixture.ServerApp, Other.App"));
     }
 
-    [Theory]
-    [InlineData("Hotfix", "typeof(string)")]
-    [InlineData("ServerApp", "typeof(string[])")]
-    [InlineData("ServerApp", "null")]
-    public void Invalid_contract_import_is_an_actionable_diagnostic(string role, string marker)
+    [Fact]
+    public void ServerApp_rejects_multiple_direct_shared_projects_and_lists_them_in_stable_order()
     {
-        var result = GeneratorTestHost.Run($"[assembly: Lakona.Game.Server.Hosting.RpcContractAssembly({marker})]",
-            new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = role });
-        Assert.Contains(result.GeneratorDiagnostics, d => d.Id == "LAKONA20067" && d.Location.IsInSource);
+        const string marker = "[assembly: System.Reflection.AssemblyMetadata(\"LakonaProjectRole\", \"Shared\")]";
+        var options = new Dictionary<string, string>
+        {
+            ["build_property.LakonaProjectRole"] = "ServerApp",
+            ["build_property._LakonaDirectProjectAssemblies"] = "Z.Contracts|A.Contracts|Ordinary"
+        };
+        var result = GeneratorTestHost.RunWithReferences("", options,
+            ("Z.Contracts", marker), ("A.Contracts", marker), ("Ordinary", ""), ("Transitive", marker));
+        var error = Assert.Single(result.GeneratorDiagnostics, d => d.Id == "LAKONA20067");
+        Assert.Contains("A.Contracts, Z.Contracts", error.GetMessage());
+        Assert.DoesNotContain("Transitive", error.GetMessage());
+        Assert.DoesNotContain("Ordinary", error.GetMessage());
+        Assert.DoesNotContain("HotfixRequiredServiceAttribute", result.GeneratedSource);
+
+        options["build_property._LakonaDirectProjectAssemblies"] = "Z.Contracts";
+        var single = GeneratorTestHost.RunWithReferences("", options, ("Z.Contracts", marker), ("A.Contracts", marker));
+        Assert.Empty(single.GeneratorDiagnostics);
     }
 
     [Fact]
@@ -250,7 +261,7 @@ public sealed class HotfixManifestTests
                 public System.Threading.Tasks.ValueTask BindAsync(HotfixServiceCall<ChatBindRequest> call) => default;
             }
             """, HotfixGeneratorTests.SharedChatServiceSource(), Hotfix);
-        Assert.Contains(result.GeneratorDiagnostics, d => d.Id == "LAKONA20065" && d.GetMessage().Contains("[RpcContractAssembly]"));
+        Assert.Contains(result.GeneratorDiagnostics, d => d.Id == "LAKONA20065" && d.GetMessage().Contains("LakonaProjectRole=Shared"));
     }
 
     [Fact]

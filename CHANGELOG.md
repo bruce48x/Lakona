@@ -4,13 +4,13 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
-## 2026-12-16 — Cursor-based Reliable Push recovery
+## 2026-12-16 — Shared RPC contract discovery and Reliable Push recovery
 
-**Key releases** include `Lakona.Game.Server 0.57.0`, `Lakona.Game.Client 0.7.0`, `Lakona.Game.Abstractions 0.4.0`, `Lakona.Rpc.Client 0.14.26` and `Lakona.Rpc.Server 0.17.39`.
+**Key releases** include `Lakona.Game.Server 0.58.0` and `0.57.0`, `Lakona.Rpc.Core 0.16.14`, `Lakona.Game.Client 0.7.0`, `Lakona.Game.Abstractions 0.4.0`, `Lakona.Rpc.Client 0.14.26` and `Lakona.Rpc.Server 0.17.39`.
 
-- **Breaking change.** Upgrade the Game packages and rebuild clients together. Reliable endpoints require Game handshake v2. Remove custom push ACK calls and DTOs. Session establishment still uses its own acknowledgement. The RPC envelope is unchanged.
-- Live sends continue when replay history rolls over. A reconnect supplies its receive cursor and gets only the missing suffix. Handle `RefreshRequired` by starting a fresh session and loading authoritative state.
-- Existing `ReliablePush` count and byte keys bound replay history. The separate notification queue still returns `Backpressure` on admission failure. A failed publication after the RPC handler returns reports that the operation may have completed.
+- **Breaking change in Game.Server 0.58.0.** Remove `[assembly: RpcContractAssembly(...)]` from Server.App. Set `<LakonaProjectRole>Shared</LakonaProjectRole>` in the contract project and rebuild Shared, App and Hotfix together. Server.App accepts local contracts and at most one directly referenced Shared project.
+- **Breaking change in Game.Server 0.57.0.** Upgrade the Game packages and rebuild clients together. Reliable endpoints require Game handshake v2. Remove custom push ACK calls and DTOs. Session establishment keeps its acknowledgement. The RPC envelope is unchanged.
+- Live sends continue when replay history rolls over. Existing `ReliablePush` count and byte limits bound history. Reconnect with a cursor to recover missing pushes. Handle `RefreshRequired` by starting a fresh session and loading authoritative state. The notification queue still reports `Backpressure` on admission failure. Publication failures after RPC execution indicate the operation may have completed.
 
 ## 2026-12-14 — Required Hotfix manifests and explicit App contracts
 

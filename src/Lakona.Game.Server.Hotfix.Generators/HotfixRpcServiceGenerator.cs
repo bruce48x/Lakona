@@ -18,17 +18,14 @@ namespace Lakona.Game.Server.Hotfix.Generators
             IncrementalGeneratorInitializationContext context,
             IncrementalValueProvider<HotfixGeneratorOptions> options)
         {
-            context.RegisterSourceOutput(context.CompilationProvider.Combine(options), static (output, input) =>
+            var references = context.AnalyzerConfigOptionsProvider.Select(static (provider, _) =>
+                (IsShared: ServerAppRpcContracts.IsSharedProject(provider.GlobalOptions),
+                 Projects: ServerAppRpcContracts.DirectProjects(provider.GlobalOptions)));
+            context.RegisterSourceOutput(context.CompilationProvider.Combine(options).Combine(references), static (output, input) =>
             {
-                var (compilation, settings) = input;
-                if (!settings.GenerateStableRpcServices)
-                {
-                    foreach (var attribute in compilation.Assembly.GetAttributes())
-                        if (attribute.AttributeClass?.ToDisplayString() == "Lakona.Game.Server.Hosting.RpcContractAssemblyAttribute")
-                            InvalidSource(output, attribute);
-                    if (settings.IsHotfixProject) return;
-                }
-                var services = DiscoverRpcServiceContracts(output, compilation, settings.GenerateStableRpcServices)
+                var ((compilation, settings), contracts) = input;
+                if (settings.IsHotfixProject || contracts.IsShared) return;
+                var services = DiscoverRpcServiceContracts(output, compilation, settings.GenerateStableRpcServices, contracts.Projects)
                     .Select(contract => new HotfixRpcServiceInfo(
                         contract, settings.GeneratedServerNamespace, settings.GeneratedServerNamespace))
                     .ToArray();
@@ -308,19 +305,15 @@ namespace Lakona.Game.Server.Hotfix.Generators
                 .Where(method => method.MethodKind == MethodKind.Ordinary);
         }
 
-        private static void InvalidSource(SourceProductionContext context, AttributeData attribute) =>
-            context.ReportDiagnostic(Diagnostic.Create(HotfixGeneratorDiagnostics.ApplicationContract,
-                attribute.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation(),
-                "[RpcContractAssembly] requires a named marker type and belongs in ServerApp."));
-
         private static IEnumerable<INamedTypeSymbol> DiscoverRpcServiceContracts(
-            SourceProductionContext context, Compilation compilation, bool serverApp)
+            SourceProductionContext context, Compilation compilation, bool serverApp, string? directProjects)
         {
             if (compilation.GetTypeByMetadataName("Lakona.Game.Server.Hosting.LakonaGameServerBuilder") is null)
                 yield break;
 
             var sources = serverApp
-                ? ServerAppRpcContracts.Sources(compilation, attribute => InvalidSource(context, attribute))
+                ? ServerAppRpcContracts.Sources(compilation, directProjects, message =>
+                    context.ReportDiagnostic(Diagnostic.Create(HotfixGeneratorDiagnostics.ApplicationContract, Location.None, message)))
                 : [compilation.Assembly];
             foreach (var assembly in sources)
             {

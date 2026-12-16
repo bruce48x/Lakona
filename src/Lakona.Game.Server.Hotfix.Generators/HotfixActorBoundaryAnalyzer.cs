@@ -167,7 +167,8 @@ namespace Lakona.Game.Server.Hotfix.Generators
 
             var projectRole = configuredRole.Trim();
             if (string.Equals(projectRole, ServerAppRole, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(projectRole, HotfixRole, StringComparison.OrdinalIgnoreCase))
+                string.Equals(projectRole, HotfixRole, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(projectRole, Lakona.Rpc.Analyzers.ServerAppRpcContracts.SharedRole, StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }

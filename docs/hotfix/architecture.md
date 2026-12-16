@@ -116,7 +116,7 @@ reference alive even when no Hotfix method mentions an App type.
 The default host selects the entry assembly. An embedded host supplies its
 ServerApp assembly explicitly. Only that assembly contributes stable binders,
 generated registrations, Actor types, component State and required service
-metadata. Shared RPC sources follow [the App declarations](service-binding.md#generated-binding).
+metadata. Shared RPC sources follow [the project role and direct reference rules](service-binding.md#generated-binding).
 The host verifies the candidate's marker against the selected App on first
 load, validation and reload. A DLL targeting a different App cannot replace
 the active generation.
@@ -148,10 +148,12 @@ unresolved binding before executing configuration hooks. A failed reload keeps
 the current generation active. A type filter on the public scanner can narrow
 the declared modules only. No path discovers new entries by enumerating the DLL.
 
-For Game.Server 0.56.0, upgrade Rpc.Core to 0.16.13 or later, add
-`[RpcContractAssembly]` for each shared RPC source, and rebuild App and Hotfix
-together with the matching compiler. The new App identity is required even
-for DLLs that already have a version 1 manifest. When embedding a host, pass
+When upgrading to Game.Server 0.58.0, use Rpc.Core 0.16.14 or later. Remove
+`[assembly: RpcContractAssembly(...)]` from Server.App and set the
+[Shared role](service-binding.md#generated-binding) in the directly referenced
+contract project. Rebuild Shared, App and Hotfix together. The paired App
+identity introduced in 0.56.0 remains required even for version 1 manifests.
+When embedding a host, pass
 one `applicationAssembly` to `BuildAsync`. Validate and deploy the pair together.
 Keep the previous host and DLL together if a rollback is needed.
 

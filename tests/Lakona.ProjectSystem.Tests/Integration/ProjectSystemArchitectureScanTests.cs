@@ -604,7 +604,13 @@ public sealed class ProjectSystemArchitectureScanTests
 
         Assert.DoesNotContain("Lakona.Rpc.Serializer.MemoryPack", unityShared, StringComparison.Ordinal);
         Assert.DoesNotContain("Lakona.Rpc.Server", unityShared, StringComparison.Ordinal);
-        Assert.DoesNotContain("Lakona.Rpc.Analyzers", unityShared, StringComparison.Ordinal);
+        foreach (var sharedProject in new[] { unityShared, godotShared, File.ReadAllText(Path.Combine(mmoRoot, "Shared", "Shared.csproj")) })
+        {
+            Assert.Contains("<LakonaProjectRole>Shared</LakonaProjectRole>", sharedProject, StringComparison.Ordinal);
+            Assert.Contains("Lakona.Rpc.Core.props", sharedProject, StringComparison.Ordinal);
+            Assert.Contains("Lakona.Rpc.Analyzers.csproj", sharedProject, StringComparison.Ordinal);
+            Assert.DoesNotContain("Lakona.Game.Server", sharedProject, StringComparison.Ordinal);
+        }
         Assert.DoesNotContain("Lakona.Game.Server.Hotfix", unityShared, StringComparison.Ordinal);
         Assert.DoesNotContain("LakonaRpcGenerateServer", unityShared, StringComparison.Ordinal);
         Assert.DoesNotContain("src\\Lakona.Rpc.Server\\Lakona.Rpc.Server.csproj", unityApp, StringComparison.Ordinal);
@@ -621,7 +627,7 @@ public sealed class ProjectSystemArchitectureScanTests
         foreach (var appProject in new[] { unityApp, mmoApp, godotApp })
         {
             Assert.Contains("<LakonaProjectRole>ServerApp</LakonaProjectRole>", appProject, StringComparison.Ordinal);
-            Assert.Contains("<CompilerVisibleProperty Include=\"LakonaProjectRole\" />", appProject, StringComparison.Ordinal);
+            Assert.Contains("Lakona.Game.Server.props", appProject, StringComparison.Ordinal);
             Assert.DoesNotContain("LakonaRpcGenerateServer", appProject, StringComparison.Ordinal);
             Assert.DoesNotContain("LakonaRpcServerGeneratedNamespace", appProject, StringComparison.Ordinal);
             Assert.DoesNotContain("LakonaHotfixGenerateStableRpcServices", appProject, StringComparison.Ordinal);

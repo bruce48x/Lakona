@@ -1,5 +1,23 @@
 <Project>
   <ItemGroup>
+    <CompilerVisibleProperty Remove="LakonaProjectRole" />
     <CompilerVisibleProperty Include="LakonaProjectRole" />
   </ItemGroup>
+
+  <!-- Roslyn sees a flat reference list. Use resolved output names, including
+       projects whose AssemblyName differs from the project file name. -->
+  <Target Name="LakonaResolveContractProjects" BeforeTargets="GenerateMSBuildEditorConfigFileCore"
+          Condition="'$(LakonaProjectRole.Trim())' == 'ServerApp'">
+    <ItemGroup>
+      <_LakonaProjectOutput Include="@(ReferencePath)" Condition="'%(ReferencePath.ReferenceSourceTarget)' == 'ProjectReference'" />
+      <_LakonaIndirectProject Include="@(_TransitiveProjectReferences)">
+        <MSBuildSourceProjectFile>%(FullPath)</MSBuildSourceProjectFile>
+      </_LakonaIndirectProject>
+      <_LakonaProjectOutput Remove="@(_LakonaIndirectProject)" MatchOnMetadata="MSBuildSourceProjectFile" MatchOnMetadataOptions="PathLike" />
+      <CompilerVisibleProperty Include="_LakonaDirectProjectAssemblies" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_LakonaDirectProjectAssemblies>@(_LakonaProjectOutput->'%(Filename)', '|')</_LakonaDirectProjectAssemblies>
+    </PropertyGroup>
+  </Target>
 </Project>

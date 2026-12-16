@@ -29,12 +29,21 @@ public sealed partial class LakonaRpcSourceGenerator : ISourceGenerator
     {
         try
         {
+            var global = context.AnalyzerConfigOptions.GlobalOptions;
+            if (ServerAppRpcContracts.IsSharedProject(global))
+            {
+                context.AddSource("LakonaSharedRole.g.cs", SourceText.From(
+                    "[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"LakonaProjectRole\", \"Shared\")]\n", Encoding.UTF8));
+                return;
+            }
+
             var compilation = context.Compilation;
             var options = GeneratorOptions.From(context.AnalyzerConfigOptions, compilation);
             if (!options.GenerateClient && !options.GenerateServer && !options.GenerateGameClient)
                 return;
 
-            var services = RpcSymbolReader.FindServices(compilation, options.IsServerApp);
+            var directProjects = ServerAppRpcContracts.DirectProjects(global);
+            var services = RpcSymbolReader.FindServices(compilation, options.IsServerApp, directProjects);
             if (services.Count == 0)
                 return;
 

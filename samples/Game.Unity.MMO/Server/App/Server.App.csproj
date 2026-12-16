@@ -10,9 +10,7 @@
     <BuildInParallel>false</BuildInParallel>
     <LakonaProjectRole>ServerApp</LakonaProjectRole>
   </PropertyGroup>
-  <ItemGroup>
-    <CompilerVisibleProperty Include="LakonaProjectRole" />
-  </ItemGroup>
+  <Import Project="..\..\..\..\src\Lakona.Game.Server\buildTransitive\Lakona.Game.Server.props" />
   <ItemGroup>
     <PackageReference Include="MemoryPack.UnityShims" Version="1.21.4" />
     <PackageReference Include="MemoryPack.Generator" Version="1.21.4" PrivateAssets="all" />

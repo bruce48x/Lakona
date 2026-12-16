@@ -316,7 +316,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
         public static readonly DiagnosticDescriptor InvalidProjectRole = new DiagnosticDescriptor(
             "LAKONA20048",
             "Invalid Lakona project role",
-            "LakonaProjectRole '{0}' is invalid. Expected 'ServerApp' or 'Hotfix'.",
+            "LakonaProjectRole '{0}' is invalid. Expected 'Shared', 'ServerApp' or 'Hotfix'.",
             "Lakona.Game.Hotfix",
             DiagnosticSeverity.Error,
             isEnabledByDefault: true,

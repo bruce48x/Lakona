@@ -19,25 +19,27 @@ internal static class GeneratorTestHost
         string appSource,
         string referencedSource,
         IReadOnlyDictionary<string, string>? globalOptions = null,
-        string assemblyName = "Shared")
+        string assemblyName = "Shared") =>
+        RunWithReferences(appSource, globalOptions, (assemblyName, referencedSource));
+
+    public static GeneratorRunResult RunWithReferences(
+        string appSource, IReadOnlyDictionary<string, string>? globalOptions,
+        params (string Name, string Source)[] assemblies)
     {
         var references = CreateDefaultReferences();
-        var referencedCompilation = CSharpCompilation.Create(
-            assemblyName,
-            new[] { CSharpSyntaxTree.ParseText(referencedSource) },
-            references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-        using var stream = new MemoryStream();
-        var emit = referencedCompilation.Emit(stream);
-        if (!emit.Success)
+        var allReferences = references.ToList();
+        foreach (var (name, source) in assemblies)
         {
-            throw new InvalidOperationException(string.Join(Environment.NewLine, emit.Diagnostics));
+            var compilation = CSharpCompilation.Create(name, [CSharpSyntaxTree.ParseText(source)], references,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            using var stream = new MemoryStream();
+            var emit = compilation.Emit(stream);
+            if (!emit.Success)
+                throw new InvalidOperationException(string.Join(Environment.NewLine, emit.Diagnostics));
+            stream.Position = 0;
+            allReferences.Add(MetadataReference.CreateFromStream(stream));
         }
-
-        stream.Position = 0;
-        var sharedReference = MetadataReference.CreateFromStream(stream);
-        return Run(appSource, references.Concat(new[] { sharedReference }).ToArray(), globalOptions);
+        return Run(appSource, allReferences, globalOptions);
     }
 
     public static TwoPhaseGeneratorRunResult RunWithGeneratedAppReference(

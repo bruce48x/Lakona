@@ -47,6 +47,7 @@ internal sealed class SharedProjectRenderer : IPlanContributor
             <Nullable>enable</Nullable>
             <LangVersion>latest</LangVersion>
             <RootNamespace>Shared</RootNamespace>
+            <LakonaProjectRole>Shared</LakonaProjectRole>
             <NuGetAudit>false</NuGetAudit>
           </PropertyGroup>
 
