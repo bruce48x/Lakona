@@ -3,9 +3,14 @@ namespace Lakona.Game.Abstractions.Sessions;
 
 public sealed class GameClientHello
 {
-    public int ProtocolVersion { get; set; } = 1;
+    public const int CurrentProtocolVersion = 2;
+
+    public int ProtocolVersion { get; set; } = CurrentProtocolVersion;
 
     public string? ResumeTicket { get; set; }
+
+    /// <summary>Highest contiguous receipt for this ticket. Zero requests the stream from its start.</summary>
+    public long LastReceivedSequence { get; set; }
 }
 
 public sealed class GameServerHello
@@ -53,6 +58,7 @@ public sealed class ReliablePushHandshakeSettings
 {
     public bool Enabled { get; set; }
 
+    /// <summary>Legacy version 1 wire field. Version 2 never requires push acknowledgements.</summary>
     public bool AckRequired { get; set; }
 }
 

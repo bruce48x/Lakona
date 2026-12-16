@@ -158,7 +158,7 @@ public sealed class ReliablePushDiagnosticsTests
     }
 
     [Fact]
-    public async Task Ack_keeps_stream_live_capacity_loss_is_logged_once_and_new_session_recovers()
+    public async Task Rolling_history_does_not_report_continuity_loss_during_live_delivery()
     {
         using var evidence = new Evidence();
         await using var services = new ServiceCollection()
@@ -172,49 +172,20 @@ public sealed class ReliablePushDiagnosticsTests
         await using var connection = new TestCallbackConnection(sessions,
             services.GetRequiredService<GameFrameworkConnectionRegistry>(),
             services.GetRequiredService<GameSessionCallbackProxyRegistry>(), "first", callback);
-        var outbox = services.GetRequiredService<IReliablePushOutbox>();
+        var history = services.GetRequiredService<IReliablePushReplayBuffer>();
         var runtime = services.GetRequiredService<IReliablePushRuntime>();
 
         for (var i = 1; i <= 300; i++)
         {
             Assert.Equal(ClientNotificationStatus.Accepted, await runtime.PublishAsync(session, Command(session), Token));
-            Assert.Equal(ReliablePushAckStatus.Accepted, (await runtime.AckAsync(session, session, i, Token)).Status);
         }
+        Assert.Equal(300, callback.Deliveries);
+        Assert.False(history.CanReplayFrom(session, 297));
+        Assert.True(history.CanReplayFrom(session, 298));
+        Assert.True(history.CanReplayFrom(session, 300));
+        Assert.False(await sessions.IsReliableContinuityLostAsync(session, Token));
         Assert.Empty(evidence.Logs);
-        Assert.Equal(ClientNotificationStatus.Accepted, await runtime.PublishAsync(session, Command(session), Token));
-        Assert.Equal(ClientNotificationStatus.Accepted, await runtime.PublishAsync(session, Command(session), Token));
-        var failures = await Task.WhenAll(Enumerable.Range(0, 32).Select(_ => Task.Run(async () =>
-            await runtime.PublishAsync(session, Command(session), Token), Token)));
-        Assert.All(failures, status => Assert.Equal(ClientNotificationStatus.Failed, status));
-        Assert.True(await sessions.IsReliableContinuityLostAsync(session, Token));
-        Assert.Equal(302, outbox.GetLastSequence(session));
-        var log = Assert.Single(evidence.Logs);
-        Assert.All(evidence.Entries, entry => Assert.Null(entry.Exception));
-        Assert.Equal(session.SessionId, log["SessionId"]);
-        Assert.Equal(2, log["PendingCount"]);
-        Assert.Equal(302L, log["LastSequence"]);
-        Assert.Equal(300L, log["AcknowledgedSequence"]);
-        var measurement = Assert.Single(evidence.Measurements);
-        Assert.Equal("lakona.game.reliable_push.continuity_lost", measurement.Name);
-        Assert.Equal(1, measurement.Value);
-        Assert.Equal(new KeyValuePair<string, object?>("reason", "capacity"), Assert.Single(measurement.Tags));
-
-        await runtime.AckAsync(session, session, 302, Token);
-        await runtime.ReplayPendingAsync(session, "first", Token);
-        Assert.Equal(ClientNotificationStatus.Failed, await runtime.PublishAsync(session, Command(session), Token));
-        Assert.Equal(302, callback.Deliveries);
-        Assert.Single(evidence.Logs);
-        Assert.Single(evidence.Measurements);
-
-        var replacement = await StartAsync(sessions, "second");
-        await using var replacementConnection = new TestCallbackConnection(sessions, "second", callback);
-        var replacementRuntime = new ReliablePushRuntime(outbox, new ReliablePushAckService(outbox),
-            new LocalClientNotificationCommandDispatcher(replacementConnection.Resolver, sessions, evidence), sessions,
-            TestNotificationProfiles.JsonCommands(), evidence);
-        Assert.Equal(ClientNotificationStatus.Accepted,
-            await replacementRuntime.PublishAsync(replacement, Command(replacement), Token));
-        Assert.Equal(1, outbox.GetLastSequence(replacement));
-        Assert.False(await sessions.IsReliableContinuityLostAsync(replacement, Token));
+        Assert.Empty(evidence.Measurements);
     }
 
     [Fact]
@@ -225,13 +196,13 @@ public sealed class ReliablePushDiagnosticsTests
         var session = await StartAsync(sessions, "first");
         var callback = new Callback { Failure = new InvalidOperationException("secret payload credential") };
         await using var connection = new TestCallbackConnection(sessions, "first", callback);
-        var outbox = new InMemoryReliablePushOutbox(new ReliablePushOptions { MaxPendingPerSession = 64 });
+        var history = new ReliablePushReplayBuffer(new ReliablePushOptions { MaxPendingPerSession = 64 });
         var clock = new ManualClock();
         var dispatcher = new LocalClientNotificationCommandDispatcher(connection.Resolver, sessions, evidence, clock);
-        var runtime = new ReliablePushRuntime(outbox, new ReliablePushAckService(outbox), dispatcher, sessions,
-            TestNotificationProfiles.JsonCommands(), evidence);
+        var runtime = new ReliablePushRuntime(history, dispatcher, sessions,
+            TestNotificationProfiles.JsonCommands());
         Assert.Equal(ClientNotificationStatus.Failed, await runtime.PublishAsync(session, Command(session), Token));
-        // Exercise concurrent dispatcher failures independently of the outbox's serial barrier.
+        // Exercise concurrent dispatcher failures independently of the history's serial barrier.
         await Task.WhenAll(Enumerable.Range(0, 31).Select(_ => Task.Run(async () =>
             Assert.Equal(ClientNotificationStatus.Failed, await dispatcher.DispatchAsync(Command(session), Token)), Token)));
         var log = Assert.Single(evidence.Logs);
@@ -254,10 +225,7 @@ public sealed class ReliablePushDiagnosticsTests
         Assert.Equal(33, evidence.Measurements.Sum(m => m.Value));
         Assert.False(await sessions.IsReliableContinuityLostAsync(session, Token));
         callback.Failure = null;
-        await runtime.ReplayPendingAsync(session, "first", Token);
-        Assert.Equal(1, callback.Deliveries);
-        await runtime.AckAsync(session, session, 1, Token);
-        await runtime.ReplayPendingAsync(session, "first", Token);
+        await runtime.TryReplayAsync(session, "first", Token);
         Assert.Equal(1, callback.Deliveries);
         Assert.Equal(ClientNotificationStatus.Accepted, await runtime.PublishAsync(session, Command(session), Token));
     }
@@ -307,7 +275,7 @@ public sealed class ReliablePushDiagnosticsTests
 
         var runtime = services.GetRequiredService<IReliablePushRuntime>();
         Assert.Equal(ClientNotificationStatus.Failed, await runtime.PublishAsync(session, command, Token));
-        Assert.Equal(0, services.GetRequiredService<IReliablePushOutbox>().GetLastSequence(session));
+        Assert.False(services.GetRequiredService<IReliablePushReplayBuffer>().CanReplayFrom(session, 1));
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -361,10 +329,8 @@ public sealed class ReliablePushDiagnosticsTests
             where TCallback : class => Publish(cancellationToken);
         public ValueTask<ClientNotificationStatus> PublishAsync(GameSessionKey session,
             ClientNotificationCommand command, CancellationToken cancellationToken = default) => Publish(cancellationToken);
-        public ValueTask ReplayPendingAsync(GameSessionKey session, string connectionId, CancellationToken cancellationToken = default) =>
+        public ValueTask<bool> TryReplayAsync(GameSessionKey session, string connectionId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
-        public ValueTask<ReliablePushAckOutcome> AckAsync(GameSessionKey currentSession, GameSessionKey acknowledgedSession,
-            long sequence, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     private sealed class Evidence : ILoggerFactory

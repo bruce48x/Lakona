@@ -4,6 +4,14 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
+## 2026-12-16 — Cursor-based Reliable Push recovery
+
+**Key releases** include `Lakona.Game.Server 0.57.0`, `Lakona.Game.Client 0.7.0`, `Lakona.Game.Abstractions 0.4.0`, `Lakona.Rpc.Client 0.14.26` and `Lakona.Rpc.Server 0.17.39`.
+
+- **Breaking change.** Upgrade the Game packages and rebuild clients together. Reliable endpoints require Game handshake v2. Remove custom push ACK calls and DTOs. Session establishment still uses its own acknowledgement. The RPC envelope is unchanged.
+- Live sends continue when replay history rolls over. A reconnect supplies its receive cursor and gets only the missing suffix. Handle `RefreshRequired` by starting a fresh session and loading authoritative state.
+- Existing `ReliablePush` count and byte keys bound replay history. The separate notification queue still returns `Backpressure` on admission failure. A failed publication after the RPC handler returns reports that the operation may have completed.
+
 ## 2026-12-14 — Required Hotfix manifests and explicit App contracts
 
 **Key releases:** `Lakona.Game.Server 0.56.1`, `Lakona.Rpc.Core 0.16.13`, `Lakona.Game.Testing 0.3.111`, `Lakona.Tool 0.43.153` and `Lakona.Hub 0.18.44`.

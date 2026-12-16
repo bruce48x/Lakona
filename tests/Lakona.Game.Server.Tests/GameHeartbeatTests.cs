@@ -60,7 +60,7 @@ public sealed class GameHeartbeatTests
     }
 
     [Fact]
-    public async Task Heartbeat_service_replays_pending_only_after_client_reports_active_session()
+    public async Task Ordinary_heartbeat_never_replays_history_on_an_active_connection()
     {
         var directory = new InMemoryGameSessionRegistry();
         var reliablePush = new RecordingReliablePushRuntime();
@@ -83,7 +83,7 @@ public sealed class GameHeartbeatTests
 
         Assert.Equal(GameHeartbeatStatus.Ok, beforeClientReady.Status);
         Assert.Equal(GameHeartbeatStatus.Ok, afterClientReady.Status);
-        Assert.Equal([session], reliablePush.Replayed);
+        Assert.Empty(reliablePush.Replayed);
     }
 
     [Fact]
@@ -122,22 +122,14 @@ public sealed class GameHeartbeatTests
             return new ValueTask<ClientNotificationStatus>(ClientNotificationStatus.Failed);
         }
 
-        public ValueTask ReplayPendingAsync(
+        public ValueTask<bool> TryReplayAsync(
             GameSessionKey session,
             string connectionId,
             CancellationToken cancellationToken = default)
         {
             Replayed.Add(session);
-            return default;
+            return new(true);
         }
 
-        public ValueTask<ReliablePushAckOutcome> AckAsync(
-            GameSessionKey currentSession,
-            GameSessionKey acknowledgedSession,
-            long sequence,
-            CancellationToken cancellationToken = default)
-        {
-            return new ValueTask<ReliablePushAckOutcome>(ReliablePushAckOutcome.Accepted());
-        }
     }
 }

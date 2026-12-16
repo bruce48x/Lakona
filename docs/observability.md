@@ -97,14 +97,13 @@ session, owner, callback, or gateway identifier.
 `Lakona.Game.Session` also emits `lakona.game.notification.send_failure` for
 each exception from local callback dispatch, excluding requested cancellation.
 It has no tags. `Lakona.Game.ReliablePush` emits
-`lakona.game.reliable_push.continuity_lost` with `reason=capacity` once when a
-session first exceeds its pending limit; subsequent rejections and replay do
-not increment it. These signals distinguish send exceptions from outbox
-capacity loss even though reliable publication returns `Failed` for either.
+`lakona.game.reliable_push.continuity_lost` once per failed coverage check.
+`reason=handshake` indicates the session could not resume at the offered
+cursor. `reason=replay` indicates missing history at the recovery heartbeat.
+Routine history eviction produces neither a warning nor a continuity failure.
+Track producer backpressure separately from replay coverage and send failures.
 
-The reliable runtime logs one warning for that capacity transition with
-`SessionId`, `PendingCount`, `LastSequence`, and `AcknowledgedSequence`, captured
-at the overflow boundary. The local notification dispatcher logs send failures
+The local notification dispatcher logs send failures
 with `SessionId`, numeric `ServiceId`/`MethodId`, and `ExceptionType`. The outer
 background router uses the same safe warning policy for delivery exceptions,
 including faults that occur before callback dispatch. `Stage` distinguishes

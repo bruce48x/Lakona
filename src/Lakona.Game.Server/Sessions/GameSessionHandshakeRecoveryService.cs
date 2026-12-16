@@ -1,4 +1,5 @@
 using Lakona.Game.Abstractions.Sessions;
+using Lakona.Game.Server.ReliablePush;
 
 namespace Lakona.Game.Server.Sessions;
 
@@ -14,7 +15,9 @@ internal interface IGameSessionHandshakeRecoveryService
 internal sealed class GameSessionHandshakeRecoveryService(
     IGameSessionResumeTicketStore tickets,
     IGameSessionRegistry sessions,
-    ILakonaGameServer gameServer) : IGameSessionHandshakeRecoveryService
+    ILakonaGameServer gameServer,
+    GameConnectionDeliveryPolicyRegistry policies,
+    IReliablePushReplayBuffer? history = null) : IGameSessionHandshakeRecoveryService
 {
     public async ValueTask<GameSessionRecoveryHandshakeResult> RecoverAsync(
         string? resumeTicket,
@@ -39,9 +42,11 @@ internal sealed class GameSessionHandshakeRecoveryService(
         if (decision.Status != SessionResumeStatus.Resumed || decision.Session is null)
             return Lost(decision.Reason);
 
-        if (await sessions.IsReliableContinuityLostAsync(session.Value, cancellationToken)
-            .ConfigureAwait(false))
+        var policy = policies.GetBindingPolicy(connectionId);
+        if (await sessions.IsReliableContinuityLostAsync(session.Value, cancellationToken).ConfigureAwait(false) ||
+            (policy.ReliablePush && history?.CanReplayFrom(session.Value, policy.LastReceivedSequence) != true))
         {
+            ReliablePushDiagnostics.RecordGap("handshake");
             return new GameSessionRecoveryHandshakeResult
             {
                 Status = GameSessionRecoveryStatus.StateRefreshRequired,

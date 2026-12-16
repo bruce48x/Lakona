@@ -319,7 +319,7 @@ public sealed class LakonaGameServerTests
     {
         var forbiddenTypes = new HashSet<string>(StringComparer.Ordinal)
         {
-            "Lakona.Game.Server.ReliablePush.IReliablePushOutbox",
+            "Lakona.Game.Server.ReliablePush.IReliablePushReplayBuffer",
             "Lakona.Game.Server.ReliablePush.IReliablePushAckService",
             "Lakona.Game.Server.ReliablePush.ReliablePushDeliver",
             "Lakona.Game.Server.ReliablePush.ReliablePushRecord",
@@ -880,7 +880,7 @@ public sealed class LakonaGameServerTests
     }
 
     [Fact]
-    public async Task ClientNotificationsPublishesReplaysAndAcknowledgesReliablePush()
+    public async Task OnlyExplicitRecoveryReplaysReliablePush()
     {
         var services = new ServiceCollection().AddTestEndpointRuntimes();
         services.AddSingleton<IGameSessionEstablishedNotifier, NoopGameSessionEstablishedNotifier>();
@@ -914,18 +914,14 @@ public sealed class LakonaGameServerTests
         await ((ClientNotificationCommandRouter)provider.GetRequiredService<IClientNotificationCommandRouter>())
             .WaitForIdleAsync(session, TestContext.Current.CancellationToken);
 
-        await reliablePush.ReplayPendingAsync(session, "connection-a", TestContext.Current.CancellationToken);
-
-        var outcome = await reliablePush.AckAsync(
-            session,
-            session,
-            1,
-            TestContext.Current.CancellationToken);
-        await reliablePush.ReplayPendingAsync(session, "connection-a", TestContext.Current.CancellationToken);
-
         Assert.Equal(ClientNotificationStatus.Accepted, publish);
+        Assert.Equal(["payload"], callback.Delivered);
+        var heartbeat = provider.GetRequiredService<IGameHeartbeatService>();
+        await heartbeat.HeartbeatAsync("connection-a", new GameHeartbeatRequest { SessionId = session.SessionId },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(["payload"], callback.Delivered);
+        Assert.True(await reliablePush.TryReplayAsync(session, "connection-a", TestContext.Current.CancellationToken));
         Assert.Equal(["payload", "payload"], callback.Delivered);
-        Assert.Equal(ReliablePushAckStatus.Accepted, outcome.Status);
     }
 
     [Fact]
@@ -962,7 +958,7 @@ public sealed class LakonaGameServerTests
                 "payload");
         await ((ClientNotificationCommandRouter)provider.GetRequiredService<IClientNotificationCommandRouter>())
             .WaitForIdleAsync(session, TestContext.Current.CancellationToken);
-        await reliablePush.ReplayPendingAsync(session, "connection-a", TestContext.Current.CancellationToken);
+        await reliablePush.TryReplayAsync(session, "connection-a", TestContext.Current.CancellationToken);
 
         Assert.Equal(ClientNotificationStatus.Accepted, publish);
         Assert.Equal(["payload", "payload"], callback.Delivered);
@@ -1143,12 +1139,10 @@ public sealed class LakonaGameServerTests
     }
 
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(0, true)]
-    [InlineData(25, false)]
-    [InlineData(25, true)]
+    [InlineData(0)]
+    [InlineData(25)]
     public async Task Termination_closes_connection_before_waiting_for_inflight_push_cleanup(
-        int notifyTimeoutMilliseconds, bool acknowledgeWhileSending)
+        int notifyTimeoutMilliseconds)
     {
         var ct = TestContext.Current.CancellationToken;
         var services = new ServiceCollection().AddTestEndpointRuntimes();
@@ -1184,16 +1178,15 @@ public sealed class LakonaGameServerTests
         }), new JsonRpcSerializer(), ownsTransport: true, connectionId: "connection-a");
         var notifications = new RpcNotificationChannel(rpcSession);
         provider.GetRequiredService<GameFrameworkConnectionRegistry>().Set("connection-a", notifications);
-        var outbox = provider.GetRequiredService<IReliablePushOutbox>();
+        var history = provider.GetRequiredService<IReliablePushReplayBuffer>();
         var payload = new byte[700];
-        var publishing = outbox.PublishAsync(session, "blocked", payload,
+        var publishing = history.PublishAsync(session, "blocked", payload,
             _ => notifications.SendRawAsync(1, 1, payload, cancellationToken: sendCancellation.Token),
             ct, retainedBytes: payload.Length).AsTask();
         Task? terminating = null;
         try
         {
             await sendEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-            if (acknowledgeWhileSending) await outbox.AckAsync(session, 1, ct);
             terminating = server.TerminateSessionAsync(session, SessionTerminationReason.Policy,
                 options: new SessionTerminationOptions
                 { NotifyTimeout = TimeSpan.FromMilliseconds(notifyTimeoutMilliseconds) },
@@ -1204,10 +1197,10 @@ public sealed class LakonaGameServerTests
             Assert.Equal(SessionResumeStatus.Terminated,
                 (await provider.GetRequiredService<IGameSessionRegistry>().TryResumeAsync(session, ct)).Status);
             Assert.False(terminating.IsCompleted);
-            // Even an ACK cannot release payload memory still owned by the blocked send.
-            await Assert.ThrowsAsync<ReliablePushContinuityLostException>(() =>
-                outbox.PublishAsync("overflow", "blocked", new byte[200], _ => default,
-                    ct, retainedBytes: 200).AsTask());
+            // A blocked send still owns its bytes. Other sessions can send without retaining.
+            var overflow = new GameSessionKey("player-b", "overflow");
+            await history.PublishAsync(overflow, "blocked", new byte[200], _ => default, ct, retainedBytes: 200);
+            Assert.False(history.CanReplayFrom(overflow, 0));
         }
         finally
         {
@@ -1218,12 +1211,12 @@ public sealed class LakonaGameServerTests
             if (terminating is not null) await terminating.WaitAsync(TimeSpan.FromSeconds(5), ct);
         }
 
-        Assert.Equal(0, outbox.GetLastSequence(session));
+        Assert.False(history.CanReplayFrom(session, 1));
         var replayed = new List<ReliablePushRecord>();
-        await outbox.ReplayPendingAsync(session, record => { replayed.Add(record); return default; },
+        await history.TryReplayAsync(session, 0, record => { replayed.Add(record); return default; },
             cancellationToken: ct);
         Assert.Empty(replayed);
-        await outbox.PublishAsync("next-session", "fits", payload, _ => default, ct, retainedBytes: payload.Length);
+        await history.PublishAsync(new GameSessionKey("player-c", "next-session"), "fits", payload, _ => default, ct, retainedBytes: payload.Length);
     }
 
     [Fact]

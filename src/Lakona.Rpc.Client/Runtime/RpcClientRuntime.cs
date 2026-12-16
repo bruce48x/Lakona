@@ -62,6 +62,18 @@ namespace Lakona.Rpc.Client
         {
             _notificationReceiveMiddleware = middleware ?? throw new ArgumentNullException(nameof(middleware));
         }
+
+        /// <summary>True if shutdown skipped a queued push before dispatch entry.
+        /// A resumable protocol cannot reuse the queue admission cursor in that case.</summary>
+        [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+        public bool HasDiscardedNotifications { get; private set; }
+
+        private void DiscardMessage(IDisposable message)
+        {
+            if (message is RpcPushFrame) HasDiscardedNotifications = true;
+            message.Dispose();
+        }
+
         private int _disposed;
         private int _nextId;
         private int _started;
@@ -577,7 +589,7 @@ namespace Lakona.Rpc.Client
                 {
                     if (message is RpcPushFrame queuedPush) TrackNotificationDequeued(queuedPush);
                     try { await DispatchOnContextAsync(() => DispatchMessage(message)).ConfigureAwait(false); }
-                    catch { message.Dispose(); throw; }
+                    catch { DiscardMessage(message); throw; }
                 }
             }
             catch (OperationCanceledException) when (_dispatchCts.IsCancellationRequested) { }
@@ -595,7 +607,7 @@ namespace Lakona.Rpc.Client
                 while (_messageQueue.Reader.TryRead(out var message))
                 {
                     if (message is RpcPushFrame push) TrackNotificationDequeued(push);
-                    message.Dispose();
+                    DiscardMessage(message);
                 }
                 _pending.Close(Volatile.Read(ref _disposed) != 0
                     ? new ObjectDisposedException(nameof(RpcClientRuntime))
@@ -623,7 +635,7 @@ namespace Lakona.Rpc.Client
 
         private void DispatchMessage(IDisposable message)
         {
-            if (_dispatchCts.IsCancellationRequested) { message.Dispose(); return; }
+            if (_dispatchCts.IsCancellationRequested) { DiscardMessage(message); return; }
             if (message is RpcResponseFrame response) { _pending.Complete(response); return; }
             // Processing owns the frame and reports handler failures; disposal does not join business handlers.
             _ = ProcessPushAsync((RpcPushFrame)message);

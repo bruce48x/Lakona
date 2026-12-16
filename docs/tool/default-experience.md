@@ -114,9 +114,9 @@ From the default local topology, it derives:
 
 When an endpoint opts in to Reliable Push, the framework supplies the following defaults.
 
-- in-memory short-window outbox
-- pending message limit
-- replay retention window
+- in-memory rolling history with count and byte limits
+- cursor-based replay during the session resume window
+- explicit state refresh when the missing suffix is unavailable
 
 Users should not need to edit these derived values in normal local development.
 
@@ -355,4 +355,4 @@ The user should understand where to write:
 - hotfixable rules
 - reliable business notifications
 
-without needing to understand internal hotfix assembly paths, reliable push outbox implementation names, or cluster formation internals.
+without needing to understand internal hotfix assembly paths, replay buffer implementation names, or cluster formation internals.

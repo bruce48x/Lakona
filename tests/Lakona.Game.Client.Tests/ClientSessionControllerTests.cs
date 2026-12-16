@@ -27,7 +27,7 @@ public sealed class ClientSessionControllerTests
         var session = "session-a";
         controller.StartSession(session, lastReliableSequence: 7);
 
-        controller.ApplyAckOutcome(ReliablePushAckOutcome.StateRefreshRequired());
+        controller.MarkRefreshRequired();
 
         Assert.Equal(ClientSessionPhase.RefreshRequired, controller.Snapshot.Phase);
         Assert.Equal(session, controller.Snapshot.SessionId);
@@ -41,7 +41,7 @@ public sealed class ClientSessionControllerTests
         var session = "session-a";
         controller.StartSession(session, lastReliableSequence: 7);
 
-        controller.ApplyAckOutcome(ReliablePushAckOutcome.SessionMismatch());
+        controller.MarkStateLost();
         controller.MarkReconnecting();
 
         Assert.Equal(ClientSessionPhase.StateLost, controller.Snapshot.Phase);
@@ -56,15 +56,14 @@ public sealed class ClientSessionControllerTests
     }
 
     [Fact]
-    public void DuplicateAckDoesNotChangePhase()
+    public void RefreshRequiredCannotBeClearedByReconnecting()
     {
         var controller = new ClientSessionController();
         controller.StartSession("session-a");
+        controller.MarkRefreshRequired();
         controller.MarkReconnecting();
 
-        controller.ApplyAckOutcome(ReliablePushAckOutcome.Duplicate());
-
-        Assert.Equal(ClientSessionPhase.Reconnecting, controller.Snapshot.Phase);
+        Assert.Equal(ClientSessionPhase.RefreshRequired, controller.Snapshot.Phase);
     }
 
     [Fact]

@@ -34,9 +34,13 @@ public sealed class GameSessionResumedTests
         Assert.Empty(recording.Calls);
         replay.Block = true;
         var recovery = heartbeat.HeartbeatAsync("second", request, cancellationToken: TestContext.Current.CancellationToken).AsTask();
-        await replay.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
-        Assert.Empty(recording.Calls);
-        replay.Release.SetResult();
+        if (reliable)
+        {
+            await replay.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Empty(recording.Calls);
+            replay.Release.SetResult();
+        }
+        else Assert.False(replay.Entered.Task.IsCompleted);
         await recovery;
         await heartbeat.HeartbeatAsync("second", request, cancellationToken: TestContext.Current.CancellationToken);
         var call = Assert.Single(recording.Calls);
@@ -123,16 +127,15 @@ public sealed class GameSessionResumedTests
         public bool Block;
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public async ValueTask ReplayPendingAsync(GameSessionKey session, string connectionId, CancellationToken cancellationToken = default)
+        public async ValueTask<bool> TryReplayAsync(GameSessionKey session, string connectionId, CancellationToken cancellationToken = default)
         {
             if (Block)
             {
                 Entered.TrySetResult();
                 await Release.Task.WaitAsync(cancellationToken);
             }
-            await sessions.TryMarkReliableReplayReadyAsync(session, connectionId, cancellationToken);
+            return await sessions.TryMarkReliableReplayReadyAsync(session, connectionId, cancellationToken);
         }
         public ValueTask<ClientNotificationStatus> PublishAsync(GameSessionKey session, ClientNotificationCommand command, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public ValueTask<ReliablePushAckOutcome> AckAsync(GameSessionKey currentSession, GameSessionKey acknowledgedSession, long sequence, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 }

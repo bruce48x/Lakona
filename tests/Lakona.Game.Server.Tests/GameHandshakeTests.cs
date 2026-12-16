@@ -20,7 +20,7 @@ public sealed class GameHandshakeTests
         var service = provider.GetRequiredService<IGameHandshakeService>();
 
         var hello = await service.HandshakeAsync(
-            new GameClientHello { ProtocolVersion = 1 },
+            new GameClientHello { ProtocolVersion = GameClientHello.CurrentProtocolVersion },
             "websocket",
             "memorypack",
             true,
@@ -38,14 +38,15 @@ public sealed class GameHandshakeTests
         var service = provider.GetRequiredService<IGameHandshakeService>();
 
         var hello = await service.HandshakeAsync(
-            new GameClientHello { ProtocolVersion = 1 },
+            new GameClientHello { ProtocolVersion = GameClientHello.CurrentProtocolVersion },
             "websocket",
             "memorypack",
             true,
             CancellationToken.None);
 
         Assert.True(hello.ReliablePush.Enabled);
-        Assert.True(hello.ReliablePush.AckRequired);
+        Assert.Equal(2, hello.SelectedProtocolVersion);
+        Assert.False(hello.ReliablePush.AckRequired);
     }
 
     [Fact]
@@ -61,12 +62,15 @@ public sealed class GameHandshakeTests
             false,
             CancellationToken.None);
 
+        Assert.Equal(1, hello.SelectedProtocolVersion);
         Assert.False(hello.ReliablePush.Enabled);
         Assert.False(hello.ReliablePush.AckRequired);
     }
 
-    [Fact]
-    public async Task Handshake_rejects_unsupported_protocol_version()
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(99, false)]
+    public async Task Handshake_rejects_unsupported_protocol_version(int version, bool reliable)
     {
         var service = new GameHandshakeService(
             new LakonaGameRuntimeOptions
@@ -78,13 +82,13 @@ public sealed class GameHandshakeTests
 
         var exception = await Assert.ThrowsAsync<GameHandshakeRejectedException>(async () =>
             await service.HandshakeAsync(
-                new GameClientHello { ProtocolVersion = 2 },
+                new GameClientHello { ProtocolVersion = version },
                 "kcp",
                 "memorypack",
-                false,
+                reliable,
                 TestContext.Current.CancellationToken));
 
-        Assert.Contains("protocol version 1", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("protocol version 2", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

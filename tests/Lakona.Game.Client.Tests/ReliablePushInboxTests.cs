@@ -7,24 +7,17 @@ namespace Lakona.Game.Client.Tests;
 public sealed class ReliablePushInboxTests
 {
     [Fact]
-    public async Task ReceiptIsAcknowledgedWhileBusinessIsSuspendedAndFailureDoesNotRewindCursor()
+    public async Task ReceiptAdvancesWhileBusinessIsSuspendedAndFailureDoesNotRewindCursor()
     {
         var inbox = new ReliablePushInbox();
         inbox.StartSession("session-a");
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var acknowledgements = new List<long>();
-        ValueTask<ReliablePushAckOutcome> Ack(ReliablePushAckRequest ack, CancellationToken _)
-        {
-            acknowledgements.Add(ack.Sequence.Value);
-            return new ValueTask<ReliablePushAckOutcome>(ReliablePushAckOutcome.Accepted());
-        }
         var first = inbox.ProcessAsync(ReliablePushSequence.From(1), "first", async (_, _) =>
         {
             await release.Task;
             throw new InvalidOperationException("Business failed after receipt.");
-        }, Ack, TestContext.Current.CancellationToken).AsTask();
-        await inbox.ProcessAsync(ReliablePushSequence.From(2), "second", (_, _) => default, Ack, TestContext.Current.CancellationToken);
-        Assert.Equal(new long[] { 1, 2 }, acknowledgements);
+        }, TestContext.Current.CancellationToken).AsTask();
+        await inbox.ProcessAsync(ReliablePushSequence.From(2), "second", (_, _) => default, TestContext.Current.CancellationToken);
         Assert.Equal(2, inbox.LastReceivedSequence);
         release.SetResult();
         await Assert.ThrowsAsync<InvalidOperationException>(() => first);
@@ -33,109 +26,34 @@ public sealed class ReliablePushInboxTests
     }
 
     [Fact]
-    public void RejectedQueueAdmissionDoesNotAdvanceOrAcknowledge()
+    public void RejectedQueueAdmissionDoesNotAdvance()
     {
         var inbox = new ReliablePushInbox();
         inbox.StartSession("session-a");
-        var acknowledged = false;
         Assert.Throws<InvalidOperationException>(() => inbox.ReceiveAsync(
             new ReliablePushMetadata("session-a", ReliablePushSequence.From(1), "notification"),
             () => throw new InvalidOperationException("Queue closed."),
-            (_, _) => { acknowledged = true; return new ValueTask<ReliablePushAckOutcome>(ReliablePushAckOutcome.Accepted()); }, TestContext.Current.CancellationToken));
-        Assert.False(acknowledged);
+            TestContext.Current.CancellationToken));
         Assert.Equal(0, inbox.LastReceivedSequence);
     }
 
     [Fact]
-    public async Task ProcessAppliesNewSequenceThenAcknowledges()
+    public async Task OnlyContiguousNewSequencesAreAdmittedAndStored()
     {
-        var inbox = new ReliablePushInbox();
-        var session = "session-a";
-        var applied = new List<string>();
-        var acknowledged = new List<ReliablePushAckRequest>();
-        inbox.StartSession(session);
+        var ct = TestContext.Current.CancellationToken;
+        var store = new InMemoryReliablePushCursorStore();
+        var inbox = new ReliablePushInbox(store);
+        inbox.StartSession("session-a");
+        var applied = new List<int>();
+        ValueTask<ReliablePushProcessResult> Receive(int n) =>
+            inbox.ProcessAsync(ReliablePushSequence.From(n), n, (v, _) => { applied.Add(v); return default; }, ct);
 
-        var result = await inbox.ProcessAsync(
-            ReliablePushSequence.From(1),
-            "matched",
-            (payload, _) =>
-            {
-                applied.Add(payload);
-                return ValueTask.CompletedTask;
-            },
-            (ack, _) =>
-            {
-                acknowledged.Add(ack);
-                return ValueTask.FromResult(ReliablePushAckOutcome.Accepted());
-            },
-            TestContext.Current.CancellationToken);
-
-        Assert.True(result.Decision.ShouldApply);
-        Assert.Equal("matched", Assert.Single(applied));
-        var ack = Assert.Single(acknowledged);
-        Assert.Equal(session, ack.SessionId);
-        Assert.Equal(1, ack.Sequence.Value);
-        Assert.Equal(1, inbox.LastReceivedSequence);
-    }
-
-    [Fact]
-    public async Task DuplicateSequenceOnlyAcknowledges()
-    {
-        var inbox = new ReliablePushInbox();
-        var session = "session-a";
-        var applyCount = 0;
-        var ackCount = 0;
-        inbox.StartSession(session, lastReceivedSequence: 5);
-
-        var result = await inbox.ProcessAsync(
-            ReliablePushSequence.From(5),
-            "duplicate",
-            (_, _) =>
-            {
-                applyCount++;
-                return ValueTask.CompletedTask;
-            },
-            (_, _) =>
-            {
-                ackCount++;
-                return ValueTask.FromResult(ReliablePushAckOutcome.Duplicate());
-            },
-            TestContext.Current.CancellationToken);
-
-        Assert.False(result.Decision.ShouldApply);
-        Assert.True(result.Decision.IsDuplicate);
-        Assert.Equal(0, applyCount);
-        Assert.Equal(1, ackCount);
-        Assert.Equal(5, inbox.LastReceivedSequence);
-    }
-
-    [Fact]
-    public async Task Gap_sequence_is_rejected_before_business_application_or_acknowledgement()
-    {
-        var inbox = new ReliablePushInbox();
-        var applyCount = 0;
-        var ackCount = 0;
-        inbox.StartSession("session-a", lastReceivedSequence: 2);
-
-        var result = await inbox.ProcessAsync(
-            ReliablePushSequence.From(4),
-            "gap",
-            (_, _) =>
-            {
-                applyCount++;
-                return default;
-            },
-            (_, _) =>
-            {
-                ackCount++;
-                return new ValueTask<ReliablePushAckOutcome>(ReliablePushAckOutcome.Accepted());
-            },
-            TestContext.Current.CancellationToken);
-
-        Assert.True(result.Decision.IsGap);
-        Assert.Equal(0, applyCount);
-        Assert.Equal(0, ackCount);
-        Assert.Equal(2, inbox.LastReceivedSequence);
+        Assert.True((await Receive(1)).Decision.ShouldApply);
+        Assert.True((await Receive(1)).Decision.IsDuplicate);
+        Assert.True((await Receive(3)).Decision.IsGap);
+        Assert.False((await Receive(2)).Decision.ShouldApply);
+        Assert.Equal(1, Assert.Single(applied));
+        Assert.Equal(1, await store.LoadAsync("session-a", ct));
     }
 
     [Fact]
@@ -157,29 +75,11 @@ public sealed class ReliablePushInboxTests
     {
         var inbox = new ReliablePushInbox();
         var applyCount = 0;
-        var ackCount = 0;
         inbox.StartSession("session-a");
-
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await inbox.ProcessAsync(
-                new ReliablePushMetadata(
-                    "session-b",
-                    ReliablePushSequence.From(1),
-                    "test.notification"),
-                _ =>
-                {
-                    applyCount++;
-                    return default;
-                },
-                (_, _) =>
-                {
-                    ackCount++;
-                    return new ValueTask<ReliablePushAckOutcome>(ReliablePushAckOutcome.SessionMismatch());
-                },
-                TestContext.Current.CancellationToken));
-
+            await inbox.ProcessAsync(new ReliablePushMetadata("session-b", ReliablePushSequence.From(1), "notification"),
+                _ => { applyCount++; return default; }, TestContext.Current.CancellationToken));
         Assert.Equal(0, applyCount);
-        Assert.Equal(0, ackCount);
         Assert.Equal(0, inbox.LastReceivedSequence);
     }
 

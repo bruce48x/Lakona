@@ -48,8 +48,8 @@ public readonly struct ClientNotificationTarget<TCallback>
     /// <remarks>
     /// The callback contract type must match a callback bound through
     /// <see cref="ILakonaGameServer"/>. When reliable push is enabled, the same
-    /// call may be sequenced and replayed by the framework before the client ack
-    /// closes the notification. Once accepted, the framework owns the delivery
+    /// call is sequenced at the session owner and can be replayed while its
+    /// history covers the client cursor. The framework owns each accepted delivery
     /// attempt independently of the publishing call.
     /// </remarks>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]

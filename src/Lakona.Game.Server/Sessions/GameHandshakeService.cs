@@ -28,19 +28,19 @@ public sealed class GameHandshakeService : IGameHandshakeService
         _ = endpointTransport;
         _ = endpointSerializer;
 
-        if (hello.ProtocolVersion != 1)
+        if (hello.ProtocolVersion != GameClientHello.CurrentProtocolVersion &&
+            (hello.ProtocolVersion != 1 || reliablePush))
         {
             throw new GameHandshakeRejectedException(
-                "Client does not support Lakona game handshake protocol version 1.");
+                "Unsupported Lakona game handshake. Reliable push requires protocol version 2.");
         }
 
         return new ValueTask<GameServerHello>(new GameServerHello
         {
-            SelectedProtocolVersion = 1,
+            SelectedProtocolVersion = hello.ProtocolVersion,
             ReliablePush = new ReliablePushHandshakeSettings
             {
                 Enabled = reliablePush,
-                AckRequired = reliablePush,
             },
             SessionResume = new GameSessionResumeHandshakeSettings
             {

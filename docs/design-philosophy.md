@@ -183,12 +183,13 @@ remains visible.
 Exactly-once delivery is the wrong default promise for real-time game servers.
 While the exact gateway owner and its process-local session state survive,
 Lakona reliable push uses monotonically increasing sequence numbers,
-acknowledgement, and replay so receivers can detect duplicates and apply each
-message once at the business level.
+a contiguous receive cursor and bounded replay. The client suppresses duplicate
+admissions. A gap requires refreshing authoritative state. Receipt alone cannot
+prove a business operation completed.
 
 `Accepted` means only that the producer-local bounded queue owns the
 notification. Route failure or loss of the gateway process may still result in
-zero delivery because the built-in queue and outbox are not durable or
+zero delivery because the built-in queue and replay history are not durable or
 replicated. When that state is lost, the client receives an explicit lost-state
 outcome instead of a false continuity guarantee. Applications re-establish
 business state from authoritative data after state loss. Cross-owner session

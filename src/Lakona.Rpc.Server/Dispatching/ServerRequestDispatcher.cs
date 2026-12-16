@@ -119,7 +119,7 @@ internal sealed class ServerRequestDispatcher
         try
         {
             response = await CompletePublicationsAsync(
-                () => sessionHandler(session, req, ct), publications, ct).ConfigureAwait(false);
+                session, req, () => sessionHandler(session, req, ct), publications, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -161,27 +161,40 @@ internal sealed class ServerRequestDispatcher
         }
     }
 
-    private static async ValueTask<RpcServerResponse> CompletePublicationsAsync(
+    private async ValueTask<RpcServerResponse> CompletePublicationsAsync(
+        RpcSession session, RpcRequestFrame req,
         Func<ValueTask<RpcServerResponse>> invoke, RpcResponsePublicationScope publications, CancellationToken ct)
     {
         RpcServerResponse result;
         try { result = await invoke().ConfigureAwait(false); }
         catch
         {
-            await publications.WaitAsync(ct).ConfigureAwait(false);
+            // A secondary publication error must not mask the handler's original failure.
+            try { await publications.WaitAsync(ct).ConfigureAwait(false); }
+            catch (Exception error) when (!ct.IsCancellationRequested) { LogPublicationFailure(session, req, error); }
             throw;
         }
         try
         {
             await publications.WaitAsync(ct).ConfigureAwait(false);
-            _ = result.Memory; // Reject an uninitialized internal response before sending.
         }
-        catch
+        catch (Exception error)
         {
             result.Dispose();
-            throw;
+            ct.ThrowIfCancellationRequested();
+            LogPublicationFailure(session, req, error);
+            return RpcServerResponse.Encode(req.RequestId, RpcStatus.InternalError, ReadOnlyMemory<byte>.Empty,
+                "RPC notification publication failed. The operation may have completed.");
         }
+        _ = result.Memory; // Reject an uninitialized internal response before sending.
         return result;
+    }
+
+    private void LogPublicationFailure(RpcSession session, RpcRequestFrame req, Exception error)
+    {
+        _logger.LogError(error,
+            "RPC notification publication failed for {RpcMethod} requestId={RequestId} serviceId={ServiceId} methodId={MethodId} connectionId={ConnectionId}.",
+            ResolveRpcMethod(req), req.RequestId, req.ServiceId, req.MethodId, session.ConnectionId);
     }
 
     private static TimeSpan GetElapsedTime(long startedAt)

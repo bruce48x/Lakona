@@ -6,7 +6,7 @@ namespace Lakona.Game.Client.Tests;
 public sealed class ReliablePushTrackerTests
 {
     [Fact]
-    public void NewPositiveSequenceShouldBeAppliedAndAcknowledged()
+    public void NewPositiveSequenceShouldBeApplied()
     {
         var tracker = new ReliablePushTracker();
 
@@ -14,12 +14,11 @@ public sealed class ReliablePushTrackerTests
 
         Assert.Equal(1, decision.Sequence);
         Assert.True(decision.ShouldApply);
-        Assert.True(decision.ShouldAck);
         Assert.False(decision.IsDuplicate);
     }
 
     [Fact]
-    public void DuplicateSequenceShouldOnlyBeAcknowledged()
+    public void DuplicateSequenceIsIgnored()
     {
         var tracker = new ReliablePushTracker();
         tracker.MarkReceived(10);
@@ -27,7 +26,6 @@ public sealed class ReliablePushTrackerTests
         var decision = tracker.Decide(10);
 
         Assert.False(decision.ShouldApply);
-        Assert.True(decision.ShouldAck);
         Assert.True(decision.IsDuplicate);
     }
 
@@ -41,7 +39,6 @@ public sealed class ReliablePushTrackerTests
 
         Assert.True(decision.IsGap);
         Assert.False(decision.ShouldApply);
-        Assert.False(decision.ShouldAck);
         Assert.Equal(3, tracker.LastReceivedSequence);
     }
 
@@ -56,7 +53,6 @@ public sealed class ReliablePushTrackerTests
 
         Assert.True(lateMissingSequence.IsGap);
         Assert.False(lateMissingSequence.ShouldApply);
-        Assert.False(lateMissingSequence.ShouldAck);
         Assert.Equal(3, tracker.LastReceivedSequence);
 
         tracker.Reset();
@@ -65,14 +61,13 @@ public sealed class ReliablePushTrackerTests
     }
 
     [Fact]
-    public void NonPositiveSequenceShouldApplyWithoutAcknowledgement()
+    public void NonPositiveSequenceShouldApplyWithoutAdvancing()
     {
         var tracker = new ReliablePushTracker();
 
         var decision = tracker.Decide(0);
 
         Assert.True(decision.ShouldApply);
-        Assert.False(decision.ShouldAck);
         Assert.False(decision.IsDuplicate);
     }
 

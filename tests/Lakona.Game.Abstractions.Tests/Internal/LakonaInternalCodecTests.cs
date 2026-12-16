@@ -14,7 +14,6 @@ public sealed class LakonaInternalCodecTests
     private const byte GameServerHelloKind = 2;
     private const byte GameHeartbeatRequestKind = 3;
     private const byte GameHeartbeatReplyKind = 4;
-    private const byte ReliablePushAckRequestKind = 5;
     private const byte SessionTerminationNoticeKind = 7;
     private const byte GameSessionEstablishedKind = 9;
 
@@ -43,6 +42,31 @@ public sealed class LakonaInternalCodecTests
             LakonaInternalCodec.EncodeGameClientHello(hello));
 
         Assert.Equal("opaque-ticket-a", decoded.ResumeTicket);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(long.MaxValue)]
+    public void V2_ticket_requires_an_exact_nonnegative_cursor(long cursor)
+    {
+        var bytes = LakonaInternalCodec.EncodeGameClientHello(
+            new GameClientHello { ResumeTicket = "opaque", LastReceivedSequence = cursor });
+        var decoded = LakonaInternalCodec.DecodeGameClientHello(bytes);
+        Assert.Equal(2, decoded.ProtocolVersion);
+        Assert.Equal(cursor, decoded.LastReceivedSequence);
+        Assert.Throws<InvalidOperationException>(() => LakonaInternalCodec.DecodeGameClientHello(bytes[..^1]));
+        Assert.Throws<InvalidOperationException>(() => LakonaInternalCodec.DecodeGameClientHello((byte[])[.. bytes, 0]));
+        bytes[^8] = 0xff;
+        Assert.Throws<InvalidOperationException>(() => LakonaInternalCodec.DecodeGameClientHello(bytes));
+    }
+
+    [Fact]
+    public void Cursor_requires_a_v2_resume_ticket()
+    {
+        Assert.Throws<InvalidOperationException>(() => LakonaInternalCodec.EncodeGameClientHello(
+            new GameClientHello { LastReceivedSequence = 1 }));
+        Assert.Throws<InvalidOperationException>(() => LakonaInternalCodec.EncodeGameClientHello(
+            new GameClientHello { ProtocolVersion = 1, ResumeTicket = "ticket", LastReceivedSequence = 1 }));
     }
 
     [Fact]
@@ -188,6 +212,7 @@ public sealed class LakonaInternalCodecTests
     }
 
     [Theory]
+    [InlineData(GameHeartbeatStatus.StateRefreshRequired)]
     [InlineData(GameHeartbeatStatus.Ok)]
     [InlineData(GameHeartbeatStatus.StateLost)]
     [InlineData(GameHeartbeatStatus.Terminated)]
@@ -207,18 +232,6 @@ public sealed class LakonaInternalCodecTests
     }
 
     [Fact]
-    public void ReliablePushAckRequest_roundtrips_session_and_sequence()
-    {
-        var request = new ReliablePushAckRequest("session-123", ReliablePushSequence.From(42));
-
-        var decoded = LakonaInternalCodec.DecodeReliablePushAckRequest(
-            LakonaInternalCodec.EncodeReliablePushAckRequest(request));
-
-        Assert.Equal(request.SessionId, decoded.SessionId);
-        Assert.Equal(42, decoded.Sequence.Value);
-    }
-
-    [Fact]
     public void ReliablePushMetadata_roundtrips_all_fields()
     {
         var metadata = new ReliablePushMetadata(
@@ -232,24 +245,6 @@ public sealed class LakonaInternalCodecTests
         Assert.Equal(metadata.SessionId, decoded.SessionId);
         Assert.Equal(metadata.Sequence.Value, decoded.Sequence.Value);
         Assert.Equal(metadata.Kind, decoded.Kind);
-    }
-
-    [Theory]
-    [InlineData(ReliablePushAckStatus.Accepted)]
-    [InlineData(ReliablePushAckStatus.Duplicate)]
-    [InlineData(ReliablePushAckStatus.StateRefreshRequired)]
-    [InlineData(ReliablePushAckStatus.StateLost)]
-    [InlineData(ReliablePushAckStatus.SessionMismatch)]
-    public void ReliablePushAckOutcome_roundtrips_every_status(ReliablePushAckStatus status)
-    {
-        var outcome = new ReliablePushAckOutcome(status, 42, status == ReliablePushAckStatus.Accepted ? null : "ack rejected");
-
-        var decoded = LakonaInternalCodec.DecodeReliablePushAckOutcome(
-            LakonaInternalCodec.EncodeReliablePushAckOutcome(outcome));
-
-        Assert.Equal(outcome.Status, decoded.Status);
-        Assert.Equal(outcome.Sequence, decoded.Sequence);
-        Assert.Equal(outcome.Reason, decoded.Reason);
     }
 
     [Theory]
@@ -300,19 +295,6 @@ public sealed class LakonaInternalCodecTests
         var withTrailingByte = payload.Concat(new byte[] { 0x7F }).ToArray();
 
         Assert.Throws<InvalidOperationException>(() => LakonaInternalCodec.DecodeGameHeartbeatReply(withTrailingByte));
-    }
-
-    [Fact]
-    public void ReliablePushAckOutcome_allows_zero_sequence()
-    {
-        var outcome = ReliablePushAckOutcome.StateRefreshRequired("resync");
-
-        var decoded = LakonaInternalCodec.DecodeReliablePushAckOutcome(
-            LakonaInternalCodec.EncodeReliablePushAckOutcome(outcome));
-
-        Assert.Equal(ReliablePushAckStatus.StateRefreshRequired, decoded.Status);
-        Assert.Equal(0, decoded.Sequence);
-        Assert.Equal("resync", decoded.Reason);
     }
 
     [Fact]
@@ -426,20 +408,6 @@ public sealed class LakonaInternalCodecTests
         var payload = CreatePayload(GameHeartbeatRequestKind, builder => WriteInt32BigEndian(builder, 0));
 
         Assert.Throws<InvalidOperationException>(() => LakonaInternalCodec.DecodeGameHeartbeatRequest(payload));
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void Decode_rejects_invalid_reliable_push_ack_request_sequence(long sequence)
-    {
-        var payload = CreatePayload(ReliablePushAckRequestKind, builder =>
-        {
-            WriteString(builder, "session-123");
-            WriteInt64BigEndian(builder, sequence);
-        });
-
-        Assert.Throws<InvalidOperationException>(() => LakonaInternalCodec.DecodeReliablePushAckRequest(payload));
     }
 
     private static byte[] CreatePayload(byte messageKind, Action<List<byte>> writePayload)

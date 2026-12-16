@@ -1,6 +1,7 @@
 using Lakona.Game.Abstractions;
 using Lakona.Game.Abstractions.Sessions;
 using Lakona.Game.Client.Sessions;
+using Lakona.Rpc.Client;
 using Lakona.Rpc.Core;
 using Lakona.Tests;
 using System.Threading.Channels;
@@ -138,7 +139,7 @@ public sealed class LakonaGameClientLifecycleTests
         var transport = new GameClientTestTransport
         {
             ConnectError = badHandshake ? null : new IOException("connect failed"),
-            ProtocolVersion = badHandshake ? 99 : 1
+            ProtocolVersion = badHandshake ? 99 : GameClientHello.CurrentProtocolVersion
         };
         await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(transport, new IntegerSerializer()));
         var changes = ObserveChanges(client);
@@ -702,6 +703,68 @@ public sealed class LakonaGameClientLifecycleTests
     private static void AssertState(LakonaGameClientLifecycle client, LakonaGameConnectionState expected)
     {
         Assert.Equal(expected, client.ConnectionState);
+    }
+
+    [Fact]
+    public async Task A_refresh_request_on_the_live_heartbeat_stops_business_dispatch()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var peer = new GameClientTestTransport
+        {
+            HeartbeatInterval = TimeSpan.FromMilliseconds(20),
+            HeartbeatTimeout = TimeSpan.FromSeconds(2)
+        };
+        await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(peer, new IntegerSerializer()));
+        var terminal = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Disconnected += error => terminal.TrySetResult(error);
+        await client.ConnectAsync(ct);
+        peer.EstablishSession();
+        await peer.EstablishedAcknowledged.Task.WaitAsync(Deadline, ct);
+        peer.HeartbeatReplyStatus = GameHeartbeatStatus.StateRefreshRequired;
+        var rejection = Assert.IsType<GameSessionRecoveryRejectedException>(await terminal.Task.WaitAsync(Deadline, ct));
+        Assert.Equal(GameSessionRecoveryStatus.StateRefreshRequired, rejection.Status);
+        Assert.Equal(ClientSessionPhase.RefreshRequired, client.Snapshot.Phase);
+        AssertState(client, LakonaGameConnectionState.Disconnected);
+        Assert.Throws<InvalidOperationException>(client.EnsureApiReady);
+    }
+
+    [Fact]
+    public async Task Forced_shutdown_cannot_advertise_a_cursor_for_discarded_notifications()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var peer = new GameClientTestTransport();
+        await using var core = new LakonaGameClientCore();
+        await core.ApplyGameSessionEstablishedAsync(new GameSessionEstablished
+            { SessionId = "session", ResumeTicket = "ticket" }, ct);
+        await using var rpc = new RpcClientRuntime(peer, new IntegerSerializer());
+        var context = new PausableContext { Pause = true };
+        rpc.SetDispatchSynchronizationContext(context);
+        core.BindReliablePush(rpc);
+        var calls = 0;
+        rpc.RegisterNotificationHandler<int>(new RpcNotificationMethod<int>(42, 2), _ =>
+        {
+            calls++;
+            return default;
+        });
+        await rpc.StartAsync(ct);
+        try
+        {
+            peer.Push(42, 2, BitConverter.GetBytes(1), new RpcPushMetadata
+            {
+                Type = LakonaInternalCodec.ReliablePushMetadataType,
+                Payload = LakonaInternalCodec.EncodeReliablePushMetadata(
+                    new ReliablePushMetadata("session", ReliablePushSequence.From(1), "test"))
+            });
+            await context.Posted.Task.WaitAsync(Deadline, ct);
+            await rpc.DisposeAsync().AsTask().WaitAsync(Deadline, ct);
+        }
+        finally { context.Release(); }
+
+        Assert.Equal(1, core.Snapshot.LastReliableSequence);
+        Assert.Equal(0, calls);
+        Assert.True(rpc.HasDiscardedNotifications);
+        var rejection = Assert.Throws<GameSessionRecoveryRejectedException>(core.CreateHello);
+        Assert.Equal(GameSessionRecoveryStatus.StateRefreshRequired, rejection.Status);
     }
 
     private sealed class PausableContext : SynchronizationContext

@@ -82,7 +82,7 @@ public sealed class EndpointEncodedNotificationTests
                     Assert.Equal(ClientNotificationStatus.Accepted, await dispatcher.DispatchAsync(target, command, ct));
                 }
                 else
-                    await runtime.ReplayPendingAsync(key, connectionId, ct);
+                    await runtime.TryReplayAsync(key, connectionId, ct);
                 using var frame = await receiving;
                 using var push = RpcEnvelopeCodec.DecodePush(frame);
                 var decoded = serializer.Deserialize<EndpointProbePayload>(push.Payload.Memory);
@@ -90,7 +90,6 @@ public sealed class EndpointEncodedNotificationTests
                 Assert.Equal(73, decoded.Value);
                 Assert.Equal(1, LakonaInternalCodec.DecodeReliablePushMetadata(push.Metadata!.Payload).Sequence.Value);
             }
-            await owner.GetRequiredService<IReliablePushOutbox>().AckAsync(key, 1, ct);
         }
         finally
         {
@@ -161,7 +160,7 @@ public sealed class EndpointEncodedNotificationTests
         if (reliable)
         {
             payload.Value = -1;
-            await owner.GetRequiredService<IReliablePushRuntime>().ReplayPendingAsync(key, connectionId, ct);
+            await owner.GetRequiredService<IReliablePushRuntime>().TryReplayAsync(key, connectionId, ct);
             Assert.Equal(first, await ReceiveAsync());
         }
 

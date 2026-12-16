@@ -1,4 +1,3 @@
-using Lakona.Game.Abstractions;
 using Lakona.Game.Cluster.Rpc;
 using Lakona.Game.Server.Sessions;
 
@@ -20,14 +19,8 @@ internal interface IReliablePushRuntime
         ClientNotificationCommand command,
         CancellationToken cancellationToken = default);
 
-    ValueTask ReplayPendingAsync(
+    ValueTask<bool> TryReplayAsync(
         GameSessionKey session,
         string connectionId,
-        CancellationToken cancellationToken = default);
-
-    ValueTask<ReliablePushAckOutcome> AckAsync(
-        GameSessionKey currentSession,
-        GameSessionKey acknowledgedSession,
-        long sequence,
         CancellationToken cancellationToken = default);
 }

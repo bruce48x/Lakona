@@ -5,7 +5,6 @@ using Lakona.Game.Abstractions;
 using Lakona.Game.Abstractions.Sessions;
 using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Health;
-using Lakona.Game.Server.ReliablePush;
 using Lakona.Game.Server.Sessions;
 using Lakona.Rpc.Core;
 
@@ -104,7 +103,7 @@ public sealed class LakonaEndpointRpcServerConfigurator : IRpcServerConfigurator
                     services.GetRequiredService<GameFrameworkConnectionRegistry>()
                         .Set(connection.ConnectionId, notifications);
                     services.GetRequiredService<GameConnectionDeliveryPolicyRegistry>()
-                        .Set(connection.ConnectionId, _endpoint.ReliablePush, recoveryScope, serializerProfile);
+                        .Set(connection.ConnectionId, _endpoint.ReliablePush, recoveryScope, serializerProfile, hello.LastReceivedSequence);
                     var service = services.GetRequiredService<IGameHandshakeService>();
                     reply = await service.HandshakeAsync(
                         hello,
@@ -174,51 +173,6 @@ public sealed class LakonaEndpointRpcServerConfigurator : IRpcServerConfigurator
                     cancellationToken).ConfigureAwait(false);
 
                 return RpcRawResult.Ok(LakonaInternalCodec.EncodeGameHeartbeatReply(reply));
-            });
-
-        registry.RegisterRaw(
-            GameReliablePushRpcIds.ServiceId,
-            GameReliablePushRpcIds.AckMethodId,
-            async (connection, _, payload, cancellationToken) =>
-            {
-                if (!_endpoint.ReliablePush)
-                {
-                    return BadRequest(
-                        "Reliable push acknowledgement is disabled on this endpoint.");
-                }
-
-                ReliablePushAckRequest ack;
-                try
-                {
-                    ack = LakonaInternalCodec.DecodeReliablePushAckRequest(payload);
-                }
-                catch (InvalidOperationException ex)
-                {
-                    return BadRequest(ex.Message);
-                }
-
-                var sessions = services.GetRequiredService<IGameSessionRegistry>();
-                var currentSession = await sessions
-                    .GetCurrentSessionAsync(connection.ConnectionId, cancellationToken)
-                    .ConfigureAwait(false);
-                if (currentSession is null)
-                {
-                    return BadRequest(
-                        "Reliable push acknowledgement requires an active game session.");
-                }
-
-                var acknowledgedSession = new GameSessionKey(
-                    currentSession.Value.OwnerKey,
-                    ack.SessionId);
-                var reliablePush = services.GetRequiredService<IReliablePushRuntime>();
-                var outcome = await reliablePush
-                    .AckAsync(
-                        currentSession.Value,
-                        acknowledgedSession,
-                        ack.Sequence.Value,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                return RpcRawResult.Ok(LakonaInternalCodec.EncodeReliablePushAckOutcome(outcome));
             });
     }
 

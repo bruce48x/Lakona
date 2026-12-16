@@ -25,24 +25,24 @@ public sealed class ReliablePushRecoveryOrderingTests
         var key = await ResumeAsync(sessions);
         var callback = new RecordingCallback();
         await using var connection = new TestCallbackConnection(sessions, "resumed", callback);
-        var outbox = new PausedOutbox();
-        var runtime = Runtime(sessions, connection, outbox);
+        var history = new PausedBuffer();
+        var runtime = Runtime(sessions, connection, history);
         var heartbeat = new GameHeartbeatService(sessions, runtime);
         Assert.Equal(ClientNotificationStatus.Retained, await runtime.PublishAsync(key, Command(key), Token));
 
         Task<GameHeartbeatReply> Replay() => heartbeat.HeartbeatAsync(
             "resumed", new GameHeartbeatRequest { SessionId = key.SessionId }, Token).AsTask();
         Task<ClientNotificationStatus> Publish() => runtime.PublishAsync(key, Command(key), Token).AsTask();
-        outbox.PauseReplay = pauseReplay;
+        history.PauseReplay = pauseReplay;
         Task first = pauseReplay ? Replay() : Publish();
         try
         {
-            await outbox.Entered.Task.WaitAsync(Guard, Token);
+            await history.Entered.Task.WaitAsync(Guard, Token);
             Task second = pauseReplay ? Publish() : Replay();
-            outbox.Continue.TrySetResult();
+            history.Continue.TrySetResult();
             await Task.WhenAll(first, second).WaitAsync(Guard, Token);
         }
-        finally { outbox.Continue.TrySetResult(); }
+        finally { history.Continue.TrySetResult(); }
 
         // Only one heartbeat ran. Nothing may overtake record 1 or wait for a later heartbeat.
         Assert.Equal(new long[] { 1, 2 }, callback.Sequences.ToArray());
@@ -64,6 +64,29 @@ public sealed class ReliablePushRecoveryOrderingTests
     }
 
     [Fact]
+    public async Task History_advancing_after_handshake_requires_refresh_without_partial_replay_or_opening_business()
+    {
+        var sessions = new InMemoryGameSessionRegistry();
+        var key = await ResumeAsync(sessions);
+        var callback = new RecordingCallback();
+        await using var connection = new TestCallbackConnection(sessions, "resumed", callback);
+        var history = new ReliablePushReplayBuffer(new ReliablePushOptions { MaxPendingPerSession = 1 });
+        var runtime = Runtime(sessions, connection, history);
+        var heartbeat = new GameHeartbeatService(sessions, runtime);
+        Assert.True(history.CanReplayFrom(key, 0));
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(ClientNotificationStatus.Retained, await runtime.PublishAsync(key, Command(key), Token));
+
+        var reply = await heartbeat.HeartbeatAsync("resumed", new GameHeartbeatRequest { SessionId = key.SessionId }, Token);
+
+        Assert.Equal(GameHeartbeatStatus.StateRefreshRequired, reply.Status);
+        Assert.Empty(callback.Sequences);
+        Assert.True(await sessions.IsReliableReplayPendingAsync(key, Token));
+        Assert.Null(await sessions.TakeResumedSessionAsync(key, "resumed", Token));
+        Assert.False(await sessions.IsReliableContinuityLostAsync(key, Token));
+    }
+
+    [Fact]
     public async Task Business_gate_opens_only_after_the_last_retained_write_succeeds()
     {
         var sessions = new InMemoryGameSessionRegistry();
@@ -80,7 +103,7 @@ public sealed class ReliablePushRecoveryOrderingTests
             }
         };
         await using var connection = new TestCallbackConnection(sessions, "resumed", callback);
-        var runtime = Runtime(sessions, connection, new InMemoryReliablePushOutbox(new ReliablePushOptions()));
+        var runtime = Runtime(sessions, connection, new ReliablePushReplayBuffer(new ReliablePushOptions()));
         Assert.Equal(ClientNotificationStatus.Retained, await runtime.PublishAsync(key, Command(key), Token));
         Assert.Equal(ClientNotificationStatus.Retained, await runtime.PublishAsync(key, Command(key), Token));
         var states = new GameHandshakeConnectionStateRegistry();
@@ -130,7 +153,7 @@ public sealed class ReliablePushRecoveryOrderingTests
             }
         };
         await using var connection = new TestCallbackConnection(sessions, "resumed", callback);
-        var runtime = Runtime(sessions, connection, new InMemoryReliablePushOutbox(new ReliablePushOptions()));
+        var runtime = Runtime(sessions, connection, new ReliablePushReplayBuffer(new ReliablePushOptions()));
         var heartbeat = new GameHeartbeatService(sessions, runtime);
         var request = new GameHeartbeatRequest { SessionId = key.SessionId };
         Assert.Equal(ClientNotificationStatus.Retained, await runtime.PublishAsync(key, Command(key), Token));
@@ -161,9 +184,9 @@ public sealed class ReliablePushRecoveryOrderingTests
                 await release.Task.WaitAsync(ct);
             }
         };
-        var outbox = new InMemoryReliablePushOutbox(new ReliablePushOptions());
+        var history = new ReliablePushReplayBuffer(new ReliablePushOptions());
         await using var original = new TestCallbackConnection(sessions, "resumed", originalCallback);
-        var originalRuntime = Runtime(sessions, original, outbox);
+        var originalRuntime = Runtime(sessions, original, history);
         Assert.Equal(ClientNotificationStatus.Retained, await originalRuntime.PublishAsync(key, Command(key), Token));
         var request = new GameHeartbeatRequest { SessionId = key.SessionId };
         var stale = new GameHeartbeatService(sessions, originalRuntime).HeartbeatAsync("resumed", request, Token).AsTask();
@@ -180,7 +203,7 @@ public sealed class ReliablePushRecoveryOrderingTests
 
         var nextCallback = new RecordingCallback();
         await using var replacement = new TestCallbackConnection(sessions, "replacement", nextCallback);
-        var nextRuntime = Runtime(sessions, replacement, outbox);
+        var nextRuntime = Runtime(sessions, replacement, history);
         Assert.Equal(ClientNotificationStatus.Retained, await nextRuntime.PublishAsync(key, Command(key), Token));
         var reply = await new GameHeartbeatService(sessions, nextRuntime).HeartbeatAsync("replacement", request, Token);
         Assert.Equal(GameHeartbeatStatus.Ok, reply.Status);
@@ -191,13 +214,13 @@ public sealed class ReliablePushRecoveryOrderingTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Empty_outbox_releases_the_current_binding_on_recovery_heartbeat(bool disconnectFirst)
+    public async Task Empty_history_releases_the_current_binding_on_recovery_heartbeat(bool disconnectFirst)
     {
         var sessions = new InMemoryGameSessionRegistry();
         var key = await ResumeAsync(sessions, disconnectFirst);
         var callback = new RecordingCallback();
         await using var connection = new TestCallbackConnection(sessions, "resumed", callback);
-        var runtime = Runtime(sessions, connection, new InMemoryReliablePushOutbox(new ReliablePushOptions()));
+        var runtime = Runtime(sessions, connection, new ReliablePushReplayBuffer(new ReliablePushOptions()));
         var heartbeat = new GameHeartbeatService(sessions, runtime);
 
         var reply = await heartbeat.HeartbeatAsync("resumed", new GameHeartbeatRequest { SessionId = key.SessionId }, Token);
@@ -208,8 +231,8 @@ public sealed class ReliablePushRecoveryOrderingTests
     }
 
     private static ReliablePushRuntime Runtime(
-        InMemoryGameSessionRegistry sessions, TestCallbackConnection connection, IReliablePushOutbox outbox) =>
-        new(outbox, new ReliablePushAckService(outbox),
+        InMemoryGameSessionRegistry sessions, TestCallbackConnection connection, IReliablePushReplayBuffer history) =>
+        new(history,
             new LocalClientNotificationCommandDispatcher(connection.Resolver, sessions), sessions,
             TestNotificationProfiles.JsonCommands());
 
@@ -235,26 +258,26 @@ public sealed class ReliablePushRecoveryOrderingTests
         }
     }
 
-    // The real outbox owns allocation, retention, locking and replay. Only entry to one operation is delayed.
-    private sealed class PausedOutbox : IReliablePushOutbox
+    // The real history owns allocation, retention, locking and replay. Only entry to one operation is delayed.
+    private sealed class PausedBuffer : IReliablePushReplayBuffer
     {
-        private readonly InMemoryReliablePushOutbox _inner = new(new ReliablePushOptions());
+        private readonly ReliablePushReplayBuffer _inner = new(new ReliablePushOptions());
         public bool? PauseReplay { get; set; }
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Continue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async ValueTask<long> PublishAsync(string ownerKey, string kind, object payload,
+        public async ValueTask<long> PublishAsync(GameSessionKey ownerKey, string kind, object payload,
             Func<ReliablePushRecord, ValueTask> deliver, CancellationToken cancellationToken = default, long retainedBytes = 0)
         {
             if (PauseReplay == false) await PauseAsync(cancellationToken);
             return await _inner.PublishAsync(ownerKey, kind, payload, deliver, cancellationToken, retainedBytes);
         }
 
-        public async ValueTask ReplayPendingAsync(string ownerKey, Func<ReliablePushRecord, ValueTask> deliver,
+        public async ValueTask<bool> TryReplayAsync(GameSessionKey ownerKey, long cursor, Func<ReliablePushRecord, ValueTask> deliver,
             Func<ValueTask>? onReplayed = null, CancellationToken cancellationToken = default)
         {
             if (PauseReplay == true) await PauseAsync(cancellationToken);
-            await _inner.ReplayPendingAsync(ownerKey, deliver, onReplayed, cancellationToken);
+            return await _inner.TryReplayAsync(ownerKey, cursor, deliver, onReplayed, cancellationToken);
         }
 
         private async Task PauseAsync(CancellationToken cancellationToken)
@@ -263,10 +286,8 @@ public sealed class ReliablePushRecoveryOrderingTests
             await Continue.Task.WaitAsync(cancellationToken);
         }
 
-        public ValueTask AckAsync(string ownerKey, long sequence, CancellationToken cancellationToken = default)
-            => _inner.AckAsync(ownerKey, sequence, cancellationToken);
-        public ValueTask RemoveAsync(string ownerKey, CancellationToken cancellationToken = default)
+        public bool CanReplayFrom(GameSessionKey key, long cursor) => _inner.CanReplayFrom(key, cursor);
+        public ValueTask RemoveAsync(GameSessionKey ownerKey, CancellationToken cancellationToken = default)
             => _inner.RemoveAsync(ownerKey, cancellationToken);
-        public long GetLastSequence(string ownerKey) => _inner.GetLastSequence(ownerKey);
     }
 }

@@ -90,6 +90,7 @@ namespace Lakona.Game.Client
                 reply = LakonaInternalCodec.DecodeGameHeartbeatReply(responsePayload.Memory);
                 if (reply.Status != GameHeartbeatStatus.Ok &&
                     reply.Status != GameHeartbeatStatus.StateLost &&
+                    reply.Status != GameHeartbeatStatus.StateRefreshRequired &&
                     reply.Status != GameHeartbeatStatus.Terminated)
                     throw new InvalidOperationException("Unknown game heartbeat status.");
             }

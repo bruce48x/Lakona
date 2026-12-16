@@ -201,7 +201,7 @@ public sealed class GameHandshakeGateTests
 
             Assert.Equal(SessionTerminationReason.Policy, notice.Reason);
             Assert.Equal("Removed by server policy.", notice.Message);
-            Assert.Equal(1, hello.SelectedProtocolVersion);
+            Assert.Equal(GameClientHello.CurrentProtocolVersion, hello.SelectedProtocolVersion);
         }
         finally
         {
@@ -431,7 +431,7 @@ public sealed class GameHandshakeGateTests
             var helloPayload = LakonaInternalCodec.EncodeGameClientHello(
                 new GameClientHello
                 {
-                    ProtocolVersion = 2
+                    ProtocolVersion = 99
                 });
 
             var failure = await Assert.ThrowsAsync<RpcException>(async () =>
@@ -444,7 +444,7 @@ public sealed class GameHandshakeGateTests
                     .WaitAsync(TimeSpan.FromSeconds(2), cancellationToken));
 
             Assert.Equal(RpcStatus.BadRequest, failure.Status);
-            Assert.Equal("Client does not support Lakona game handshake protocol version 1.", failure.ErrorMessage);
+            Assert.Equal("Unsupported Lakona game handshake. Reliable push requires protocol version 2.", failure.ErrorMessage);
         }
         finally
         {
@@ -503,7 +503,7 @@ public sealed class GameHandshakeGateTests
             var helloPayload = LakonaInternalCodec.EncodeGameClientHello(
                 new GameClientHello
                 {
-                    ProtocolVersion = 1
+                    ProtocolVersion = GameClientHello.CurrentProtocolVersion
                 });
 
             var failure = await Assert.ThrowsAsync<RpcException>(async () =>
@@ -574,7 +574,7 @@ public sealed class GameHandshakeGateTests
             var helloPayload = LakonaInternalCodec.EncodeGameClientHello(
                 new GameClientHello
                 {
-                    ProtocolVersion = 1
+                    ProtocolVersion = GameClientHello.CurrentProtocolVersion
                 });
             using var _ = await client.CallRawAsync(
                     GameHandshakeRpcIds.ServiceId,
@@ -684,7 +684,7 @@ public sealed class GameHandshakeGateTests
             var helloPayload = LakonaInternalCodec.EncodeGameClientHello(
                 new GameClientHello
                 {
-                    ProtocolVersion = 1,
+                    ProtocolVersion = GameClientHello.CurrentProtocolVersion,
                     ResumeTicket = "unknown-framework-ticket"
                 });
             using var helloFrame = await client.CallRawAsync(
@@ -696,7 +696,7 @@ public sealed class GameHandshakeGateTests
                 .WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
             var hello = LakonaInternalCodec.DecodeGameServerHello(helloFrame.Memory);
 
-            Assert.Equal(1, hello.SelectedProtocolVersion);
+            Assert.Equal(GameClientHello.CurrentProtocolVersion, hello.SelectedProtocolVersion);
             Assert.Equal(GameSessionRecoveryStatus.StateLost, hello.Recovery.Status);
 
             var heartbeatPayload = LakonaInternalCodec.EncodeGameHeartbeatRequest(new GameHeartbeatRequest());
@@ -764,7 +764,7 @@ public sealed class GameHandshakeGateTests
         CancellationToken cancellationToken)
     {
         var payload = LakonaInternalCodec.EncodeGameClientHello(
-            new GameClientHello { ProtocolVersion = 1 });
+            new GameClientHello { ProtocolVersion = GameClientHello.CurrentProtocolVersion });
         using var frame = await client.CallRawAsync(
                 GameHandshakeRpcIds.ServiceId,
                 GameHandshakeRpcIds.HandshakeMethodId,

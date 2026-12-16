@@ -197,7 +197,6 @@ public sealed class RemoteNotificationIsolationTests
         }
 
         public ValueTask<ClientNotificationStatus> PublishGeneratedAsync<TCallback, TPayload>(GameSessionKey session, int serviceId, int methodId, string methodName, TPayload payload, CancellationToken cancellationToken = default) where TCallback : class => throw new NotSupportedException();
-        public ValueTask ReplayPendingAsync(GameSessionKey session, string connectionId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public ValueTask<ReliablePushAckOutcome> AckAsync(GameSessionKey currentSession, GameSessionKey acknowledgedSession, long sequence, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public ValueTask<bool> TryReplayAsync(GameSessionKey session, string connectionId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 }

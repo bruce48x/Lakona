@@ -20,8 +20,7 @@ namespace Lakona.Game.Abstractions
         private const byte GameServerHelloKind = 2;
         private const byte GameHeartbeatRequestKind = 3;
         private const byte GameHeartbeatReplyKind = 4;
-        private const byte ReliablePushAckRequestKind = 5;
-        private const byte ReliablePushAckOutcomeKind = 6;
+        // Kinds 5 and 6 were the retired push ACK messages. Never reuse them.
         private const byte SessionTerminationNoticeKind = 7;
         private const byte ReliablePushMetadataKind = 8;
         private const byte GameSessionEstablishedKind = 9;
@@ -35,11 +34,19 @@ namespace Lakona.Game.Abstractions
 
             ValidatePositiveProtocolVersion(value.ProtocolVersion);
 
+            ValidateNonNegative(value.LastReceivedSequence, nameof(value.LastReceivedSequence));
+            if (value.LastReceivedSequence != 0 &&
+                (value.ProtocolVersion != GameClientHello.CurrentProtocolVersion || string.IsNullOrWhiteSpace(value.ResumeTicket)))
+                throw new InvalidOperationException("A receive cursor requires a version 2 resume ticket.");
+
             var writer = CreateWriter(GameClientHelloKind);
             writer.WriteInt32(value.ProtocolVersion);
             if (!string.IsNullOrEmpty(value.ResumeTicket))
             {
+                ValidateRequiredString(value.ResumeTicket, nameof(value.ResumeTicket));
                 writer.WriteString(value.ResumeTicket);
+                if (value.ProtocolVersion == GameClientHello.CurrentProtocolVersion)
+                    writer.WriteInt64(value.LastReceivedSequence);
             }
             return writer.ToArray();
         }
@@ -54,6 +61,12 @@ namespace Lakona.Game.Abstractions
             if (reader.HasRemaining)
             {
                 value.ResumeTicket = reader.ReadString();
+                ValidateRequiredString(value.ResumeTicket, nameof(value.ResumeTicket));
+                if (value.ProtocolVersion == GameClientHello.CurrentProtocolVersion)
+                {
+                    value.LastReceivedSequence = reader.ReadInt64();
+                    ValidateNonNegative(value.LastReceivedSequence, nameof(value.LastReceivedSequence));
+                }
             }
 
             ValidatePositiveProtocolVersion(value.ProtocolVersion);
@@ -80,7 +93,7 @@ namespace Lakona.Game.Abstractions
             var writer = CreateWriter(GameServerHelloKind);
             writer.WriteInt32(value.SelectedProtocolVersion);
             writer.WriteBool(reliablePush.Enabled);
-            writer.WriteBool(reliablePush.AckRequired);
+            if (value.SelectedProtocolVersion == 1) writer.WriteBool(reliablePush.AckRequired);
             writer.WriteInt64(sessionResume.Window.Ticks);
             writer.WriteInt64(heartbeat.Interval.Ticks);
             writer.WriteInt64(heartbeat.Timeout.Ticks);
@@ -92,13 +105,14 @@ namespace Lakona.Game.Abstractions
         public static GameServerHello DecodeGameServerHello(ReadOnlyMemory<byte> payload)
         {
             var reader = CreateReader(payload, GameServerHelloKind);
+            var version = reader.ReadInt32();
             var value = new GameServerHello
             {
-                SelectedProtocolVersion = reader.ReadInt32(),
+                SelectedProtocolVersion = version,
                 ReliablePush = new ReliablePushHandshakeSettings
                 {
                     Enabled = reader.ReadBool(),
-                    AckRequired = reader.ReadBool(),
+                    AckRequired = version == 1 && reader.ReadBool(),
                 },
                 SessionResume = new GameSessionResumeHandshakeSettings
                 {
@@ -218,28 +232,6 @@ namespace Lakona.Game.Abstractions
             return value;
         }
 
-        public static byte[] EncodeReliablePushAckRequest(ReliablePushAckRequest value)
-        {
-            ValidateRequiredString(value.SessionId, nameof(value.SessionId));
-            ValidatePositiveSequence(value.Sequence.Value);
-
-            var writer = CreateWriter(ReliablePushAckRequestKind);
-            writer.WriteString(value.SessionId);
-            writer.WriteInt64(value.Sequence.Value);
-            return writer.ToArray();
-        }
-
-        public static ReliablePushAckRequest DecodeReliablePushAckRequest(ReadOnlyMemory<byte> payload)
-        {
-            var reader = CreateReader(payload, ReliablePushAckRequestKind);
-            var sessionId = reader.ReadString();
-            var sequence = reader.ReadInt64();
-            ValidateRequiredString(sessionId, nameof(sessionId));
-            ValidatePositiveSequence(sequence);
-            reader.EnsureEnd();
-            return new ReliablePushAckRequest(sessionId!, ReliablePushSequence.From(sequence));
-        }
-
         public static byte[] EncodeReliablePushMetadata(ReliablePushMetadata value)
         {
             ValidateRequiredString(value.SessionId, nameof(value.SessionId));
@@ -267,29 +259,6 @@ namespace Lakona.Game.Abstractions
                 sessionId!,
                 ReliablePushSequence.From(sequence),
                 kind!);
-        }
-
-        public static byte[] EncodeReliablePushAckOutcome(ReliablePushAckOutcome value)
-        {
-            ValidateEnum(value.Status, nameof(value.Status));
-            ValidateNonNegative(value.Sequence, nameof(value.Sequence));
-
-            var writer = CreateWriter(ReliablePushAckOutcomeKind);
-            writer.WriteInt32((int)value.Status);
-            writer.WriteInt64(value.Sequence);
-            writer.WriteString(value.Reason);
-            return writer.ToArray();
-        }
-
-        public static ReliablePushAckOutcome DecodeReliablePushAckOutcome(ReadOnlyMemory<byte> payload)
-        {
-            var reader = CreateReader(payload, ReliablePushAckOutcomeKind);
-            var status = reader.ReadEnum<ReliablePushAckStatus>();
-            var sequence = reader.ReadInt64();
-            var reason = reader.ReadString();
-            ValidateNonNegative(sequence, nameof(sequence));
-            reader.EnsureEnd();
-            return new ReliablePushAckOutcome(status, sequence, reason);
         }
 
         public static byte[] EncodeSessionTerminationNotice(SessionTerminationNotice value)
@@ -365,7 +334,7 @@ namespace Lakona.Game.Abstractions
         {
             if (value <= 0)
             {
-                throw new InvalidOperationException("Reliable push ack request sequence must be positive.");
+                throw new InvalidOperationException("Reliable push sequence must be positive.");
             }
         }
 

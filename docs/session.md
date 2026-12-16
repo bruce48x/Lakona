@@ -323,7 +323,7 @@ because another session for the same owner may already exist.
 
 These notifications are independent of the reliable push setting: session
 recovery exists with or without reliable delivery. Replay completion means
-the replay send step completed, not that all messages were acknowledged. A
+the gateway finished sending the missing suffix. A
 resumed handler may send new notifications after that step. Callback failures
 are logged and contained; they do not roll back recovery or automatically retry.
 A disconnected replacement that never reaches the recovery heartbeat produces
@@ -349,9 +349,12 @@ to presence, room, matchmaking, or other business cleanup.
 No business RPC dispatch occurs before `ClientHello` / `ServerHello`
 completes. Handshake failure rejects the connection before user hotfix service
 code runs. `ServerHello` reports the selected protocol version plus
-server-owned reliable-push and heartbeat policies. The reliable-push handshake
-policy is limited to whether reliable push is enabled and whether client acks
-are required.
+server-owned reliable-push and heartbeat policies. Game handshake v2 reports
+whether reliable push is enabled. A ticketed v2 `ClientHello` appends the
+nonnegative 64-bit `LastReceivedSequence` after the ticket. An initial hello
+omits the cursor. The v2 reply omits the legacy push ACK flag. Reliable
+endpoints reject v1. Best-effort endpoints still accept v1 and reply in
+the original format. The RPC envelope remains v1.
 
 Every game endpoint owns a finite active-connection budget and a smaller
 pending-handshake budget. RPC hosting performs the atomic active-connection
@@ -403,8 +406,8 @@ used for node-to-node cluster, notification-relay, and remote Actor payloads.
 
 `LakonaInternalCodec` is the framework-owned v1 payload codec for
 Lakona.Game control messages. It covers `GameClientHello`, `GameServerHello`,
-`GameHeartbeatRequest`, `GameHeartbeatReply`, `ReliablePushAckRequest`,
-`ReliablePushAckOutcome`, and `SessionTerminationNotice`. New Lakona.Game
+`GameHeartbeatRequest`, `GameHeartbeatReply`, `GameSessionEstablished`,
+`ReliablePushMetadata` and `SessionTerminationNotice`. New Lakona.Game
 framework-internal payloads must add an explicit codec kind and layout instead
 of routing DTOs through endpoint `IRpcSerializer`.
 
@@ -428,7 +431,7 @@ outside that reserved range.
 Business RPC before a completed handshake is rejected with a structured
 `HandshakeRequired` failure. The framework handshake negotiates the protocol
 and server-owned delivery, heartbeat, and recovery policies. During recovery,
-the generated Game client presents an opaque resume ticket, and the server
+the generated Game client presents a ticket and receive cursor. The server
 reports whether the existing session can resume.
 
 Endpoint transport, endpoint serializer,
@@ -444,10 +447,9 @@ Game heartbeat is a framework RPC, not a business service method. Generated
 The heartbeat request does not carry the full `GameSessionKey` owner identity.
 After the generated client starts a framework session, heartbeat carries the
 client's `SessionId`. The server treats heartbeats
-without session identity as connection-only heartbeats and only replays pending
-reliable push records after the client reports the matching active session. This
-upgrade is automatic; business code should not start a second session heartbeat
-loop.
+without session identity as connection-only heartbeats. Only a matching
+session identity on a binding with a replay hold triggers replay. Generated
+clients own the immediate recovery heartbeat and the periodic loop.
 
 The default heartbeat policy uses a 15 second interval and 45 second timeout
 unless the resolved server policy says otherwise.
@@ -585,21 +587,25 @@ sequenceDiagram
     participant C as generated client
     participant E as same configured endpoint
     participant S as session registry
-    participant O as reliable outbox
+    participant O as gateway replay buffer
 
     C-xE: Heartbeat or connection fails
     Note over C: Calls assigned to the failed generation fail
-    C->>E: Open fresh transport and send opaque ticket
-    E->>S: Validate endpoint identity, ticket, and deadline
+    C->>E: Send ticket and receive cursor on a fresh connection
+    E->>S: Validate endpoint identity, ticket and deadline
+    E->>O: Check cursor coverage on reliable endpoints
     alt Continuity is valid
-        S-->>E: Prepare rebind to new connection generation
-        E-->>C: Recovery accepted
-        C->>E: Reserved establishment acknowledgement
-        E->>S: Commit active binding
-        C->>E: Next framework heartbeat confirms active session
-        E->>O: Replay pending notifications in sequence order
-        O-->>C: Send retained reliable notifications
-        O->>S: Open live delivery for this committed connection
+        E->>S: Commit replacement binding with replay hold if reliable
+        E-->>C: Recovery handshake accepted
+        C->>E: Immediate heartbeat confirms the session
+        E->>O: Recheck coverage under the delivery lock
+        alt Complete suffix available
+            O-->>C: Send missing notifications in order
+            O->>S: Open live delivery for this binding
+            E-->>C: Heartbeat OK
+        else History moved past cursor
+            E-->>C: StateRefreshRequired
+        end
     else Attempt is retryable before deadline
         E-->>C: Retryable transport or handshake failure
         Note over C,E: Retry with bounded backoff and a fresh transport
@@ -802,7 +808,7 @@ Lakona mechanisms for the pattern:
 | Agent per-player state | actor runtime with per-player `ActorId` |
 | Reconnect to the owning Gate | endpoint-scoped ticket in the framework handshake |
 | Realtime channel | KCP endpoint plus separate `GameSessionKey` |
-| Reliable delivery | reliable push outbox/inbox |
+| Reliable delivery | gateway replay buffer and client inbox |
 | Server-initiated disconnect | `ILakonaGameServer.TerminateSessionAsync` |
 
 ## Server-Initiated Termination
@@ -859,7 +865,7 @@ After that commit, best-effort notification, connection close, and lifecycle
 publication run under framework-owned cleanup cancellation so caller
 cancellation cannot leave a terminal Session attached to an open connection.
 The captured connection is closed before termination lifecycle handlers run;
-outbox cleanup waiting for an in-flight send cannot delay the close that unblocks
+replay buffer cleanup waiting for an in-flight send cannot delay the close that unblocks
 it. `TerminateSessionAsync` still awaits the handlers and their cleanup before
 returning. `NotifyTimeout` bounds the notification attempt, not arbitrary
 business lifecycle cleanup.
@@ -917,9 +923,8 @@ exposed RPC-service set. Presenting it to another endpoint returns `StateLost`.
 
 Reliable push is an explicit endpoint policy. Business code publishes through
 the same notification API whether reliability is enabled or disabled. When
-enabled, the framework owns sequence assignment, ack handling, replay, pending
-limits, and route lookup. When disabled, the same accepted publication is sent
-as a background best-effort notification with no ack and no replay.
+enabled, the gateway sequences notifications and keeps a rolling replay
+history. Disabled endpoints send best-effort callbacks without replay.
 
 ```mermaid
 flowchart LR
@@ -929,142 +934,89 @@ flowchart LR
     A --> L["Resolve exact session gateway"]
     L --> G["Gateway encoded by SessionId"]
     G --> R{"Reliable push enabled?"}
-    R -- "No" --> P["Best-effort callback send<br/>no ACK or replay"]
-    R -- "Yes" --> O["Assign sequence<br/>retain in gateway outbox"]
-    O --> P2["Typed callback send"]
-    P2 --> C["Client"]
-    C -->|"cumulative ACK"| O
+    R -- "No" --> P["Best-effort callback send"]
+    R -- "Yes" --> O["Assign next session sequence"]
+    O --> H["Keep bounded history"]
+    O --> P2["Send if live delivery is open"]
+    P2 --> C["Client receive queue"]
+    C -. "cursor on resume only" .-> H
 
     F["Remote business node"] -.->|"relays unsequenced intent only"| G
 ```
 
-The exact gateway encoded in the framework-created `SessionId` is the only node that assigns
-reliable-push sequences, retains pending records, accepts acknowledgements, and
-replays records for that session id. A remote business node relays an
-unsequenced notification intent to that gateway; it does not create a local
-outbox record or attach authoritative reliable-push metadata. The route owner
-adds the notification to its outbox before dispatching it through the locally
-bound callback.
-
-If the locator is stale, its exact gateway is absent, or the local session no
-longer exists, the
-background delivery attempt ends without creating an outbox record on the
-calling node. That asynchronous route failure is written through framework
-diagnostics; it is not returned to business code after admission. The built-in
-in-memory outbox is not migrated when an owner process fails or session route
-ownership moves to another node. Pending notifications may therefore be lost
-during owner failure. Cross-owner session and pending-push recovery is not
-provided by the framework's public extension contracts; replacing a storage
-implementation alone does not establish that recovery protocol.
+Only the gateway encoded in the framework-created `SessionId` assigns
+reliable sequences, retains encoded commands and replays them. A remote
+producer relays unsequenced intent to that exact gateway. If the locator is
+stale or the owner or session is gone, the background attempt fails and the
+framework records the failure. The calling node cannot create replay history
+for another gateway. Cross-owner recovery requires more than shared storage.
 
 The public keys and defaults belong to
 [Configuration](./configuration.md#session-resume) and
 [endpoint configuration](./configuration.md#endpoints).
 
-Only an endpoint with reliable push enabled receives sequencing,
-acknowledgement, and replay. The configured resume window is negotiated during
-handshake and is enforced by an exact disconnect deadline.
-Capacity overflow or a client sequence gap returns `StateRefreshRequired`
-instead of silently applying a partial stream.
+### Live delivery and replay history
 
-At the pending-record or retained-byte limit, the next publication fails and permanently marks that
-session's reliable stream as continuity-lost. A later cumulative ACK may remove
-pending records but cannot restore the rejected notification or clear this
-state. Further publications fail and replay remains blocked; recovery requires
-fresh session establishment and authoritative business-state refresh. The
-publication status remains `Failed` (and a publication-dependent RPC fails),
-while handshake recovery reports `StateRefreshRequired`.
+The gateway serializes publication and replay for each Game Session.
+Sequences start at 1. The retention limits bound the most recent contiguous
+suffix. An old record can leave history without interrupting live sends,
+failing the publishing RPC or invalidating the active session. Even a record
+too large for history gets a sequence and a live delivery attempt. A failed
+live write closes the affected connection so recovery can account for the
+missing sequence.
 
-```mermaid
-sequenceDiagram
-    participant O as gateway outbox
-    participant C as client receive queue
-    participant A as client ACK pump
+For example, a long RPC can publish 1,800 changes as the producer queue
+drains. With a 256-record history and enough byte capacity, the gateway
+retains 1,545 through 1,800. Cursor 1,544 can recover all 256. Cursor 1,800
+needs no replay. Cursor 1,543 is missing one record beyond the window.
 
-    Note over O: Rebind holds newer live notifications
-    O->>C: Replay next pending sequence
-    alt Duplicate sequence
-        C->>A: Keep highest contiguous sequence
-    else Exact next sequence
-        C->>C: Admit message and advance receive cursor
-        C->>A: Submit cumulative receipt ACK
-        Note over C: Business dispatch does not wait for ACK or vice versa
-    else Gap detected
-        C-->>O: StateRefreshRequired
-        Note over C,O: Do not apply or acknowledge across the gap
-    end
-    A->>O: One cumulative ACK RPC at a time
-    O->>O: Remove acknowledged pending records
-    Note over O,C: After replay drains, release held live notifications in order
-```
+The producer queue has its own limits. A tight loop can still receive
+`Backpressure` before sequencing. Check admission on every call. Combine
+replaceable state changes into a snapshot or pace bounded batches. Preserve
+events that must survive process loss in authoritative storage.
 
-Reliable receipt order is contiguous per Game Session id. A
-duplicate is acknowledged without another queue admission; the exact next
-sequence is enqueued and acknowledged; a later sequence across a gap is neither
-enqueued nor acknowledged, and the session remains poisoned until a new
-validated session starts with a new id. After rebind, the owner serializes the
-recovery heartbeat and live publications for that session. A publication that
-goes first while replay is pending is retained and included in the replay.
-A publication that follows a successful replay can send immediately.
+### Recovery decision
 
-The heartbeat opens live delivery and business request admission after every
-pending send succeeds on its connection. An empty outbox can open immediately.
-The registry verifies the committed connection when it opens the gate. A failed
-or canceled send leaves the gate closed for a later heartbeat. A heartbeat from
-a superseded connection cannot release the new connection's gate.
+The client supplies its highest contiguous receive cursor with its ticket.
+After resolving the ticket, the gateway checks coverage. Given the latest
+assigned sequence `last` and a contiguous retained suffix of `count` records,
+replay is possible exactly when `last - count <= cursor <= last`. A new
+stream accepts only zero. The cursor cannot grant access, remove records
+or change another connection's cursor.
 
-Acknowledgement confirms successful client queue admission, not business
-completion. The client advances `LastReceivedSequence` after admission and
-serializes cursor saving before cumulative ACK submission. Business callbacks
-enter in frame order and may interleave after an incomplete await. Handler
-failure does not rewind the receive cursor or trigger replay. Once acknowledged,
-a message may be removed by the server even if the client exits before executing
-it. There is no persistent client payload inbox or exactly-once business promise.
-Default cursor storage remains in-memory.
+The owner checks coverage before rebinding and again under the session
+delivery lock on the immediate recovery heartbeat. Publications between
+these checks can move the floor. A gap returns `StateRefreshRequired` without
+sending a partial suffix. The generated client enters `RefreshRequired`,
+reports `Disconnected` and requires a fresh session and authoritative state.
 
-If saving the cursor fails, the client retries on the same connection after a
-short delay, even when no more notifications arrive. Each save gets at most
-three attempts. A retry can save the highest contiguous sequence already in
-the queue and submit one cumulative ACK covering those messages. For example,
-if saving sequence 1 failed while sequences 2 through 4 arrived, saving 4
-successfully permits ACK 4.
+On success the gateway pins and sends every retained sequence above the
+cursor in order. It opens live delivery only after all sends succeed and
+an atomic check confirms the same connection still owns the binding. An
+empty replay uses the same barrier. A canceled or failed replay leaves the
+hold in place. Ordinary heartbeats never replay history.
 
-If all attempts fail, the session moves to `ConnectionFailed` with
-`Snapshot.Failure.Kind` set to `ReliablePushCursorSaveFailed`. The generated
-client reports the storage error and enters the `Disconnected` connection state.
-On a transport reconnect that resumes the same Game Session, the client keeps
-its in-memory receive cursor. Replayed messages already admitted to that queue
-can be acknowledged on the replacement connection after a successful save.
-Only newly received sequences enter the queue.
+### Client receipt and application state
 
-Receive admission waits for framework session initialization when an earlier
-session-establishment notification is still initializing the client. It does not
-wait for business handlers. Cursor persistence and ACK work use a separate path;
-stale connection cancellation and current-session and connection-generation
-checks prevent late confirmation from reviving an old connection's
-acknowledgement state.
+The client waits for framework session initialization, suppresses duplicates
+and admits the exact next sequence. It advances `LastReceivedSequence` only
+after queue admission. A gap stops admission and requires a refresh. The
+cursor records receipt. Handlers start in frame order and can interleave
+after an incomplete await. Handler failure does not rewind the cursor.
+Forced shutdown that discards queued notifications also requires a refresh.
+The client has no durable payload inbox or exactly-once business guarantee.
 
-The client never waits for a reliable-push acknowledgement from inside the
-notification callback on the same RPC Session; doing so could deadlock replay
-against the framework request that is producing it. Instead, one client-owned
-acknowledgement pump sends at most one ACK RPC at a time. ACKs are cumulative,
-so while one call is in flight the pump retains only the highest contiguous
-Reliable Sequence for the current Game Session and connection generation.
-Receipt tasks can accumulate while a custom cursor store is slow. They share
-one serialized save path. Each task checks the highest contiguous receive
-sequence when its turn starts. If that sequence is already saved, the task
-can submit its cumulative ACK immediately.
+The client keeps its in-memory cursor across transport replacements for
+the same Game Session. The default cursor store is in memory. A custom store
+receives serialized writes, with up to three attempts and a short delay
+between attempts. A retry may cover later contiguous admissions. Persistent
+failure sets `Snapshot.Failure.Kind` to `ReliablePushCursorSaveFailed`, moves
+the session to `ConnectionFailed` and reports the storage error through
+`Disconnected`. Generation checks fence late completions from retired
+connections. No push acknowledgement RPC is sent.
 
-The acknowledgement pump uses the negotiated heartbeat timeout as its internal
-call deadline. Client disposal cancels and waits for the pump, connection
-replacement cancels the previous generation, and a late outcome may update
-session state only when its Game Session and connection generation are still
-current. Failed or rejected ACKs discard that generation's pending high-water
-mark; replay on a valid recovered RPC Session drives acknowledgement again.
-These are framework lifecycle rules and do not introduce public ACK queue,
-concurrency, or timeout configuration.
 
-The built-in registry and outbox are process-local. Seamless built-in session
+The built-in registry and replay history are process-local. Seamless built-in session
 recovery therefore requires gateway affinity. Owner restart or reconnecting to
 another gateway returns `StateLost`; built-in recovery does not redirect or
 pretend that lost pending state was replayed.
@@ -1073,7 +1025,7 @@ After state loss, the application must re-establish business state from its
 authoritative data through the normal authentication and session establishment
 flow. This creates a new session; it does not continue the lost session's push
 sequence or recover its pending notifications. The resume-ticket store and
-reliable-push outbox are internal implementation contracts. Replacing the public
+replay buffer are internal implementation contracts. Replacing the public
 session registry alone does not persist tickets and pending messages or
 transfer the exact gateway incarnation encoded in the session locator.
 
@@ -1084,13 +1036,9 @@ implementation throws `NotSupportedException`. Heartbeats with no recovery
 hold do not require this operation. The existing `MarkReliableReplayReadyAsync`
 method remains available to its callers.
 
-Business services must not expose reliable-push ack RPC methods, and
-`ILakonaGameServer` must not expose reliable-push publish, replay, or ack
-methods. Ack messages and replay bookkeeping are framework-owned protocol and
-runtime behavior; replay support, pending limits, and delivery bookkeeping are
-not handshake-negotiated client settings. The server reports only the
-reliable-push enabled/ack-required policy in `ServerHello`; clients follow the
-handshake and lost-state outcomes rather than selecting server-side storage.
+Business services and `ILakonaGameServer` do not expose replay controls.
+The server owns retention limits. The client follows the selected endpoint
+policy and recovery outcomes.
 
 Business notification APIs should express the intended session target and let
 the framework resolve delivery:
@@ -1127,10 +1075,10 @@ means only local bounded-queue admission; actual callback delivery remains
 asynchronous framework work.
 
 `Accepted` therefore remains a local admission result. Delivery, owner lookup,
-reliable outbox creation, callback availability, and transport failure may all
+replay record creation, callback availability, and transport failure may all
 occur after it returns. Request-associated delivery is checked by the response
 publication barrier before that RPC completes. Detached publication reports
-later failures through diagnostics. Process-local queue or outbox state can
+later failures through diagnostics. Process-local queue or replay history can
 still disappear with a failed process; admission is not durable delivery.
 
 Do not change the default generated notification methods to return
@@ -1160,8 +1108,8 @@ must be confirmed by Room fan-out measurements and never becomes unbounded.
 A single command above the batch byte threshold is flushed alone, subject to the
 final RPC envelope limit. Encoded notifications and remote batches additionally
 reserve per-session and process byte budgets until actual delivery completes.
-The reliable Outbox separately reserves retained bytes until ACK/removal and the
-last active delivery or replay releases the record. See the byte budget defaults
+The replay buffer accounts for retained bytes until eviction or removal and
+the last active delivery or replay releases the record. See the byte budget defaults
 and accounting scope in [Configuration](configuration.md#notifications).
 Local-owner delivery does not wait for the remote batch window. Short-lived
 per-session drains preserve FIFO. A fixed session-affine worker pool is not
@@ -1199,7 +1147,7 @@ payload into command-owned bytes. The gateway validates the profile before
 retaining the command and when delivering it. The generated callback proxy
 checks the service and method and forwards those bytes through the RPC channel.
 Replay reuses the original payload. The gateway supplies the reliable sequence
-and ACK metadata separately. Local best-effort publication uses typed dispatch
+and session metadata separately. Local best-effort publication uses typed dispatch
 directly on the live endpoint.
 
 On a remote cache miss the publishing node looks up the committed profile on
@@ -1243,10 +1191,12 @@ explicitly. Detached work after scope closure is outside this guarantee.
 Each notification queue work item reports delivery completion, including remote
 owner replies, failure, and shutdown. The response barrier waits these captured
 items, not for the entire session queue to become idle, and never waits for client
-business processing or ACK. Publication failures map to an RPC error.
+business processing. A publication failure after the handler returns has its
+own log entry and sanitized `InternalError` message. The operation may already
+have completed. The framework never automatically retries the RPC.
 
 A publication admitted ahead of replay while the hold is active returns
-`Retained`. The outbox owns the record for replay. This result also crosses the
+`Retained`. The rolling history holds the record for replay. This result also crosses the
 remote batch protocol and cannot satisfy the response barrier. Business request
 admission rejects `ReliableReplayPending` while framework recovery traffic remains enabled.
 Generated clients complete an immediate recovery heartbeat before marking the

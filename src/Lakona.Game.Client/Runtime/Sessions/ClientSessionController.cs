@@ -14,7 +14,18 @@ namespace Lakona.Game.Client.Sessions
             Snapshot = new ClientSessionSnapshot(ClientSessionPhase.SignedOut, null, 0);
         }
 
-        public ClientSessionSnapshot Snapshot { get; private set; }
+        private ClientSessionSnapshot _snapshot;
+        public ClientSessionSnapshot Snapshot
+        {
+            get
+            {
+                var snapshot = _snapshot;
+                return snapshot.SessionId is null ? snapshot : new ClientSessionSnapshot(
+                    snapshot.Phase, snapshot.SessionId, _reliablePushInbox.LastReceivedSequence,
+                    snapshot.Termination, snapshot.Failure);
+            }
+            private set => _snapshot = value;
+        }
 
         public void MarkConnecting()
         {
@@ -80,27 +91,10 @@ namespace Lakona.Game.Client.Sessions
             }
         }
 
-        public void ApplyAckOutcome(ReliablePushAckOutcome outcome)
+        public void MarkRefreshRequired()
         {
-            if (IsTerminalPhase(Snapshot.Phase))
-            {
-                return;
-            }
-
-            switch (outcome.Status)
-            {
-                case ReliablePushAckStatus.Accepted:
-                case ReliablePushAckStatus.Duplicate:
-                    SetPhase(Snapshot.Phase);
-                    break;
-                case ReliablePushAckStatus.StateRefreshRequired:
-                    SetPhase(ClientSessionPhase.RefreshRequired);
-                    break;
-                case ReliablePushAckStatus.StateLost:
-                case ReliablePushAckStatus.SessionMismatch:
-                    MarkStateLost();
-                    break;
-            }
+            if (!IsTerminalPhase(Snapshot.Phase))
+                SetPhase(ClientSessionPhase.RefreshRequired);
         }
 
         public void ApplySessionTerminationNotice(SessionTerminationNotice notice)
@@ -143,7 +137,8 @@ namespace Lakona.Game.Client.Sessions
 
         private static bool IsTerminalPhase(ClientSessionPhase phase)
         {
-            return phase is ClientSessionPhase.StateLost
+            return phase is ClientSessionPhase.RefreshRequired
+                or ClientSessionPhase.StateLost
                 or ClientSessionPhase.Terminated
                 or ClientSessionPhase.ConnectionFailed;
         }

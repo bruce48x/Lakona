@@ -10,13 +10,14 @@ internal sealed class GameConnectionDeliveryPolicyRegistry
         Set(connectionId, reliablePush, "legacy");
     }
 
-    public void Set(string connectionId, bool reliablePush, string endpointScope, string? serializerProfile = null)
+    public void Set(string connectionId, bool reliablePush, string endpointScope, string? serializerProfile = null,
+        long lastReceivedSequence = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(endpointScope);
         lock (gate)
         {
-            policies[connectionId] = new DeliveryPolicy(reliablePush, endpointScope, serializerProfile);
+            policies[connectionId] = new DeliveryPolicy(reliablePush, endpointScope, serializerProfile, lastReceivedSequence);
         }
     }
 
@@ -38,7 +39,7 @@ internal sealed class GameConnectionDeliveryPolicyRegistry
         }
     }
 
-    internal sealed record DeliveryPolicy(bool ReliablePush, string EndpointScope, string? SerializerProfile)
+    internal sealed record DeliveryPolicy(bool ReliablePush, string EndpointScope, string? SerializerProfile, long LastReceivedSequence = 0)
     {
         internal static readonly DeliveryPolicy Legacy = new(false, "legacy", null);
     }

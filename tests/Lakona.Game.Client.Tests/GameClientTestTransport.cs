@@ -25,7 +25,8 @@ internal sealed class GameClientTestTransport : ITransport
     public Channel<GameHeartbeatStatus> HeartbeatReplies { get; } = Channel.CreateUnbounded<GameHeartbeatStatus>();
     public TaskCompletionSource BusinessEntered { get; } = Signal();
     public TaskCompletionSource EstablishedAcknowledged { get; } = Signal();
-    public Channel<ReliablePushAckRequest> ReliableAcknowledgements { get; } = Channel.CreateUnbounded<ReliablePushAckRequest>();
+    private int _legacyPushAcks;
+    public int LegacyPushAcks => Volatile.Read(ref _legacyPushAcks);
     public TaskCompletionSource Disposed { get; } = Signal();
     public TaskCompletionSource? ConnectRelease { get; init; }
     public TaskCompletionSource? HandshakeRelease { get; init; }
@@ -47,7 +48,7 @@ internal sealed class GameClientTestTransport : ITransport
     public bool IsConnected { get; private set; }
     public int DisposeCount { get; private set; }
     public GameClientHello? Hello { get; private set; }
-    public int ProtocolVersion { get; init; } = 1;
+    public int ProtocolVersion { get; init; } = GameClientHello.CurrentProtocolVersion;
 
     public static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -75,6 +76,7 @@ internal sealed class GameClientTestTransport : ITransport
             payload = LakonaInternalCodec.EncodeGameServerHello(new GameServerHello
             {
                 SelectedProtocolVersion = ProtocolVersion,
+                ReliablePush = new ReliablePushHandshakeSettings { Enabled = true },
                 SessionResume = new GameSessionResumeHandshakeSettings { Window = ResumeWindow },
                 Heartbeat = new GameHeartbeatHandshakeSettings
                 {
@@ -109,10 +111,10 @@ internal sealed class GameClientTestTransport : ITransport
             EstablishedAcknowledged.TrySetResult();
             payload = Array.Empty<byte>();
         }
-        else if (request.ServiceId == GameReliablePushRpcIds.ServiceId && request.MethodId == GameReliablePushRpcIds.AckMethodId)
+        else if (request.ServiceId == 0 && request.MethodId == 3)
         {
-            ReliableAcknowledgements.Writer.TryWrite(LakonaInternalCodec.DecodeReliablePushAckRequest(request.Payload.Memory));
-            payload = LakonaInternalCodec.EncodeReliablePushAckOutcome(ReliablePushAckOutcome.Accepted());
+            Interlocked.Increment(ref _legacyPushAcks);
+            throw new InvalidOperationException("Unexpected legacy reliable push ACK.");
         }
         else
         {

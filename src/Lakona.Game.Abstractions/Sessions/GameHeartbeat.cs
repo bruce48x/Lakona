@@ -18,5 +18,6 @@ public enum GameHeartbeatStatus
 {
     Ok,
     StateLost,
-    Terminated
+    Terminated,
+    StateRefreshRequired
 }

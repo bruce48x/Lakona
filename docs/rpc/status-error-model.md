@@ -25,10 +25,13 @@ Application outcomes such as login failure, insufficient inventory space, room n
 : No handler was found for the requested `serviceId:methodId`. Clients should usually not retry. This usually indicates client/server version mismatch, deployment drift, or missing service registration.
 
 `InternalError` (`2`)
-: The server failed internally while processing the request. This includes an
-unexpected request-gate exception, a handler exception, or an invalid framework
+: The server failed internally while processing the request. This includes a
+request-gate exception, a handler exception, a publication failure, or an invalid framework
 response such as an uninitialized internal result. The server logs the full exception and failure phase.
 The client receives a stable sanitized message through `RpcException`.
+A publication failure after a handler returns reports
+`RPC notification publication failed. The operation may have completed.`
+The client must reconcile state before retrying a non-idempotent operation.
 
 `Overloaded` (`3`)
 : The server cannot currently accept the request, such as when a session request queue is full. Clients may apply application-owned backoff or retry only when the operation is safe to retry. The framework must not automatically retry RPC calls because it cannot know method idempotency.

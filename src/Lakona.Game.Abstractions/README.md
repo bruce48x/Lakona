@@ -5,8 +5,8 @@
 Current shared types include:
 
 - `ReliablePushSequence`
-- `ReliablePushAckStatus`
-- `ReliablePushAckOutcome`
+- `ReliablePushMetadata`
+- `GameSessionRecoveryStatus`
 - `SessionTerminationNotice`
 - `SessionTerminationReason`
 

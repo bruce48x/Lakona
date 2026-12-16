@@ -166,7 +166,7 @@ The endpoint's effect on Game Session recovery is defined in
 [Session Lifecycle](./session.md#reliable-push-and-resume).
 
 `ReliablePush` is an explicit endpoint opt-in. It defaults to `false`; only
-`"ReliablePush": true` retains unacknowledged callback commands for replay
+`"ReliablePush": true` retains a bounded history of callback commands for replay
 across RPC connections. Transport choice does not imply this policy.
 
 `ConnectionLimits` bounds the RPC Sessions owned by that endpoint:
@@ -251,7 +251,7 @@ semantics. These settings do not configure cluster membership heartbeats.
 `Lakona:Sessions:ResumeWindowSeconds` controls how long a disconnected Game
 Session may resume and defaults to 60 seconds. The server captures an exact
 deadline at disconnect and sends the effective window in `GameServerHello`.
-The same window bounds pending reliable callbacks, client-session route
+The same window bounds offline replay eligibility, client-session route
 availability, and retained terminal recovery outcomes. Cleanup interval only
 controls physical scanning and cannot extend an exact recovery deadline.
 
@@ -265,15 +265,19 @@ exists, the generated client retries the same endpoint within this window using
 a framework-only opaque ticket. `ReliablePush` only selects whether callback
 commands produced during the interruption are retained and replayed.
 
-`Lakona:ReliablePush:MaxPendingPerSession` defaults to 256. The Outbox also
-bounds retained encoded bytes with `MaxPendingBytesPerSession` (134217728,
-128 MiB) and `MaxPendingBytesPerProcess` (536870912, 512 MiB). All byte limits
-must be positive. Exhausting any Outbox budget marks the publishing session
-`StateRefreshRequired`; Lakona never drops an old prefix and claims replay is
-complete. Reservations include publications waiting for the session's delivery
-lock; cancellation before record creation releases that reservation without
-assigning a sequence. ACK and session removal release retained budgets; active
-delivery or replay continues to reserve bytes until it releases the payload.
+`Lakona:ReliablePush:MaxPendingPerSession` bounds the number of recent
+records retained per Game Session and defaults to 256.
+`MaxPendingBytesPerSession` defaults to 134217728 (128 MiB) and
+`MaxPendingBytesPerProcess` to 536870912 (512 MiB). All limits must be
+positive. These legacy key names now describe replay history. The process
+budget is shared across streams.
+
+A full window evicts the oldest records first. Active delivery and replay
+keep their bytes charged until they finish. When a new record cannot fit,
+the gateway advances that stream's replay floor and still attempts live
+delivery. A reconnect that needs an unavailable sequence receives
+`StateRefreshRequired`. The [producer queue](#notifications) has separate
+admission limits. Enlarging replay history does not relieve backpressure.
 
 ## Hotfix Development Reload
 

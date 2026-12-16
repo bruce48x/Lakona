@@ -107,17 +107,14 @@ namespace Lakona.Game.Client.ReliablePush
         // Only its success, never business completion, advances the receive cursor.
         public ValueTask<ReliablePushProcessResult> ReceiveAsync(
             ReliablePushMetadata metadata, Action enqueue,
-            Func<ReliablePushAckRequest, CancellationToken, ValueTask<ReliablePushAckOutcome>> acknowledgeAsync,
             CancellationToken cancellationToken = default) =>
-            ObserveManualReceiptAsync(ReceiveCoreAsync(metadata, enqueue, acknowledgeAsync, cancellationToken));
+            ObserveManualReceiptAsync(ReceiveCoreAsync(metadata, enqueue, cancellationToken));
 
         internal ValueTask<ReliablePushProcessResult> ReceiveCoreAsync(
             ReliablePushMetadata metadata, Action enqueue,
-            Func<ReliablePushAckRequest, CancellationToken, ValueTask<ReliablePushAckOutcome>> acknowledgeAsync,
             CancellationToken cancellationToken, int? expectedGeneration = null)
         {
             if (enqueue is null) throw new ArgumentNullException(nameof(enqueue));
-            if (acknowledgeAsync is null) throw new ArgumentNullException(nameof(acknowledgeAsync));
             Task turn;
             int generation;
             ReliablePushApplyDecision decision;
@@ -132,39 +129,32 @@ namespace Lakona.Game.Client.ReliablePush
                 if (_saveFailure is not null)
                     return new ValueTask<ReliablePushProcessResult>(Task.FromException<ReliablePushProcessResult>(_saveFailure));
                 decision = _tracker.Decide(metadata.Sequence.Value);
-                if (decision.ShouldApply)
-                {
-                    enqueue();
-                    _tracker.MarkReceived(metadata.Sequence.Value);
-                }
-                if (!decision.ShouldAck) return new ValueTask<ReliablePushProcessResult>(new ReliablePushProcessResult(decision, null));
+                if (!decision.ShouldApply)
+                    return new ValueTask<ReliablePushProcessResult>(new ReliablePushProcessResult(decision));
+                enqueue();
+                _tracker.MarkReceived(metadata.Sequence.Value);
                 generation = _generation;
                 turn = _commitGate.WaitAsync(cancellationToken);
             }
-            return CommitAsync(turn, generation, metadata.SessionId, decision, acknowledgeAsync, cancellationToken);
+            return CommitAsync(turn, generation, metadata.SessionId, decision, cancellationToken);
         }
 
         private async ValueTask<ReliablePushProcessResult> CommitAsync(Task turn, int generation, string session,
             ReliablePushApplyDecision decision,
-            Func<ReliablePushAckRequest, CancellationToken, ValueTask<ReliablePushAckOutcome>> acknowledgeAsync,
             CancellationToken cancellationToken)
         {
             await turn.ConfigureAwait(false);
             try
             {
-                var sequence = await SaveReceivedSequenceAsync(generation, session, cancellationToken).ConfigureAwait(false);
-                if (!sequence.HasValue) return new ReliablePushProcessResult(decision, null);
-                cancellationToken.ThrowIfCancellationRequested();
-                var ack = await acknowledgeAsync(new ReliablePushAckRequest(session, ReliablePushSequence.From(sequence.Value)),
-                    cancellationToken).ConfigureAwait(false);
-                return new ReliablePushProcessResult(decision, ack);
+                await SaveReceivedSequenceAsync(generation, session, cancellationToken).ConfigureAwait(false);
+                return new ReliablePushProcessResult(decision);
             }
             finally { _commitGate.Release(); }
         }
 
         // Only the holder of _commitGate writes. A retry can cover all contiguous admissions
-        // made during backoff; a duplicate still resubmits its ACK if the wire reply was lost.
-        private async ValueTask<long?> SaveReceivedSequenceAsync(int generation, string session, CancellationToken cancellationToken)
+        // made during backoff. The live receive cursor advances independently of storage.
+        private async ValueTask SaveReceivedSequenceAsync(int generation, string session, CancellationToken cancellationToken)
         {
             for (var attempt = 1; ; attempt++)
             {
@@ -172,10 +162,10 @@ namespace Lakona.Game.Client.ReliablePush
                 long sequence;
                 lock (_gate)
                 {
-                    if (generation != _generation) return null;
+                    if (generation != _generation) return;
                     if (_saveFailure is not null) throw _saveFailure;
                     sequence = _tracker.LastReceivedSequence;
-                    if (sequence <= _savedSequence) return sequence;
+                    if (sequence <= _savedSequence) return;
                 }
                 try
                 {
@@ -186,7 +176,7 @@ namespace Lakona.Game.Client.ReliablePush
                     cancellationToken.ThrowIfCancellationRequested();
                     lock (_gate)
                     {
-                        if (generation != _generation) return null;
+                        if (generation != _generation) return;
                         if (attempt == MaxSaveAttempts)
                         {
                             _saveFailure = new ReliablePushCursorSaveException(error);
@@ -198,31 +188,29 @@ namespace Lakona.Game.Client.ReliablePush
                 }
                 lock (_gate)
                 {
-                    if (generation != _generation) return null;
+                    if (generation != _generation) return;
                     _savedSequence = sequence;
-                    return sequence;
+                    return;
                 }
             }
         }
 
         public ValueTask<ReliablePushProcessResult> ProcessAsync<TPayload>(ReliablePushSequence sequence, TPayload payload,
             Func<TPayload, CancellationToken, ValueTask> applyAsync,
-            Func<ReliablePushAckRequest, CancellationToken, ValueTask<ReliablePushAckOutcome>> acknowledgeAsync,
             CancellationToken cancellationToken = default)
         {
             if (applyAsync is null) throw new ArgumentNullException(nameof(applyAsync));
             return ProcessAsync(new ReliablePushMetadata(EnsureStarted(), sequence, "notification"),
-                ct => applyAsync(payload, ct), acknowledgeAsync, cancellationToken);
+                ct => applyAsync(payload, ct), cancellationToken);
         }
 
         public async ValueTask<ReliablePushProcessResult> ProcessAsync(ReliablePushMetadata metadata,
             Func<CancellationToken, ValueTask> applyAsync,
-            Func<ReliablePushAckRequest, CancellationToken, ValueTask<ReliablePushAckOutcome>> acknowledgeAsync,
             CancellationToken cancellationToken = default)
         {
             if (applyAsync is null) throw new ArgumentNullException(nameof(applyAsync));
             var apply = false;
-            var receipt = ReceiveAsync(metadata, () => apply = true, acknowledgeAsync, cancellationToken);
+            var receipt = ReceiveAsync(metadata, () => apply = true, cancellationToken);
             ReliablePushProcessResult result = default;
             try { if (apply) await applyAsync(cancellationToken); }
             finally { result = await receipt.ConfigureAwait(false); }

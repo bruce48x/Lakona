@@ -34,7 +34,7 @@ namespace Lakona.Game.Client
         private bool _connectStarted;
         private LakonaGameConnectionState _connectionState;
         private bool _apiReady;
-        private ReliablePushCursorSaveException? _cursorSaveFailure;
+        private Exception? _receiptFailure;
         private readonly ILogger _connectionLogger;
         private readonly Queue<(LakonaGameConnectionStateChange Change, Action<LakonaGameConnectionStateChange> Observers)> _stateChanges = new Queue<(LakonaGameConnectionStateChange, Action<LakonaGameConnectionStateChange>)>();
         private bool _stateChangesDispatching;
@@ -123,7 +123,7 @@ namespace Lakona.Game.Client
             {
                 lock (_stateGate)
                 {
-                    if (_cursorSaveFailure is not null) throw _cursorSaveFailure;
+                    if (_receiptFailure is not null) throw _receiptFailure;
                     _core.MarkConnectionFailed(new ClientConnectionFailure(ClientConnectionFailureKind.ConnectFailed, ex.Message));
                 }
                 await DisposeAsync().ConfigureAwait(false);
@@ -170,22 +170,14 @@ namespace Lakona.Game.Client
                     client.SetDispatchSynchronizationContext(_dispatchContext);
                     _bindCallbacks?.Invoke(client);
                     await client.StartAsync(token).ConfigureAwait(false);
-                    var hello = await _core.HandshakeAsync(client, new GameClientHello
-                    {
-                        ProtocolVersion = 1,
-                        ResumeTicket = _core.ResumeTicket
-                    }, token).ConfigureAwait(false);
+                    var hello = await _core.HandshakeAsync(client, _core.CreateHello(), token).ConfigureAwait(false);
                     lock (_stateGate) ThrowIfRecoveryEnded(recovery, token);
                     if (recovering && hello.Recovery.Status != GameSessionRecoveryStatus.Resumed)
-                    {
-                        FailRecovery(recovery!, new GameSessionRecoveryRejectedException(hello.Recovery.Status, hello.Recovery.Reason),
-                            () => _core.ApplyRecoveryRejection(hello.Recovery));
                         throw new GameSessionRecoveryRejectedException(hello.Recovery.Status, hello.Recovery.Reason);
-                    }
                     bool IsCandidate() => candidate && !disconnected && !token.IsCancellationRequested &&
                         (candidateRecovery is null || (ReferenceEquals(_recovery, candidateRecovery) &&
                             !candidateRecovery.Completed && !RecoveryTimeExpired(candidateRecovery)));
-                    _core.BindReliablePush(client, error => HandleCursorSaveFailure(client, IsCandidate, error));
+                    _core.BindReliablePush(client, error => HandleReceiptFailure(client, IsCandidate, error));
                     BindFrameworkNotifications(client, IsCandidate, token);
                     if (recovering)
                         await _core.CompleteRecoveryAsync(client, token).ConfigureAwait(false);
@@ -243,7 +235,7 @@ namespace Lakona.Game.Client
 
         private bool CanApplyFrameworkNotification(RpcClientRuntime client, Func<bool> isCandidate)
         {
-            return _disposal is null && _cursorSaveFailure is null &&
+            return _disposal is null && _receiptFailure is null &&
                 ((ReferenceEquals(_rpcClient, client) && _apiReady) || isCandidate());
         }
 
@@ -283,6 +275,12 @@ namespace Lakona.Game.Client
 
         private void HandleHeartbeatCompleted(RpcClientRuntime source, GameHeartbeatReply? reply, Exception? error)
         {
+            if (reply?.Status == GameHeartbeatStatus.StateRefreshRequired)
+            {
+                HandleReceiptFailure(source, static () => false,
+                    new GameSessionRecoveryRejectedException(GameSessionRecoveryStatus.StateRefreshRequired, reply.Message));
+                return;
+            }
             lock (_stateGate)
             {
                 // Ignore retired outcomes, including replies already queued when recovery began.
@@ -300,12 +298,15 @@ namespace Lakona.Game.Client
             HandleConnectionFailure(source, ex, stopConnection: false);
         }
 
-        private void HandleCursorSaveFailure(RpcClientRuntime source, Func<bool> isCandidate, ReliablePushCursorSaveException error)
+        private void HandleReceiptFailure(RpcClientRuntime source, Func<bool> isCandidate, Exception error)
         {
             lock (_stateGate)
             {
-                if (!CanApplyFrameworkNotification(source, isCandidate) || !_core.TryMarkCursorSaveFailed(error)) return;
-                _cursorSaveFailure = error;
+                if (!CanApplyFrameworkNotification(source, isCandidate)) return;
+                if (error is ReliablePushCursorSaveException saveError && !_core.TryMarkCursorSaveFailed(saveError)) return;
+                if (error is GameSessionRecoveryRejectedException rejection)
+                    _core.ApplyRecoveryRejection(new GameSessionRecoveryHandshakeResult { Status = rejection.Status, Reason = rejection.Message });
+                _receiptFailure = error;
                 _apiReady = false;
                 _dispatcher.ClearCurrent(source);
                 _recovery = null;
@@ -323,7 +324,7 @@ namespace Lakona.Game.Client
                 });
                 _recoveryTask = _recoveryTask is null ? cleanup : Task.WhenAll(_recoveryTask, cleanup);
             }
-            Disconnected?.Invoke(error.InnerException);
+            Disconnected?.Invoke(error.InnerException ?? error);
         }
 
         // Called under _stateGate; only the current, admitted generation may initiate recovery.
@@ -417,8 +418,13 @@ namespace Lakona.Game.Client
                     ExpireRecovery(recovery);
                     return;
                 }
-                catch (GameSessionRecoveryRejectedException)
+                catch (GameSessionRecoveryRejectedException rejection)
                 {
+                    FailRecovery(recovery, rejection, () => _core.ApplyRecoveryRejection(new GameSessionRecoveryHandshakeResult
+                    {
+                        Status = rejection.Status,
+                        Reason = rejection.Message
+                    }));
                     return;
                 }
                 catch
@@ -431,7 +437,7 @@ namespace Lakona.Game.Client
         // Called under _stateGate, including immediately before publishing a replacement.
         private void ThrowIfRecoveryEnded(RecoveryOperation? recovery, CancellationToken token)
         {
-            if (_cursorSaveFailure is not null) throw _cursorSaveFailure;
+            if (_receiptFailure is not null) throw _receiptFailure;
             token.ThrowIfCancellationRequested();
             if (_disposal is not null || (recovery is not null &&
                 (!ReferenceEquals(_recovery, recovery) || recovery.Completed || RecoveryTimeExpired(recovery))))

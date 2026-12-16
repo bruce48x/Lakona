@@ -7,7 +7,10 @@ internal static class ReliablePushDiagnostics
 {
     private static readonly Meter Meter = new(LakonaGameServerTelemetry.ReliablePushMeterName);
 
-    internal static readonly Counter<long> ContinuityLost = Meter.CreateCounter<long>(
+    private static readonly Counter<long> ContinuityLost = Meter.CreateCounter<long>(
         "lakona.game.reliable_push.continuity_lost",
-        description: "Number of reliable-push generations that lost continuity.");
+        description: "Number of reliable push recovery attempts requiring state refresh.");
+
+    internal static void RecordGap(string stage) =>
+        ContinuityLost.Add(1, new KeyValuePair<string, object?>("reason", stage));
 }

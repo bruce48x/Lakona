@@ -278,7 +278,7 @@ public sealed class ClientNotificationDirectRoutingTests
 
         Assert.Equal(ClientNotificationStatus.Accepted,
             await dispatcher.DispatchAsync(command, TestContext.Current.CancellationToken));
-        await runtime.ReplayPendingAsync(new GameSessionKey(command.OwnerKey, command.SessionId), "resumed-connection", TestContext.Current.CancellationToken);
+        await runtime.TryReplayAsync(new GameSessionKey(command.OwnerKey, command.SessionId), "resumed-connection", TestContext.Current.CancellationToken);
 
         Assert.Single(runtime.Published);
         Assert.Single(runtime.Resumed);
@@ -351,12 +351,11 @@ public sealed class ClientNotificationDirectRoutingTests
             return new(ClientNotificationStatus.Accepted);
         }
 
-        public ValueTask ReplayPendingAsync(GameSessionKey session, string connectionId, CancellationToken cancellationToken = default)
+        public ValueTask<bool> TryReplayAsync(GameSessionKey session, string connectionId, CancellationToken cancellationToken = default)
         {
             Resumed.Add(session);
-            return default;
+            return new(true);
         }
-        public ValueTask<ReliablePushAckOutcome> AckAsync(GameSessionKey currentSession, GameSessionKey acknowledgedSession, long sequence, CancellationToken cancellationToken = default) => new(ReliablePushAckOutcome.Accepted());
     }
 
     private interface ITestCallback;

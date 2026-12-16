@@ -32,14 +32,14 @@ _Avoid_: Primary connection, master socket
 
 **Gateway Affinity**:
 The requirement that a reconnecting Control Game Session return to the gateway owner that retains its session and reliable sequence state.
-_Avoid_: Cross-gateway migration, redirect, shared outbox
+_Avoid_: Cross-gateway migration, redirect, shared replay history
 
 **Game Session Resume Window**:
 The server-defined interval after RPC disconnection during which the same Game Session may resume and automatic client recovery may continue.
-_Avoid_: Retry count, outbox retention, route lease
+_Avoid_: Retry count, replay retention, route lease
 
 **Reliable Push**:
-An endpoint-level, explicitly enabled delivery policy that retains unacknowledged callback commands for replay across RPC Sessions bound to the same Game Session.
+An endpoint-level, explicitly enabled delivery policy that retains a bounded history of sequenced callback commands. A reconnect presents a receive cursor and gets the complete missing suffix or a request to refresh state.
 _Avoid_: Transport reliability, KCP retransmission, default notification delivery
 
 **Reliable Sequence**:

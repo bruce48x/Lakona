@@ -95,7 +95,7 @@ public sealed class RpcResponsePipelineTests
             using var response = RpcEnvelopeCodec.DecodeResponse(sent);
             Assert.Equal(expected, response.Status);
             if (expected == RpcStatus.InternalError)
-                Assert.Equal("RPC server failed to process the request.", response.ErrorMessage);
+                Assert.Equal("RPC notification publication failed. The operation may have completed.", response.ErrorMessage);
         }
 
         Assert.Throws<ObjectDisposedException>(() => ownedResponse.Memory);

@@ -12,7 +12,7 @@ namespace Lakona.Game.Client.ReliablePush
         {
             if (sequence <= 0)
             {
-                return new ReliablePushApplyDecision(sequence, shouldApply: true, shouldAck: false, isDuplicate: false);
+                return new ReliablePushApplyDecision(sequence, shouldApply: true, isDuplicate: false);
             }
 
             if (IsContinuityLost)
@@ -20,14 +20,13 @@ namespace Lakona.Game.Client.ReliablePush
                 return new ReliablePushApplyDecision(
                     sequence,
                     shouldApply: false,
-                    shouldAck: false,
                     isDuplicate: false,
                     isGap: true);
             }
 
             if (sequence <= LastReceivedSequence)
             {
-                return new ReliablePushApplyDecision(sequence, shouldApply: false, shouldAck: true, isDuplicate: true);
+                return new ReliablePushApplyDecision(sequence, shouldApply: false, isDuplicate: true);
             }
 
             if (sequence != LastReceivedSequence + 1)
@@ -36,12 +35,11 @@ namespace Lakona.Game.Client.ReliablePush
                 return new ReliablePushApplyDecision(
                     sequence,
                     shouldApply: false,
-                    shouldAck: false,
                     isDuplicate: false,
                     isGap: true);
             }
 
-            return new ReliablePushApplyDecision(sequence, shouldApply: true, shouldAck: true, isDuplicate: false);
+            return new ReliablePushApplyDecision(sequence, shouldApply: true, isDuplicate: false);
         }
 
         public void MarkReceived(long sequence)

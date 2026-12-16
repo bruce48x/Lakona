@@ -85,7 +85,9 @@ Missing handlers raise `UnhandledNotificationReceived`. Handler failures raise
 subscriber runs independently. The client logs subscriber failures and
 continues delivery.
 
-Game owns reliable push sequencing, acknowledgement and replay above RPC.
+Game owns reliable push sequencing, receive cursors and replay above RPC.
+The RPC client exposes `HasDiscardedNotifications` to the Game runtime so a
+forced shutdown cannot silently skip queued callbacks during recovery.
 Game handlers publish notification intent through Game session APIs. A
 response may need to wait for earlier notification publications before entering
 the connection writer. See the [publication barrier](../session.md#notification-and-response-publication-order)

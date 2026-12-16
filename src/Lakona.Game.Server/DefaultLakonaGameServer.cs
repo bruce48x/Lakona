@@ -249,7 +249,7 @@ internal sealed class DefaultLakonaGameServer : ILakonaGameServer
         {
             try
             {
-                // Outbox cleanup may wait for a send that only connection close can unblock.
+                // Replay buffer cleanup may wait for a send that only connection close can unblock.
                 if (connectionId is not null) _connectionStates.TryClose(connectionId);
             }
             finally

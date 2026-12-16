@@ -16,7 +16,6 @@ namespace Lakona.Game.Client
     {
         private readonly ClientSessionController _sessions;
         private readonly ReliablePushInbox _reliablePush;
-        private readonly ReliablePushAckPump _reliablePushAcks;
         private readonly object _heartbeatLock = new object();
         private readonly object _receiptLock = new object();
         private RpcClientRuntime? _receiptRuntime;
@@ -35,9 +34,6 @@ namespace Lakona.Game.Client
                 lock (_receiptLock) TryMarkCursorSaveFailed(error);
             });
             _sessions = new ClientSessionController(_reliablePush);
-            _reliablePushAcks = new ReliablePushAckPump(
-                _sessions.ApplyAckOutcome,
-                _sessions.MarkReconnecting);
         }
 
         public ClientSessionSnapshot Snapshot
@@ -47,7 +43,7 @@ namespace Lakona.Game.Client
 
         public bool ReliablePushEnabled { get; private set; } = true;
 
-        public bool ReliablePushAckRequired { get; private set; } = true;
+        public bool ReliablePushAckRequired => false;
 
         public TimeSpan HeartbeatInterval
         {
@@ -106,14 +102,13 @@ namespace Lakona.Game.Client
         public void ApplyServerHello(GameServerHello hello)
         {
             if (hello == null) throw new ArgumentNullException(nameof(hello));
-            if (hello.SelectedProtocolVersion != 1)
+            if (hello.SelectedProtocolVersion != GameClientHello.CurrentProtocolVersion)
             {
                 throw new InvalidOperationException(
                     $"Unsupported Lakona game handshake protocol version '{hello.SelectedProtocolVersion}'.");
             }
 
             ReliablePushEnabled = hello.ReliablePush.Enabled;
-            ReliablePushAckRequired = hello.ReliablePush.Enabled && hello.ReliablePush.AckRequired;
             var resume = hello.SessionResume ?? new GameSessionResumeHandshakeSettings();
             if (resume.Window <= TimeSpan.Zero)
             {
@@ -133,7 +128,7 @@ namespace Lakona.Game.Client
             switch (recovery.Status)
             {
                 case GameSessionRecoveryStatus.StateRefreshRequired:
-                    _sessions.ApplyAckOutcome(ReliablePushAckOutcome.StateRefreshRequired(recovery.Reason));
+                    _sessions.MarkRefreshRequired();
                     break;
                 case GameSessionRecoveryStatus.Terminated:
                     _sessions.ApplySessionTerminationNotice(
@@ -201,6 +196,9 @@ namespace Lakona.Game.Client
             {
                 case GameHeartbeatStatus.Ok:
                     return;
+                case GameHeartbeatStatus.StateRefreshRequired:
+                    _sessions.MarkRefreshRequired();
+                    return;
                 case GameHeartbeatStatus.StateLost:
                     MarkStateLost();
                     return;
@@ -219,6 +217,8 @@ namespace Lakona.Game.Client
             using var payload = await rpcClient.CallRawAsync(GameHeartbeatRpcIds.ServiceId,
                 GameHeartbeatRpcIds.HeartbeatMethodId, request, deadline.Token).ConfigureAwait(false);
             var reply = LakonaInternalCodec.DecodeGameHeartbeatReply(payload.Memory);
+            if (reply.Status == GameHeartbeatStatus.StateRefreshRequired)
+                throw new GameSessionRecoveryRejectedException(GameSessionRecoveryStatus.StateRefreshRequired, reply.Message);
             if (reply.Status != GameHeartbeatStatus.Ok)
                 throw new InvalidOperationException(reply.Message ?? "Session recovery heartbeat failed.");
         }
@@ -255,7 +255,7 @@ namespace Lakona.Game.Client
 
         public void BindReliablePush(RpcClientRuntime rpcClient) => BindReliablePush(rpcClient, null);
 
-        internal void BindReliablePush(RpcClientRuntime rpcClient, Action<ReliablePushCursorSaveException>? cursorSaveFailed)
+        internal void BindReliablePush(RpcClientRuntime rpcClient, Action<Exception>? receiptFailed)
         {
             if (rpcClient == null) throw new ArgumentNullException(nameof(rpcClient));
             lock (_receiptLock)
@@ -264,7 +264,6 @@ namespace Lakona.Game.Client
                 {
                     _reliablePush.BindConnection();
                     _receiptRuntime = rpcClient;
-                    _reliablePushAcks.Bind(rpcClient);
                 }
             }
 
@@ -289,38 +288,43 @@ namespace Lakona.Game.Client
                 }
                 // A replacement between this check and admission is fenced inside the inbox.
                 // The custom store can now start its write outside the connection owner's lock.
-                var receipt = _reliablePush.ReceiveCoreAsync(reliableMetadata, enqueue, QueueAck, ct, generation);
-                _ = ObserveReceiptAsync(rpcClient, receipt, ct, cursorSaveFailed);
+                var receipt = _reliablePush.ReceiveCoreAsync(reliableMetadata, enqueue, ct, generation);
+                _ = ObserveReceiptAsync(rpcClient, receipt, ct, receiptFailed);
             });
+        }
 
-            ValueTask<ReliablePushAckOutcome> QueueAck(ReliablePushAckRequest ack, CancellationToken token)
+        internal GameClientHello CreateHello()
+        {
+            lock (_receiptLock)
             {
-                lock (_receiptLock)
+                if (_resumeTicket is not null && ReliablePushEnabled && _receiptRuntime?.HasDiscardedNotifications == true)
+                    throw new GameSessionRecoveryRejectedException(GameSessionRecoveryStatus.StateRefreshRequired,
+                        "Shutdown discarded queued notifications before dispatch.");
+                return new GameClientHello
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (!AcceptsReceipts(rpcClient))
-                        throw new OperationCanceledException("The reliable push connection is no longer accepting receipts.");
-                    return new ValueTask<ReliablePushAckOutcome>(_reliablePushAcks.Queue(rpcClient, ack, _heartbeatTimeout));
-                }
+                    ResumeTicket = _resumeTicket,
+                    LastReceivedSequence = _resumeTicket is null || !ReliablePushEnabled ? 0 : _reliablePush.LastReceivedSequence
+                };
             }
         }
 
         private bool AcceptsReceipts(RpcClientRuntime source) =>
-            ReferenceEquals(_receiptRuntime, source) && Snapshot.Phase != ClientSessionPhase.ConnectionFailed;
+            ReferenceEquals(_receiptRuntime, source) && Snapshot.Phase is not (ClientSessionPhase.ConnectionFailed or ClientSessionPhase.RefreshRequired);
 
         private async Task ObserveReceiptAsync(RpcClientRuntime runtime, ValueTask<ReliablePushProcessResult> receipt,
-            CancellationToken ct, Action<ReliablePushCursorSaveException>? cursorSaveFailed)
+            CancellationToken ct, Action<Exception>? receiptFailed)
         {
             try
             {
                 var result = await receipt.ConfigureAwait(false);
+                if (!result.Decision.IsGap) return;
                 lock (_receiptLock)
                 {
-                    if (ct.IsCancellationRequested || !ReferenceEquals(_receiptRuntime, runtime)) return;
-                    if (result.Acknowledgement.HasValue) _sessions.ApplyAckOutcome(result.Acknowledgement.Value);
-                    else if (result.Decision.IsGap)
-                        _sessions.ApplyAckOutcome(ReliablePushAckOutcome.StateRefreshRequired("Reliable push sequence gap detected."));
+                    if (ct.IsCancellationRequested || !AcceptsReceipts(runtime)) return;
+                    _sessions.MarkRefreshRequired();
                 }
+                receiptFailed?.Invoke(new GameSessionRecoveryRejectedException(
+                    GameSessionRecoveryStatus.StateRefreshRequired, "Reliable push sequence gap detected."));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch (ReliablePushCursorSaveException error)
@@ -328,13 +332,13 @@ namespace Lakona.Game.Client
                 lock (_receiptLock)
                 {
                     if (ct.IsCancellationRequested || !ReferenceEquals(_receiptRuntime, runtime)) return;
-                    if (cursorSaveFailed is null)
+                    if (receiptFailed is null)
                     {
                         TryMarkCursorSaveFailed(error);
                         return;
                     }
                 }
-                cursorSaveFailed(error);
+                receiptFailed(error);
             }
             catch
             {
@@ -422,11 +426,6 @@ namespace Lakona.Game.Client
             _sessions.MarkRecovered();
         }
 
-        public void ApplyAckOutcome(ReliablePushAckOutcome outcome)
-        {
-            _sessions.ApplyAckOutcome(outcome);
-        }
-
         public void ApplySessionTerminationNotice(SessionTerminationNotice notice)
         {
             _sessions.ApplySessionTerminationNotice(notice);
@@ -446,23 +445,12 @@ namespace Lakona.Game.Client
             ReliablePushSequence sequence,
             TPayload payload,
             Func<TPayload, CancellationToken, ValueTask> applyAsync,
-            Func<ReliablePushAckRequest, CancellationToken, ValueTask<ReliablePushAckOutcome>> acknowledgeAsync,
             CancellationToken cancellationToken = default)
         {
             var result = await _reliablePush
-                .ProcessAsync(sequence, payload, applyAsync, acknowledgeAsync, cancellationToken)
+                .ProcessAsync(sequence, payload, applyAsync, cancellationToken)
                 .ConfigureAwait(false);
-
-            if (result.Acknowledgement.HasValue)
-            {
-                _sessions.ApplyAckOutcome(result.Acknowledgement.Value);
-            }
-            else if (result.Decision.IsGap)
-            {
-                _sessions.ApplyAckOutcome(
-                    ReliablePushAckOutcome.StateRefreshRequired("Reliable push sequence gap detected."));
-            }
-
+            if (result.Decision.IsGap) _sessions.MarkRefreshRequired();
             return result;
         }
 
@@ -474,7 +462,6 @@ namespace Lakona.Game.Client
                 _reliablePush.BindConnection();
             }
             await StopHeartbeatAsync().ConfigureAwait(false);
-            await _reliablePushAcks.DisposeAsync().ConfigureAwait(false);
         }
     }
 }

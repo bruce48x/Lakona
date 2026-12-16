@@ -1,113 +1,130 @@
 using Lakona.Game.Server.ReliablePush;
+using Lakona.Game.Server.Sessions;
 using Xunit;
 
 namespace Lakona.Game.Server.Tests;
 
 public sealed class ReliablePushByteBudgetTests
 {
+    private static readonly GameSessionKey A = new("player", "session-a");
+    private static readonly GameSessionKey B = new("player", "session-b");
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
     [Fact]
-    public async Task Waiting_publication_reserves_bytes_and_cancellation_releases_them_without_sequence()
+    public async Task Live_delivery_is_independent_of_history_and_only_a_complete_suffix_can_replay()
     {
-        var ct = TestContext.Current.CancellationToken;
-        var outbox = new InMemoryReliablePushOutbox(new ReliablePushOptions
-        { MaxPendingBytesPerSession = 4096, MaxPendingBytesPerProcess = 1024 });
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var active = outbox.PublishAsync("a", "active", new byte[200], async _ =>
+        var history = new ReliablePushReplayBuffer(new ReliablePushOptions());
+        var delivered = new List<long>();
+        ValueTask Send(ReliablePushRecord record) { delivered.Add(record.Sequence); return default; }
+
+        for (var i = 1; i <= 1801; i++)
+            Assert.Equal(i, await history.PublishAsync(A, "change", i, Send, Token));
+        Assert.Equal(Enumerable.Range(1, 1801).Select(i => (long)i), delivered);
+
+        delivered.Clear();
+        foreach (var cursor in new long[] { -1, 0, 1544, 1802, long.MaxValue })
         {
-            entered.SetResult();
-            await release.Task.WaitAsync(ct);
-        }, ct, retainedBytes: 200).AsTask();
-        using var canceled = new CancellationTokenSource();
-        try
-        {
-            await entered.Task.WaitAsync(ct);
-            var waiting = outbox.PublishAsync("a", "waiting", new byte[400], _ => default,
-                canceled.Token, retainedBytes: 400).AsTask();
-            Assert.False(waiting.IsCompleted);
-            await Assert.ThrowsAsync<ReliablePushContinuityLostException>(() =>
-                outbox.PublishAsync("b", "overflow", new byte[200], _ => default, ct, retainedBytes: 200).AsTask());
-            canceled.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(ct));
-            Assert.Equal(1, outbox.GetLastSequence("a"));
-            await outbox.PublishAsync("c", "fits", new byte[400], _ => default, ct, retainedBytes: 400);
+            Assert.False(history.CanReplayFrom(A, cursor));
+            Assert.False(await history.TryReplayAsync(A, cursor, Send, () => throw new InvalidOperationException(), Token));
         }
-        finally { canceled.Cancel(); release.TrySetResult(); }
-        await active;
+        Assert.True(await history.TryReplayAsync(A, 1801, Send, cancellationToken: Token));
+        Assert.Empty(delivered);
+        Assert.True(await history.TryReplayAsync(A, 1545, Send, cancellationToken: Token));
+        Assert.Equal(Enumerable.Range(1546, 256).Select(i => (long)i), delivered);
+        Assert.Equal(1802, await history.PublishAsync(A, "next", 1802, Send, Token));
     }
 
     [Fact]
-    public async Task Session_byte_overflow_preserves_records_and_marks_continuity_lost()
+    public async Task Process_eviction_is_oldest_first_and_an_oversized_record_advances_only_its_own_floor()
     {
-        var outbox = new InMemoryReliablePushOutbox(new ReliablePushOptions
-        { MaxPendingBytesPerSession = 1024, MaxPendingBytesPerProcess = 4096 });
-        await outbox.PublishAsync("a", "first", new byte[700], _ => default, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: 700);
-        var error = await Assert.ThrowsAsync<ReliablePushContinuityLostException>(() =>
-            outbox.PublishAsync("a", "overflow", new byte[200], _ => default, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: 200).AsTask());
-        Assert.True(error.NewlyLost);
-        Assert.Equal(1, outbox.GetLastSequence("a"));
-        await outbox.AckAsync("a", 1, TestContext.Current.CancellationToken);
-        await Assert.ThrowsAsync<ReliablePushContinuityLostException>(() =>
-            outbox.ReplayPendingAsync("a", _ => default, cancellationToken: TestContext.Current.CancellationToken).AsTask());
+        var history = new ReliablePushReplayBuffer(new ReliablePushOptions
+            { MaxPendingBytesPerSession = 512, MaxPendingBytesPerProcess = 768 });
+        var delivered = new List<long>();
+        ValueTask<long> Publish(GameSessionKey key, int bytes = 128) =>
+            history.PublishAsync(key, "data", new byte[bytes], r => { delivered.Add(r.Sequence); return default; },
+                Token, retainedBytes: bytes);
+
+        await Publish(A);
+        await Publish(B);
+        await Publish(A);
+        await Publish(B);
+        Assert.False(history.CanReplayFrom(A, 0));
+        Assert.True(history.CanReplayFrom(A, 1));
+        Assert.True(history.CanReplayFrom(B, 0));
+        await Publish(B);
+        Assert.True(history.CanReplayFrom(A, 1));
+        Assert.False(history.CanReplayFrom(B, 0));
+        Assert.True(history.CanReplayFrom(B, 1));
+        await Publish(A, 513);
+        Assert.False(history.CanReplayFrom(A, 2));
+        Assert.True(history.CanReplayFrom(A, 3));
+        Assert.True(history.CanReplayFrom(B, 1));
+        await Publish(A);
+        Assert.True(history.CanReplayFrom(A, 3));
+        Assert.Equal([1, 1, 2, 2, 3, 3, 4], delivered);
+        await history.RemoveAsync(A, Token);
+        Assert.False(history.CanReplayFrom(A, 4));
+        Assert.True(history.CanReplayFrom(A, 0));
+        Assert.True(history.CanReplayFrom(B, 1));
     }
 
     [Fact]
-    public async Task Process_budget_is_released_by_ack_and_remove()
+    public async Task Process_eviction_preserves_pinned_bytes_until_the_send_finishes()
     {
-        var outbox = new InMemoryReliablePushOutbox(new ReliablePushOptions
-        { MaxPendingBytesPerSession = 4096, MaxPendingBytesPerProcess = 1024 });
-        await outbox.PublishAsync("a", "first", new byte[700], _ => default, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: 700);
-        await Assert.ThrowsAsync<ReliablePushContinuityLostException>(() =>
-            outbox.PublishAsync("b", "overflow", new byte[200], _ => default, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: 200).AsTask());
-        await outbox.AckAsync("a", 1, TestContext.Current.CancellationToken);
-        await outbox.PublishAsync("c", "next", new byte[700], _ => default, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: 700);
-        await outbox.RemoveAsync("c", TestContext.Current.CancellationToken);
-        await outbox.PublishAsync("d", "next", new byte[700], _ => default, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: 700);
+        var history = new ReliablePushReplayBuffer(new ReliablePushOptions { MaxPendingBytesPerProcess = 768 });
+        ValueTask<long> Publish(GameSessionKey key, int retainedBytes) =>
+            history.PublishAsync(key, "event", 1, _ => default, Token, retainedBytes);
+
+        // A owns the oldest 256 bytes. The B stream needs 512 new bytes and
+        // must evict both old records because evicting A cannot release its pin.
+        await history.PublishAsync(A, "event", 1, async _ =>
+        {
+            await Publish(B, 128);
+            await Publish(B, 384);
+            Assert.False(history.CanReplayFrom(A, 0));
+            Assert.False(history.CanReplayFrom(B, 0));
+            Assert.True(history.CanReplayFrom(B, 1));
+        }, Token, retainedBytes: 128);
+
+        await Publish(A, 128);
+        Assert.True(history.CanReplayFrom(A, 1));
+        Assert.True(history.CanReplayFrom(B, 1));
     }
 
     [Fact]
-    public async Task Ack_during_active_delivery_keeps_bytes_reserved_until_delivery_finishes()
+    public async Task Active_replay_pins_bytes_without_blocking_other_streams_and_canceled_wait_does_not_take_a_sequence()
     {
-        var outbox = new InMemoryReliablePushOutbox(new ReliablePushOptions
-        { MaxPendingBytesPerSession = 4096, MaxPendingBytesPerProcess = 1024 });
+        var history = new ReliablePushReplayBuffer(new ReliablePushOptions
+            { MaxPendingBytesPerSession = 512, MaxPendingBytesPerProcess = 512 });
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var publishing = outbox.PublishAsync("a", "first", new byte[700], async _ =>
+        ValueTask<long> Publish(GameSessionKey key, CancellationToken ct) =>
+            history.PublishAsync(key, "event", 1, _ => default, ct, 128);
+        await Publish(A, Token);
+        await Publish(A, Token);
+        var delivered = new List<long>();
+        var replay = history.TryReplayAsync(A, 0, async record =>
         {
-            entered.SetResult();
-            await release.Task;
-        }, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: 700).AsTask();
+            entered.TrySetResult();
+            await release.Task.WaitAsync(Token);
+            delivered.Add(record.Sequence);
+        }, cancellationToken: Token).AsTask();
         try
         {
-            await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
-            await outbox.AckAsync("a", 1, TestContext.Current.CancellationToken);
-            await Assert.ThrowsAsync<ReliablePushContinuityLostException>(() =>
-                outbox.PublishAsync("b", "overflow", new byte[200], _ => default, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: 200).AsTask());
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            using var canceled = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            var waiting = Publish(A, canceled.Token).AsTask();
+            Assert.False(waiting.IsCompleted);
+            canceled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+            Assert.Equal(1, await Publish(B, Token));
+            Assert.False(history.CanReplayFrom(B, 0));
         }
         finally { release.TrySetResult(); }
-        await publishing;
-        await outbox.PublishAsync("c", "next", new byte[700], _ => default, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: 700);
-    }
-
-    [Fact]
-    public async Task Failed_delivery_retains_large_payload_for_replay_and_ack_releases_budget()
-    {
-        var payload = new byte[12 * 1024 * 1024];
-        new Random(42).NextBytes(payload);
-        var outbox = new InMemoryReliablePushOutbox(new ReliablePushOptions
-        { MaxPendingBytesPerSession = payload.Length + 128, MaxPendingBytesPerProcess = payload.Length + 128 });
-        await Assert.ThrowsAsync<IOException>(() => outbox.PublishAsync("a", "large", payload,
-            _ => throw new IOException("Disconnected"), cancellationToken: TestContext.Current.CancellationToken, retainedBytes: payload.Length).AsTask());
-        var replayed = 0;
-        await outbox.ReplayPendingAsync("a", record =>
-        {
-            Assert.Same(payload, record.Payload);
-            Assert.Equal(1, record.Sequence);
-            replayed++;
-            return default;
-        }, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.Equal(1, replayed);
-        await outbox.AckAsync("a", 1, TestContext.Current.CancellationToken);
-        Assert.Equal(2, await outbox.PublishAsync("a", "next", payload, _ => default, cancellationToken: TestContext.Current.CancellationToken, retainedBytes: payload.Length));
+        Assert.True(await replay);
+        Assert.Equal([1, 2], delivered);
+        Assert.Equal(3, await Publish(A, Token));
+        Assert.Equal(2, await Publish(B, Token));
+        Assert.True(history.CanReplayFrom(B, 1));
     }
 }

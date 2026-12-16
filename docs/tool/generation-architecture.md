@@ -919,8 +919,8 @@ default JSON.
 
 The generated arena endpoint explicitly emits `"ReliablePush": false`.
 Its only callback is a complete replacement snapshot. There is no application
-outbox replay for the snapshot stream. Services requiring durable observation
-of each event should select an endpoint with reliable push enabled.
+replay for the snapshot stream. Reliable endpoints support bounded replay.
+Services requiring durable observation of each event need application storage.
 Hand-authored endpoints default to best effort when the property is omitted;
 there is no global reliable-push enable switch.
 

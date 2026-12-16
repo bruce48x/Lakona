@@ -14,12 +14,11 @@ public static class ReliablePushServiceCollectionExtensions
     {
         var options = new ReliablePushOptions();
         configure?.Invoke(options);
-        if (options.MaxPendingBytesPerSession <= 0 || options.MaxPendingBytesPerProcess <= 0)
-            throw new ArgumentOutOfRangeException(nameof(configure), "Reliable push byte budgets must be positive.");
+        if (options.MaxPendingPerSession <= 0 || options.MaxPendingBytesPerSession <= 0 || options.MaxPendingBytesPerProcess <= 0)
+            throw new ArgumentOutOfRangeException(nameof(configure), "Reliable push retention limits must be positive.");
 
         services.TryAddSingleton(options);
-        services.TryAddSingleton<IReliablePushOutbox, InMemoryReliablePushOutbox>();
-        services.TryAddSingleton<IReliablePushAckService, ReliablePushAckService>();
+        services.TryAddSingleton<IReliablePushReplayBuffer, ReliablePushReplayBuffer>();
         services.TryAddSingleton<IReliablePushRuntime, ReliablePushRuntime>();
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IGameSessionLifecycleHandler, ReliablePushSessionLifecycleHandler>());

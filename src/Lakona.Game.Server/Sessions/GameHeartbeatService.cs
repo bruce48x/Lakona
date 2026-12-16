@@ -82,8 +82,18 @@ public sealed class GameHeartbeatService : IGameHeartbeatService
 
                 if (!string.IsNullOrWhiteSpace(request.SessionId))
                 {
-                    if (_reliablePush is not null)
-                        await _reliablePush.ReplayPendingAsync(activeSession, connectionId, cancellationToken).ConfigureAwait(false);
+                    // A normal heartbeat must never resend the rolling history. Between
+                    // handshake and confirmation, new publications can advance its floor.
+                    if (await _sessions.IsReliableReplayPendingAsync(activeSession, cancellationToken).ConfigureAwait(false) &&
+                        (_reliablePush is null || !await _reliablePush.TryReplayAsync(activeSession, connectionId, cancellationToken).ConfigureAwait(false)))
+                    {
+                        ReliablePushDiagnostics.RecordGap("replay");
+                        return new GameHeartbeatReply
+                        {
+                            Status = GameHeartbeatStatus.StateRefreshRequired,
+                            Message = "The reliable push history no longer covers the receive cursor."
+                        };
+                    }
                     var resumed = await _sessions.TakeResumedSessionAsync(activeSession, connectionId, cancellationToken).ConfigureAwait(false);
                     if (resumed is not null)
                     {

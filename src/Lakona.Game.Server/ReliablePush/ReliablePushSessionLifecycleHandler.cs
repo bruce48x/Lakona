@@ -4,11 +4,11 @@ namespace Lakona.Game.Server.ReliablePush;
 
 internal sealed class ReliablePushSessionLifecycleHandler : IGameSessionLifecycleHandler
 {
-    private readonly IReliablePushOutbox outbox;
+    private readonly IReliablePushReplayBuffer history;
 
-    public ReliablePushSessionLifecycleHandler(IReliablePushOutbox outbox)
+    public ReliablePushSessionLifecycleHandler(IReliablePushReplayBuffer history)
     {
-        this.outbox = outbox;
+        this.history = history;
     }
 
     public ValueTask OnConnectionOpenedAsync(
@@ -26,10 +26,10 @@ internal sealed class ReliablePushSessionLifecycleHandler : IGameSessionLifecycl
     public ValueTask OnSessionTerminatedAsync(
         GameSessionTerminationContext context,
         CancellationToken cancellationToken = default) =>
-        outbox.RemoveAsync(context.Session, cancellationToken);
+        history.RemoveAsync(context.Session, cancellationToken);
 
     public ValueTask OnSessionExpiredAsync(
         GameSessionBindingContext context,
         CancellationToken cancellationToken = default) =>
-        outbox.RemoveAsync(context.Session, cancellationToken);
+        history.RemoveAsync(context.Session, cancellationToken);
 }
