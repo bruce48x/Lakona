@@ -64,7 +64,7 @@ Transport-specific behavior remains relevant:
 | Implementation | Initialization and termination behavior |
 | --- | --- |
 | TCP | Client connects; accepted server initializes framing. Orderly remote EOF currently throws `IOException`. `TcpClient.Connected` is only locally known state. Do not rely on the client's ability to allocate another socket after disposal. |
-| WebSocket | Client connects; accepted server uses the accepted socket. Remote close currently throws `IOException`. Disposal attempts a close handshake with a one-second timeout, then aborts if needed. Cancellation may abort the socket. |
+| WebSocket | Client connects and the server uses the accepted socket. Remote close surfaces as `IOException`. The .NET implementation can abort on cancellation and limits graceful close to one second. The Unity JavaScript bridge detaches callbacks and requests close without waiting for the host. |
 | KCP | Client performs the bounded bootstrap; accepted server initialization may already have occurred in the listener. UDP supplies no peer-close signal, so silent peer loss needs RPC keepalive. Sending queues owned chunks into KCP, asynchronously waiting for bounded capacity when necessary. |
 | Loopback | Initialization activates an endpoint of one shared pair. Disposing either endpoint closes both directions and wakes waiting readers/writers. A closed pair cannot become a new connection. |
 
@@ -192,6 +192,38 @@ replaces or terminates another conversation. Whether the new RPC Session
 recovers an existing Game Session remains a Lakona.Game decision.
 
 ### WebSocket
+
+#### Unity JavaScript bridge
+
+The WebSocket NuGet package includes a Unity-only assembly and JavaScript
+plugin under `unity/`. NuGetForUnity extracts them alongside the managed
+libraries. The bridge adapts the WebGL backend from
+[UnityWebSocket 2.8.6](https://github.com/psygames/UnityWebSocket/tree/369f2a56f68e7a133d3d1acfdc26d4693cd74497)
+under its MIT license. Keeping the Unity references in that assembly lets the
+Editor, native players, Godot and .NET servers use the existing managed
+libraries without loading UnityEngine.
+
+In WebGL and compatible mini-game players, a before-scene-load hook registers
+the client factory. Construct `WsTransport` in `Awake` or later. Calls enter
+the player thread before interacting with JavaScript. The host must expose a
+global `WebSocket` with binary ArrayBuffer messages. A host exposing only a
+proprietary socket API needs a platform adapter. The bridge passes
+`Uri.AbsoluteUri` to the host, omitting default ports such as `:443` for WSS.
+Connection completes on open. A successful send means the host accepted the
+binary message. The plugin also supplies the connection's
+[single-threaded scheduler](architecture.md#single-threaded-client-scheduling).
+A custom transport decorator must forward `IRpcScheduledTransport.Scheduler`
+to preserve this choice.
+
+The bridge uses the same length prefix and drains complete frames before
+reporting peer closure. Each incoming JavaScript message and the combined
+queued and partial frame bytes are bounded by
+`RpcProtocolLimits.DefaultMaxLengthPrefixedFrameSize`. The queue holds at
+most 4096 complete frames. Overflow, malformed input or a rejected send
+terminates the connection. Disposal releases queued frames, detaches the
+socket and wakes pending operations without waiting for a close callback.
+
+#### .NET sockets
 
 RPC frame boundaries are independent of WebSocket message and receive boundaries.
 Each receive drains a complete buffered RPC frame before requesting more socket

@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Lakona.Game.Abstractions;
+using Lakona.Rpc.Core;
 
 namespace Lakona.Game.Client.ReliablePush
 {
@@ -15,17 +16,20 @@ namespace Lakona.Game.Client.ReliablePush
         private readonly IReliablePushCursorStore _cursorStore;
         private readonly Action<ReliablePushCursorSaveException>? _onManualCursorSaveFailure;
         private readonly object _gate = new object();
-        private readonly SemaphoreSlim _commitGate = new SemaphoreSlim(1, 1);
+        private readonly RpcClientScheduler _scheduler;
+        private readonly ClientAsyncGate _commitGate;
         private TaskCompletionSource<bool> _ready = NewReady();
         private int _generation;
         private long _savedSequence;
         private ReliablePushCursorSaveException? _saveFailure;
 
         public ReliablePushInbox(IReliablePushCursorStore? cursorStore = null)
-            : this(cursorStore, null) { }
+            : this(cursorStore, null, RpcClientScheduler.Default) { }
 
-        internal ReliablePushInbox(IReliablePushCursorStore? cursorStore, Action<ReliablePushCursorSaveException>? onManualCursorSaveFailure)
+        internal ReliablePushInbox(IReliablePushCursorStore? cursorStore, Action<ReliablePushCursorSaveException>? onManualCursorSaveFailure, RpcClientScheduler scheduler)
         {
+            _scheduler = scheduler;
+            _commitGate = new ClientAsyncGate(scheduler);
             _cursorStore = cursorStore ?? new InMemoryReliablePushCursorStore();
             _onManualCursorSaveFailure = onManualCursorSaveFailure;
         }
@@ -53,16 +57,16 @@ namespace Lakona.Game.Client.ReliablePush
 
         public async ValueTask StartSessionAsync(string sessionId, CancellationToken cancellationToken = default)
         {
-            var sequence = await LoadSessionSequenceAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            var sequence = await LoadSessionSequenceAsync(sessionId, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
             StartSession(sessionId, sequence);
         }
 
         internal async ValueTask<long> LoadSessionSequenceAsync(string sessionId, CancellationToken cancellationToken)
         {
-            await _commitGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await _commitGate.WaitAsync(cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
             try
             {
-                var sequence = await _cursorStore.LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+                var sequence = await _cursorStore.LoadAsync(sessionId, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
                 cancellationToken.ThrowIfCancellationRequested();
                 return sequence;
             }
@@ -89,7 +93,7 @@ namespace Lakona.Game.Client.ReliablePush
             lock (_gate) ready = _ready.Task;
             var canceled = NewReady();
             using (cancellationToken.Register(() => canceled.TrySetCanceled(cancellationToken)))
-                await await Task.WhenAny(ready, canceled.Task).ConfigureAwait(false);
+                await await Task.WhenAny(ready, canceled.Task).ConfigureAwait(_scheduler.IsSingleThreaded);
             lock (_gate)
             {
                 if (!StringComparer.Ordinal.Equals(CurrentSessionId, sessionId))
@@ -143,10 +147,10 @@ namespace Lakona.Game.Client.ReliablePush
             ReliablePushApplyDecision decision,
             CancellationToken cancellationToken)
         {
-            await turn.ConfigureAwait(false);
+            await turn.ConfigureAwait(_scheduler.IsSingleThreaded);
             try
             {
-                await SaveReceivedSequenceAsync(generation, session, cancellationToken).ConfigureAwait(false);
+                await SaveReceivedSequenceAsync(generation, session, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
                 return new ReliablePushProcessResult(decision);
             }
             finally { _commitGate.Release(); }
@@ -169,7 +173,7 @@ namespace Lakona.Game.Client.ReliablePush
                 }
                 try
                 {
-                    await _cursorStore.SaveAsync(session, sequence, cancellationToken).ConfigureAwait(false);
+                    await _cursorStore.SaveAsync(session, sequence, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
                 }
                 catch (Exception error)
                 {
@@ -183,7 +187,7 @@ namespace Lakona.Game.Client.ReliablePush
                             throw _saveFailure;
                         }
                     }
-                    await Task.Delay(TimeSpan.FromTicks(SaveRetryDelay.Ticks * attempt), cancellationToken).ConfigureAwait(false);
+                    await _scheduler.DelayAsync(TimeSpan.FromTicks(SaveRetryDelay.Ticks * attempt), cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
                     continue;
                 }
                 lock (_gate)
@@ -213,7 +217,7 @@ namespace Lakona.Game.Client.ReliablePush
             var receipt = ReceiveAsync(metadata, () => apply = true, cancellationToken);
             ReliablePushProcessResult result = default;
             try { if (apply) await applyAsync(cancellationToken); }
-            finally { result = await receipt.ConfigureAwait(false); }
+            finally { result = await receipt.ConfigureAwait(_scheduler.IsSingleThreaded); }
             return result;
         }
 
@@ -221,7 +225,7 @@ namespace Lakona.Game.Client.ReliablePush
         // storage fails, even while that callback is suspended, and preserve the public error.
         private async ValueTask<ReliablePushProcessResult> ObserveManualReceiptAsync(ValueTask<ReliablePushProcessResult> receipt)
         {
-            try { return await receipt.ConfigureAwait(false); }
+            try { return await receipt.ConfigureAwait(_scheduler.IsSingleThreaded); }
             catch (ReliablePushCursorSaveException error)
             {
                 _onManualCursorSaveFailure?.Invoke(error);
@@ -240,10 +244,10 @@ namespace Lakona.Game.Client.ReliablePush
                 Reset();
                 turn = _commitGate.WaitAsync(cancellationToken);
             }
-            await turn.ConfigureAwait(false);
+            await turn.ConfigureAwait(_scheduler.IsSingleThreaded);
             try
             {
-                if (session is not null) await _cursorStore.ClearAsync(session, cancellationToken).ConfigureAwait(false);
+                if (session is not null) await _cursorStore.ClearAsync(session, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
             finally { _commitGate.Release(); }
         }

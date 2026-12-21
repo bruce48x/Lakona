@@ -11,6 +11,7 @@ namespace Lakona.Game.Client
     internal sealed class LakonaGameHeartbeatLoop : IAsyncDisposable
     {
         private readonly RpcClientRuntime _rpcClient;
+        private readonly RpcClientScheduler _scheduler;
         private readonly LakonaGameClientCore _core;
         private readonly TimeSpan _interval;
         private readonly TimeSpan _timeout;
@@ -28,6 +29,7 @@ namespace Lakona.Game.Client
         {
             _rpcClient = rpcClient ?? throw new ArgumentNullException(nameof(rpcClient));
             _core = core ?? throw new ArgumentNullException(nameof(core));
+            _scheduler = rpcClient.Scheduler;
             _interval = interval;
             _timeout = timeout;
         }
@@ -64,13 +66,14 @@ namespace Lakona.Game.Client
             }
 
             _cts = new CancellationTokenSource();
-            _loopTask = Task.Run(() => RunAsync(_cts.Token));
+            var token = _cts.Token;
+            _loopTask = _scheduler.RunAsync(() => RunAsync(token));
         }
 
         internal async ValueTask SendOnceAsync(CancellationToken cancellationToken = default)
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(_timeout);
+            using var timeout = _scheduler.CancelAfter(timeoutCts, _timeout);
 
             GameHeartbeatReply reply;
             try
@@ -86,7 +89,7 @@ namespace Lakona.Game.Client
                         GameHeartbeatRpcIds.HeartbeatMethodId,
                         requestPayload,
                         timeoutCts.Token)
-                    .ConfigureAwait(false);
+                    .ConfigureAwait(_scheduler.IsSingleThreaded);
                 reply = LakonaInternalCodec.DecodeGameHeartbeatReply(responsePayload.Memory);
                 if (reply.Status != GameHeartbeatStatus.Ok &&
                     reply.Status != GameHeartbeatStatus.StateLost &&
@@ -127,7 +130,7 @@ namespace Lakona.Game.Client
             {
                 try
                 {
-                    await loopTask.ConfigureAwait(false);
+                    await loopTask.ConfigureAwait(_scheduler.IsSingleThreaded);
                 }
                 catch
                 {
@@ -141,8 +144,8 @@ namespace Lakona.Game.Client
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                await Task.Delay(_interval, cancellationToken).ConfigureAwait(false);
-                await SendOnceAsync(cancellationToken).ConfigureAwait(false);
+                await _scheduler.DelayAsync(_interval, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await SendOnceAsync(cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
         }
     }

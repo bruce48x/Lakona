@@ -108,6 +108,30 @@ Frame size limits apply before a complete payload is available. A length prefix
 alone must not trigger a payload-sized allocation. See [resource limits](wire-protocol-v1.md#resource-limits)
 and the [performance guidance](../performance.md).
 
+## Single-threaded client scheduling
+
+A transport can supply a `RpcClientScheduler` through `IRpcScheduledTransport`.
+`TransformingTransport` forwards the same scheduler when compression or
+encryption is enabled. The default scheduler uses the thread pool and CLR
+timers. The presence of a UI synchronization context alone never switches
+scheduling policy. Each connection selects its own scheduler.
+
+The Unity WebSocket bridge registers a posting context and a persistent
+player-loop driver before scene load. Start operations from the player thread.
+The scheduler posts loop startup and state notifications so callbacks cannot
+join the loop or lock that scheduled them. It captures the player context for
+asynchronous work, including channel readiness and keepalive writes. A push
+following a response in the same batch is posted behind the waiting caller's
+continuation to preserve ordered entry.
+
+The player ticks monotonic deadlines independently of game time scaling.
+A suspended player cannot execute callbacks until it resumes. The first
+tick then processes elapsed deadlines. `RpcClientOptions.ConnectTimeout`
+defaults to eight seconds for this host and infinite elsewhere. It applies to
+transport startup. Expiry cancels the transport and reports `TimeoutException`;
+caller cancellation remains cancellation. Transports must honor cancellation.
+See [Game heartbeat](../session.md#framework-heartbeat) for Game connections.
+
 ## Client lifetime
 
 `RpcClientRuntime.ConnectionState` exposes `Created`, `Connecting`, `Connected`,
@@ -118,7 +142,7 @@ supports it. After an established connection ends, reconnect with a fresh
 runtime and transport.
 
 `ConnectionStateChanged` reports previous and current state once per transition,
-in order on the thread pool. Subscribe before startup and read the property
+in order on the thread pool or the single-threaded host loop. Subscribe before startup and read the property
 for initial state. Delivery captures subscribers at transition time, runs
 outside runtime locks and isolates subscriber exceptions. The property can
 advance before a callback runs. UI subscribers marshal to their main thread.

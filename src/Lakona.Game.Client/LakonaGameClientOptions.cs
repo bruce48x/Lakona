@@ -17,7 +17,11 @@ namespace Lakona.Game.Client
         private readonly Func<ITransport>? _transportFactory;
         private int _transportCreated;
 
-        public IGameSessionRecoveryScheduler RecoveryScheduler { get; set; } = new GameSessionRecoveryScheduler();
+        public IGameSessionRecoveryScheduler RecoveryScheduler { get; set; }
+
+        /// <summary>Deadline for each transport connection and Game hello, shared by both phases.
+        /// Defaults to eight seconds on single-threaded hosts and infinite elsewhere.</summary>
+        public TimeSpan ConnectTimeout { get; set; }
 
         /// <summary>The underlying transport before optional security wrapping.</summary>
         public ITransport Transport => _rpcOptions.Transport;
@@ -39,9 +43,13 @@ namespace Lakona.Game.Client
         /// </summary>
         public LakonaGameClientOptions(ITransport transport, IRpcSerializer serializer)
         {
+            var scheduler = RpcClientScheduler.For(transport);
+            RecoveryScheduler = new GameSessionRecoveryScheduler(scheduler);
+            ConnectTimeout = scheduler.DefaultConnectTimeout;
             // The server handshake owns Game heartbeat policy, including reconnects.
             _rpcOptions = new RpcClientOptions(transport, serializer)
             {
+                ConnectTimeout = Timeout.InfiniteTimeSpan,
                 KeepAlive = RpcKeepAliveOptions.Disabled
             };
         }
@@ -66,6 +74,7 @@ namespace Lakona.Game.Client
                 LoggerFactory = LoggerFactory,
                 ReliablePushCursorStore = ReliablePushCursorStore,
                 RecoveryScheduler = RecoveryScheduler,
+                ConnectTimeout = ConnectTimeout,
             };
             generation.Security.EnableCompression = Security.EnableCompression;
             generation.Security.CompressionThresholdBytes = Security.CompressionThresholdBytes;

@@ -1,0 +1,13 @@
+{
+    "name": "Lakona.Rpc.Transport.WebSocket.Unity",
+    "autoReferenced": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "Lakona.Rpc.Core.dll",
+        "Lakona.Rpc.Transport.WebSocket.dll"
+    ],
+    "defineConstraints": [
+        "!UNITY_EDITOR",
+        "UNITY_WEBGL || UNITY_MINIGAME"
+    ]
+}

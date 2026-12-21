@@ -441,6 +441,20 @@ framework handshake unless they gain concrete framework behavior.
 
 ## Framework Heartbeat
 
+The transport selects the [RPC scheduling policy](rpc/architecture.md#single-threaded-client-scheduling).
+On a single-threaded player the default recovery scheduler measures elapsed
+time using the same monotonic clock as the heartbeat, cursor save retries
+and connection deadlines. Custom recovery schedulers, loggers, and cursor
+stores must work on that host without background threads.
+
+`LakonaGameClientOptions.ConnectTimeout` covers transport startup and Game
+hello together on each attempt. The default is eight seconds for a transport
+bound to the player loop and infinite for ordinary transports. The session
+resume window still bounds the entire recovery, including backoff, attempts
+and the recovery heartbeat. Pass a factory creating a new transport on the
+same host loop for each attempt. The framework cannot drive timers created
+by application code with `CancellationTokenSource.CancelAfter`.
+
 Game heartbeat is a framework RPC, not a business service method. Generated
 `LakonaGameClient` starts one heartbeat loop after the handshake succeeds.
 
@@ -508,8 +522,9 @@ and setting the same state does not produce another notification. Each transitio
 captures its subscribers; removing a handler prevents future transitions from
 capturing it, but already queued notifications can still call it.
 
-Notifications are serialized in transition order on the thread pool, outside
-lifecycle locks, independently of the RPC message dispatch context. Marshal UI
+Notifications are serialized in transition order outside lifecycle locks.
+The default scheduler uses the thread pool independently of RPC message
+dispatch. Single-threaded clients post to their host loop. Marshal UI
 work to the engine's main thread and ignore notifications from a replaced client
 owner. The payload describes a past transition; the property may already report
 a newer state. Subscriber exceptions are isolated and logged under

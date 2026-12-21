@@ -3,6 +3,7 @@ namespace Lakona.Rpc.Core;
 internal sealed class SerializedFrameSender : IDisposable
 {
     private readonly RpcKeepAliveState _keepAliveState;
+    private readonly RpcClientScheduler _scheduler;
     private readonly ITransport _transport;
     private readonly object _gate = new();
     private readonly LinkedList<SendWork> _queue = new();
@@ -17,6 +18,7 @@ internal sealed class SerializedFrameSender : IDisposable
     public SerializedFrameSender(ITransport transport, RpcKeepAliveState keepAliveState)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+        _scheduler = RpcClientScheduler.For(transport);
         _keepAliveState = keepAliveState ?? throw new ArgumentNullException(nameof(keepAliveState));
         _cancelQueued = CancelQueued;
     }
@@ -67,9 +69,9 @@ internal sealed class SerializedFrameSender : IDisposable
         work.Completion.TrySetCanceled(work.Cancellation);
     }
 
-    private static async ValueTask WaitForSendAsync(Task completion, CancellationTokenRegistration registration)
+    private async ValueTask WaitForSendAsync(Task completion, CancellationTokenRegistration registration)
     {
-        try { await completion.ConfigureAwait(false); }
+        try { await completion.ConfigureAwait(_scheduler.IsSingleThreaded); }
         finally { registration.Dispose(); }
     }
 
@@ -81,7 +83,7 @@ internal sealed class SerializedFrameSender : IDisposable
             try
             {
                 work.Cancellation.ThrowIfCancellationRequested();
-                await _transport.SendFrameAsync(work.Frame, work.Cancellation).ConfigureAwait(false);
+                await _transport.SendFrameAsync(work.Frame, work.Cancellation).ConfigureAwait(_scheduler.IsSingleThreaded);
                 _keepAliveState.MarkSent();
             }
             catch (Exception error) { failure = error; }

@@ -14,6 +14,7 @@ namespace Lakona.Game.Client
     /// <remarks>Connection creation, recovery scheduling, and client disposal are coordinated by <see cref="LakonaGameClientLifecycle"/>.</remarks>
     public sealed class LakonaGameClientCore : IAsyncDisposable
     {
+        private readonly RpcClientScheduler _scheduler;
         private readonly ClientSessionController _sessions;
         private readonly ReliablePushInbox _reliablePush;
         private readonly object _heartbeatLock = new object();
@@ -28,11 +29,15 @@ namespace Lakona.Game.Client
         internal event Action<RpcClientRuntime, GameHeartbeatReply?, Exception?>? HeartbeatCompleted;
 
         public LakonaGameClientCore(IReliablePushCursorStore? cursorStore = null)
+            : this(cursorStore, RpcClientScheduler.Default) { }
+
+        internal LakonaGameClientCore(IReliablePushCursorStore? cursorStore, RpcClientScheduler scheduler)
         {
+            _scheduler = scheduler;
             _reliablePush = new ReliablePushInbox(cursorStore, error =>
             {
                 lock (_receiptLock) TryMarkCursorSaveFailed(error);
-            });
+            }, scheduler);
             _sessions = new ClientSessionController(_reliablePush);
         }
 
@@ -73,7 +78,7 @@ namespace Lakona.Game.Client
 
             await StartSessionAsync(
                 established.SessionId,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
             _resumeTicket = established.ResumeTicket;
         }
 
@@ -82,7 +87,7 @@ namespace Lakona.Game.Client
             GameSessionEstablished established, CancellationToken cancellationToken)
         {
             ValidateSessionEstablished(established);
-            var sequence = await _reliablePush.LoadSessionSequenceAsync(established.SessionId, cancellationToken).ConfigureAwait(false);
+            var sequence = await _reliablePush.LoadSessionSequenceAsync(established.SessionId, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
             return () =>
             {
                 _sessions.StartSession(established.SessionId, sequence);
@@ -163,7 +168,7 @@ namespace Lakona.Game.Client
 
         public async ValueTask ReplaceHeartbeatAsync(RpcClientRuntime rpcClient)
         {
-            await StopHeartbeatAsync().ConfigureAwait(false);
+            await StopHeartbeatAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
             StartHeartbeat(rpcClient);
         }
 
@@ -176,7 +181,7 @@ namespace Lakona.Game.Client
                 previous = _heartbeat;
                 _heartbeat = null;
             }
-            if (previous is not null) await previous.DisposeAsync().ConfigureAwait(false);
+            if (previous is not null) await previous.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
         }
 
         internal void CompleteHeartbeat(RpcClientRuntime source, GameHeartbeatReply? reply, Exception? error)
@@ -212,10 +217,10 @@ namespace Lakona.Game.Client
         public async ValueTask CompleteRecoveryAsync(RpcClientRuntime rpcClient, CancellationToken cancellationToken = default)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(_heartbeatTimeout);
+            using var timeout = rpcClient.Scheduler.CancelAfter(deadline, _heartbeatTimeout);
             var request = LakonaInternalCodec.EncodeGameHeartbeatRequest(new GameHeartbeatRequest { SessionId = Snapshot.SessionId });
             using var payload = await rpcClient.CallRawAsync(GameHeartbeatRpcIds.ServiceId,
-                GameHeartbeatRpcIds.HeartbeatMethodId, request, deadline.Token).ConfigureAwait(false);
+                GameHeartbeatRpcIds.HeartbeatMethodId, request, deadline.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
             var reply = LakonaInternalCodec.DecodeGameHeartbeatReply(payload.Memory);
             if (reply.Status == GameHeartbeatStatus.StateRefreshRequired)
                 throw new GameSessionRecoveryRejectedException(GameSessionRecoveryStatus.StateRefreshRequired, reply.Message);
@@ -281,7 +286,7 @@ namespace Lakona.Game.Client
                     if (!AcceptsReceipts(rpcClient)) return;
                     ready = _reliablePush.WaitForSessionAsync(reliableMetadata.SessionId, ct);
                 }
-                var generation = await ready.ConfigureAwait(false);
+                var generation = await ready.ConfigureAwait(_scheduler.IsSingleThreaded);
                 lock (_receiptLock)
                 {
                     if (!AcceptsReceipts(rpcClient)) return;
@@ -316,7 +321,7 @@ namespace Lakona.Game.Client
         {
             try
             {
-                var result = await receipt.ConfigureAwait(false);
+                var result = await receipt.ConfigureAwait(_scheduler.IsSingleThreaded);
                 if (!result.Decision.IsGap) return;
                 lock (_receiptLock)
                 {
@@ -360,7 +365,7 @@ namespace Lakona.Game.Client
                 GameHandshakeRpcIds.ServiceId,
                 GameHandshakeRpcIds.HandshakeMethodId,
                 requestPayload,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
             var serverHello = LakonaInternalCodec.DecodeGameServerHello(responsePayload.Memory);
             ApplyServerHello(serverHello);
             return serverHello;
@@ -404,7 +409,7 @@ namespace Lakona.Game.Client
 
             await _reliablePush
                 .StartSessionAsync(sessionId, cancellationToken)
-                .ConfigureAwait(false);
+                .ConfigureAwait(_scheduler.IsSingleThreaded);
             if (Snapshot.Phase == ClientSessionPhase.ConnectionFailed)
             {
                 _reliablePush.Reset();
@@ -449,7 +454,7 @@ namespace Lakona.Game.Client
         {
             var result = await _reliablePush
                 .ProcessAsync(sequence, payload, applyAsync, cancellationToken)
-                .ConfigureAwait(false);
+                .ConfigureAwait(_scheduler.IsSingleThreaded);
             if (result.Decision.IsGap) _sessions.MarkRefreshRequired();
             return result;
         }
@@ -461,7 +466,7 @@ namespace Lakona.Game.Client
                 _receiptRuntime = null;
                 _reliablePush.BindConnection();
             }
-            await StopHeartbeatAsync().ConfigureAwait(false);
+            await StopHeartbeatAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
         }
     }
 }

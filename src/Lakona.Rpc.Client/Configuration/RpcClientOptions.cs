@@ -24,7 +24,11 @@ public class RpcClientOptions
     {
         Transport = transport ?? throw new ArgumentNullException(nameof(transport));
         Serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
+        ConnectTimeout = RpcClientScheduler.For(transport).DefaultConnectTimeout;
     }
+
+    /// <summary>Connection deadline. Eight seconds on single-threaded hosts, otherwise infinite.</summary>
+    public TimeSpan ConnectTimeout { get; set; }
 
     /// <summary>
     ///     Optional keepalive configuration. Disabled by default.

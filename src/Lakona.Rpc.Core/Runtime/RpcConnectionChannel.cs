@@ -16,13 +16,15 @@ public sealed class RpcConnectionChannel : IDisposable
     private readonly RpcKeepAliveOptions _keepAlive;
     private readonly RpcKeepAliveState _keepAliveState;
     private readonly SerializedFrameSender _sender;
+    private readonly RpcClientScheduler _scheduler;
     private readonly ITransport _transport;
 
     public RpcConnectionChannel(ITransport transport, RpcKeepAliveOptions keepAlive)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+        _scheduler = RpcClientScheduler.For(transport);
         _keepAlive = keepAlive ?? throw new ArgumentNullException(nameof(keepAlive));
-        _keepAliveState = new RpcKeepAliveState(keepAlive.MeasureRtt);
+        _keepAliveState = new RpcKeepAliveState(keepAlive.MeasureRtt, _scheduler);
         _sender = new SerializedFrameSender(transport, _keepAliveState);
     }
 
@@ -56,7 +58,7 @@ public sealed class RpcConnectionChannel : IDisposable
     {
         while (true)
         {
-            var frame = await _transport.ReceiveFrameAsync(ct).ConfigureAwait(false);
+            var frame = await _transport.ReceiveFrameAsync(ct).ConfigureAwait(_scheduler.IsSingleThreaded);
             if (frame.IsEmpty)
                 return frame;
 
@@ -81,7 +83,7 @@ public sealed class RpcConnectionChannel : IDisposable
                     {
                         TimestampTicksUtc = ping.TimestampTicksUtc
                     });
-                    await _sender.SendAsync(pong.Memory, ct).ConfigureAwait(false);
+                    await _sender.SendAsync(pong.Memory, ct).ConfigureAwait(_scheduler.IsSingleThreaded);
                 }
 
                 continue;

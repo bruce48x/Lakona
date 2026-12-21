@@ -13,6 +13,7 @@ internal enum RpcKeepAliveAction
 internal sealed class RpcKeepAliveState
 {
     private readonly bool _measureRtt;
+    private readonly RpcClientScheduler _scheduler;
     private int _timedOut;
     private long _lastReceiveTicksUtc;
     private long _lastRttTicks;
@@ -23,8 +24,9 @@ internal sealed class RpcKeepAliveState
     private long? _probeStarted;
     private bool _pingSubmitted;
 
-    public RpcKeepAliveState(bool measureRtt)
+    public RpcKeepAliveState(bool measureRtt, RpcClientScheduler scheduler)
     {
+        _scheduler = scheduler;
         _measureRtt = measureRtt;
         MarkSent();
         MarkReceived();
@@ -56,7 +58,7 @@ internal sealed class RpcKeepAliveState
         if (!_probing) return;
         lock (_probeGate)
         {
-            _lastReceiveTimestamp = Stopwatch.GetTimestamp();
+            _lastReceiveTimestamp = GetTimestamp();
             _probeStarted = null;
         }
     }
@@ -66,7 +68,7 @@ internal sealed class RpcKeepAliveState
         lock (_probeGate)
         {
             if (_probing) throw new InvalidOperationException("RPC keepalive is already running.");
-            _lastReceiveTimestamp = Stopwatch.GetTimestamp();
+            _lastReceiveTimestamp = GetTimestamp();
             _probeStarted = null;
             _probing = true;
         }
@@ -80,7 +82,7 @@ internal sealed class RpcKeepAliveState
         lock (_probeGate)
         {
             ct.ThrowIfCancellationRequested();
-            var now = Stopwatch.GetTimestamp();
+            var now = GetTimestamp();
             if (_probeStarted is null)
             {
                 delay = interval - Elapsed(_lastReceiveTimestamp, now);
@@ -122,7 +124,10 @@ internal sealed class RpcKeepAliveState
         Volatile.Write(ref _lastRttTicks, nowTicks - pongTimestampTicksUtc);
     }
 
-    private static TimeSpan Elapsed(long start, long now) =>
+    private long GetTimestamp() => _scheduler.IsSingleThreaded ? _scheduler.UtcNow.Ticks : Stopwatch.GetTimestamp();
+
+    private TimeSpan Elapsed(long start, long now) =>
+        _scheduler.IsSingleThreaded ? TimeSpan.FromTicks(now - start) :
         TimeSpan.FromTicks((long)((now - start) * ((double)TimeSpan.TicksPerSecond / Stopwatch.Frequency)));
 
     private static long GetTimestampOrNow(long utcTicks) =>

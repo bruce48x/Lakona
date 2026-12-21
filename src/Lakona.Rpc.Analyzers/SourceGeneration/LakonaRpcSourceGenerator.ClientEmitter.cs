@@ -189,7 +189,7 @@ public sealed partial class LakonaRpcSourceGenerator
             writer.Line("remove => _runtime.Disconnected -= value;");
             writer.CloseBlock();
             writer.Line();
-            writer.Line("/// <summary>Ordered connection transitions on the thread pool; UI handlers must marshal to their main thread.</summary>");
+            writer.Line("/// <summary>Ordered connection transitions on the thread pool or the single-threaded host loop. Marshal UI work to the main thread.</summary>");
             writer.OpenBlock("public event Action<RpcClientConnectionStateChange>? ConnectionStateChanged");
             writer.Line("add => _runtime.ConnectionStateChanged += value;");
             writer.Line("remove => _runtime.ConnectionStateChanged -= value;");
@@ -260,7 +260,7 @@ public sealed partial class LakonaRpcSourceGenerator
             writer.CloseBlock();
             writer.Line();
             writer.Line("public ClientSessionSnapshot Snapshot => _lifecycle.Snapshot;");
-            writer.Line("/// <summary>Ordered connection transitions on the thread pool; UI handlers must marshal to their main thread.</summary>");
+            writer.Line("/// <summary>Ordered connection transitions on the thread pool or the single-threaded host loop. Marshal UI work to the main thread.</summary>");
             writer.OpenBlock("public event Action<LakonaGameConnectionStateChange>? ConnectionStateChanged");
             writer.Line("add => _lifecycle.ConnectionStateChanged += value;");
             writer.Line("remove => _lifecycle.ConnectionStateChanged -= value;");

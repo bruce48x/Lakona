@@ -31,7 +31,7 @@ public sealed class WebSocketReceiveLifetimeTests
         await using var server = (await listener.AcceptAsync(ct)).Transport;
         ITransport receiver = serverReceives ? server : client;
         ITransport sender = serverReceives ? client : server;
-        var raw = (NetWebSocket)PrivateField(sender, "_webSocket");
+        var raw = FrameLimitTestAssertions.GetSocket(sender);
         var partial = new byte[8 * 1024 * 1024 + 4];
         BinaryPrimitives.WriteUInt32BigEndian(partial, 12 * 1024 * 1024);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);

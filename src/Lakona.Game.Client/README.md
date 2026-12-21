@@ -17,6 +17,17 @@ Client projects automatically receive the generated `LakonaGameClient` from
 their Game client reference. Package references and project roles determine
 generation; no client generation switches or assembly markers are required.
 
+## Single-threaded players
+
+Use the WebSocket package's Unity assets and pass a transport factory to
+`LakonaGameClientOptions` for recovery. The player loop drives the initial
+connection, Game hello, periodic and recovery heartbeats, cursor retries and
+reconnection. `ConnectTimeout` covers transport startup and Game hello together
+on every attempt. It defaults to eight seconds on this path and to infinite
+on native transports. The server still supplies the heartbeat and resume
+window settings. Custom recovery schedulers and cursor stores must also work
+on the host's event loop.
+
 ## Guides
 
 - [Game client lifecycle](https://github.com/bruce48x/Lakona/blob/main/docs/session.md#game-client-lifecycle): connection states, automatic recovery, transport factories, and disposal.

@@ -13,8 +13,10 @@ public sealed class TestNumber
 }
 
 // A protocol peer with explicit barriers, shared by runtime and generated-client tests.
-internal sealed class GameClientTestTransport : ITransport
+internal sealed class GameClientTestTransport : ITransport, IRpcScheduledTransport
 {
+    public RpcClientScheduler Scheduler { get; init; } = RpcClientScheduler.Default;
+    public int PingCount { get; private set; }
     private readonly Channel<TransportFrame> _incoming = Channel.CreateUnbounded<TransportFrame>();
     private int _businessRequestCount;
     public TaskCompletionSource ConnectEntered { get; } = Signal();
@@ -65,6 +67,11 @@ internal sealed class GameClientTestTransport : ITransport
     public async ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
     {
         using var owned = TransportFrame.CopyOf(frame.Span);
+        if (RpcEnvelopeCodec.PeekFrameType(owned.Span) == RpcFrameType.KeepAlivePing)
+        {
+            PingCount++;
+            return;
+        }
         using var request = RpcEnvelopeCodec.DecodeRequest(owned);
         byte[] payload;
         GameHeartbeatStatus? heartbeatStatus = null;

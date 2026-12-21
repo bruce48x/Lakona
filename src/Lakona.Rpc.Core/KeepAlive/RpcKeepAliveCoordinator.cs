@@ -7,6 +7,7 @@ internal sealed class RpcKeepAliveCoordinator
     private readonly SerializedFrameSender _sender;
     private readonly RpcKeepAliveState _state;
     private readonly string _timeoutMessage;
+    private readonly RpcClientScheduler _scheduler;
     private readonly ITransport _transport;
 
     public RpcKeepAliveCoordinator(
@@ -18,6 +19,7 @@ internal sealed class RpcKeepAliveCoordinator
         Action<Exception> onTimedOut)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+        _scheduler = RpcClientScheduler.For(transport);
         _sender = sender ?? throw new ArgumentNullException(nameof(sender));
         _state = state ?? throw new ArgumentNullException(nameof(state));
         _keepAlive = keepAlive ?? throw new ArgumentNullException(nameof(keepAlive));
@@ -35,7 +37,7 @@ internal sealed class RpcKeepAliveCoordinator
         _state.BeginProbing();
         try
         {
-            await ProbeAsync(interval, timeout, ct).ConfigureAwait(false);
+            await ProbeAsync(interval, timeout, ct).ConfigureAwait(_scheduler.IsSingleThreaded);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (ObjectDisposedException) { }
@@ -56,7 +58,7 @@ internal sealed class RpcKeepAliveCoordinator
                 {
                     var completed = write;
                     write = null;
-                    await completed.ConfigureAwait(false);
+                    await completed.ConfigureAwait(_scheduler.IsSingleThreaded);
                 }
 
                 var action = _state.GetNextAction(interval, timeout, write is null, ct, out var delay);
@@ -69,9 +71,9 @@ internal sealed class RpcKeepAliveCoordinator
                 if (action == RpcKeepAliveAction.SendPing)
                 {
                     // Even the synchronous part of a transport write can stall.
-                    write = Task.Run(() => SendPingAsync(writeCancellation.Token));
+                    write = _scheduler.RunAsync(() => SendPingAsync(writeCancellation.Token));
                 }
-                await WaitForCheckAsync(delay, write, ct).ConfigureAwait(false);
+                await WaitForCheckAsync(delay, write, ct).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
         }
         catch (AggregateException) when (timedOut && ct.IsCancellationRequested)
@@ -89,7 +91,7 @@ internal sealed class RpcKeepAliveCoordinator
                 }
                 finally
                 {
-                    try { await write.ConfigureAwait(false); }
+                    try { await write.ConfigureAwait(_scheduler.IsSingleThreaded); }
                     catch (Exception) when (timedOut)
                     {
                         // The timed-out write still owns its frame until it completes.
@@ -106,23 +108,23 @@ internal sealed class RpcKeepAliveCoordinator
         {
             TimestampTicksUtc = DateTimeOffset.UtcNow.UtcTicks
         });
-        await _sender.SendAsync(frame.Memory, ct).ConfigureAwait(false);
+        await _sender.SendAsync(frame.Memory, ct).ConfigureAwait(_scheduler.IsSingleThreaded);
     }
 
-    private static async Task WaitForCheckAsync(TimeSpan delay, Task? write, CancellationToken ct)
+    private async Task WaitForCheckAsync(TimeSpan delay, Task? write, CancellationToken ct)
     {
         // Task.Delay truncates sub-millisecond waits and has a platform-dependent maximum.
         if (delay < TimeSpan.FromMilliseconds(1)) delay = TimeSpan.FromMilliseconds(1);
         if (delay > TimeSpan.FromMilliseconds(int.MaxValue)) delay = TimeSpan.FromMilliseconds(int.MaxValue);
         if (write is null)
         {
-            await Task.Delay(delay, ct).ConfigureAwait(false);
+            await _scheduler.DelayAsync(delay, ct).ConfigureAwait(_scheduler.IsSingleThreaded);
             return;
         }
         if (write.IsCompleted) return;
         using var timerCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var timer = Task.Delay(delay, timerCancellation.Token);
-        if (await Task.WhenAny(write, timer).ConfigureAwait(false) == write)
+        var timer = _scheduler.DelayAsync(delay, timerCancellation.Token);
+        if (await Task.WhenAny(write, timer).ConfigureAwait(_scheduler.IsSingleThreaded) == write)
         {
             timerCancellation.Cancel();
         }

@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Lakona.Rpc.Core;
 
 namespace Lakona.Game.Client
 {
@@ -19,10 +20,15 @@ namespace Lakona.Game.Client
     {
         private readonly object _gate = new object();
         private readonly Random _random = new Random();
+        private readonly RpcClientScheduler _scheduler;
+
+        public GameSessionRecoveryScheduler() : this(RpcClientScheduler.Default) { }
+
+        internal GameSessionRecoveryScheduler(RpcClientScheduler scheduler) => _scheduler = scheduler;
 
         public DateTimeOffset GetUtcNow()
         {
-            return DateTimeOffset.UtcNow;
+            return _scheduler.UtcNow;
         }
 
         public TimeSpan GetDelay(int attempt)
@@ -40,7 +46,7 @@ namespace Lakona.Game.Client
 
         public ValueTask DelayAsync(TimeSpan delay, CancellationToken cancellationToken = default)
         {
-            return new ValueTask(Task.Delay(delay, cancellationToken));
+            return new ValueTask(_scheduler.DelayAsync(delay, cancellationToken));
         }
     }
 }

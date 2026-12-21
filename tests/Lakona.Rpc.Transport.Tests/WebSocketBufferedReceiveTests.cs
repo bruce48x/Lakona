@@ -250,7 +250,7 @@ public sealed class WebSocketBufferedReceiveTests
         await using var server = (await listener.AcceptAsync(ct)).Transport;
         var receiver = serverReceives ? server : client;
         var sender = serverReceives ? client : server;
-        await action(receiver, (NetWebSocket)Field(sender, "_webSocket"), ct);
+        await action(receiver, FrameLimitTestAssertions.GetSocket(sender), ct);
     }
 
     private static object Field(object value, string name) =>

@@ -4,6 +4,13 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
+## 2026-12-21 — Single-threaded RPC and WebSocket support for Unity WebGL and compatible mini-game players
+
+**Key releases** include `Lakona.Rpc.Core 0.16.15`, `Lakona.Rpc.Client 0.14.28`, `Lakona.Game.Client 0.7.2`, `Lakona.Rpc.Transport.WebSocket 0.11.56`, `Lakona.Tool 0.43.157` and `Lakona.Hub 0.18.50`.
+
+- The WebSocket package now includes a UnityWebSocket bridge for players with a JavaScript WebSocket API. Existing `WsTransport` callers retain the same wire format. Godot, native clients and servers retain their .NET implementation.
+- The player loop now drives message dispatch, keepalive, Game heartbeat, timeouts and automatic recovery. Single-threaded connections default to an eight-second startup deadline. Game clients share that budget between transport startup and Game hello.
+
 ## 2026-12-16 — Shared RPC contract discovery and Reliable Push recovery
 
 **Key releases** include `Lakona.Game.Server 0.58.0` and `0.57.0`, `Lakona.Rpc.Core 0.16.14`, `Lakona.Game.Client 0.7.0`, `Lakona.Game.Abstractions 0.4.0`, `Lakona.Rpc.Client 0.14.26` and `Lakona.Rpc.Server 0.17.39`.

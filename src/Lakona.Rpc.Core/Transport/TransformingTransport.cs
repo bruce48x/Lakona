@@ -5,14 +5,17 @@ using System.Threading.Tasks;
 
 namespace Lakona.Rpc.Core
 {
-    public sealed class TransformingTransport : ITransport, IRemoteEndPointProvider
+    public sealed class TransformingTransport : ITransport, IRemoteEndPointProvider, IRpcScheduledTransport
     {
         private readonly ITransport _inner;
+        private readonly RpcClientScheduler _scheduler;
+        RpcClientScheduler IRpcScheduledTransport.Scheduler => _scheduler;
         private readonly TransportFrameCodec _codec;
 
         public TransformingTransport(ITransport inner, TransportSecurityConfig config)
         {
             _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+            _scheduler = RpcClientScheduler.For(inner);
             _codec = new TransportFrameCodec(config ?? throw new ArgumentNullException(nameof(config)));
         }
 
@@ -32,7 +35,7 @@ namespace Lakona.Rpc.Core
 
         public async ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
-            var raw = await _inner.ReceiveFrameAsync(ct).ConfigureAwait(false);
+            var raw = await _inner.ReceiveFrameAsync(ct).ConfigureAwait(_scheduler.IsSingleThreaded);
             if (raw.IsEmpty)
                 return raw;
 
@@ -54,12 +57,12 @@ namespace Lakona.Rpc.Core
         {
             if (_codec.IsPassthrough)
             {
-                await _inner.SendFrameAsync(frame, ct).ConfigureAwait(false);
+                await _inner.SendFrameAsync(frame, ct).ConfigureAwait(_scheduler.IsSingleThreaded);
                 return;
             }
 
             using var encoded = _codec.Encode(frame.Span);
-            await _inner.SendFrameAsync(encoded.Memory, ct).ConfigureAwait(false);
+            await _inner.SendFrameAsync(encoded.Memory, ct).ConfigureAwait(_scheduler.IsSingleThreaded);
         }
     }
 }

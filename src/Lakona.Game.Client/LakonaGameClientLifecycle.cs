@@ -24,7 +24,8 @@ namespace Lakona.Game.Client
         private readonly LakonaGameClientCore _core;
         private readonly ReconnectableRpcClient _dispatcher = new ReconnectableRpcClient();
         private readonly CancellationTokenSource _lifetime = new CancellationTokenSource();
-        private readonly SemaphoreSlim _connectionGate = new SemaphoreSlim(1, 1);
+        private readonly RpcClientScheduler _scheduler;
+        private readonly ClientAsyncGate _connectionGate;
         private readonly object _stateGate = new object();
         private RpcClientRuntime? _rpcClient;
         private SynchronizationContext? _dispatchContext;
@@ -43,7 +44,9 @@ namespace Lakona.Game.Client
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
             _bindCallbacks = bindCallbacks;
-            _core = new LakonaGameClientCore(options.ReliablePushCursorStore);
+            _scheduler = RpcClientScheduler.For(options.Transport);
+            _connectionGate = new ClientAsyncGate(_scheduler);
+            _core = new LakonaGameClientCore(options.ReliablePushCursorStore, _scheduler);
             _core.HeartbeatCompleted += HandleHeartbeatCompleted;
             _connectionLogger = options.LoggerFactory?.CreateLogger("Lakona.Game.Client.Connection") ?? NullLogger.Instance;
         }
@@ -51,7 +54,7 @@ namespace Lakona.Game.Client
         public event Action<Exception?>? Disconnected;
         /// <summary>Raised for each local connection state transition after subscribing.</summary>
         /// <remarks>
-        /// Notifications are serialized on the thread pool, outside lifecycle locks. Subscriber failures
+        /// Notifications are serialized outside lifecycle locks on the thread pool or single-threaded host loop. Subscriber failures
         /// are logged and isolated. The payload describes the transition; ConnectionState may already
         /// be newer. UI subscribers must marshal to their main thread. Connection and disposal do not
         /// wait for subscribers, and subscribing does not replay the current state.
@@ -106,18 +109,18 @@ namespace Lakona.Game.Client
                     throw new InvalidOperationException("LakonaGameClient is single-use and has already started connecting.");
                 _connectStarted = true;
                 SetConnectionState(LakonaGameConnectionState.Connecting);
-                _dispatchContext = SynchronizationContext.Current;
+                _dispatchContext = SynchronizationContext.Current ?? _scheduler.Context;
                 _core.MarkConnecting();
                 connecting = ConnectInitialAsync(ct);
             }
-            await connecting.ConfigureAwait(false);
+            await connecting.ConfigureAwait(_scheduler.IsSingleThreaded);
         }
 
         private async ValueTask ConnectInitialAsync(CancellationToken ct)
         {
             try
             {
-                await ConnectGenerationAsync(null, ct).ConfigureAwait(false);
+                await ConnectGenerationAsync(null, ct).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
             catch (Exception ex)
             {
@@ -126,7 +129,7 @@ namespace Lakona.Game.Client
                     if (_receiptFailure is not null) throw _receiptFailure;
                     _core.MarkConnectionFailed(new ClientConnectionFailure(ClientConnectionFailureKind.ConnectFailed, ex.Message));
                 }
-                await DisposeAsync().ConfigureAwait(false);
+                await DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
                 throw;
             }
         }
@@ -136,7 +139,7 @@ namespace Lakona.Game.Client
             var recovering = recovery is not null;
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
             var token = linked.Token;
-            await _connectionGate.WaitAsync(token).ConfigureAwait(false);
+            await _connectionGate.WaitAsync(token).ConfigureAwait(_scheduler.IsSingleThreaded);
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -169,8 +172,22 @@ namespace Lakona.Game.Client
                 {
                     client.SetDispatchSynchronizationContext(_dispatchContext);
                     _bindCallbacks?.Invoke(client);
-                    await client.StartAsync(token).ConfigureAwait(false);
-                    var hello = await _core.HandshakeAsync(client, _core.CreateHello(), token).ConfigureAwait(false);
+                    GameServerHello hello;
+                    // One budget across the socket and Game hello, bounded by the recovery window.
+                    using (_scheduler.CancelAfter(linked, _options.ConnectTimeout))
+                    {
+                        try
+                        {
+                            await client.StartAsync(token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                            hello = await _core.HandshakeAsync(client, _core.CreateHello(), token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                            token.ThrowIfCancellationRequested();
+                        }
+                        catch (OperationCanceledException error) when (token.IsCancellationRequested &&
+                            !ct.IsCancellationRequested && !_lifetime.IsCancellationRequested)
+                        {
+                            throw new TimeoutException("Game connection or handshake timed out.", error);
+                        }
+                    }
                     lock (_stateGate) ThrowIfRecoveryEnded(recovery, token);
                     if (recovering && hello.Recovery.Status != GameSessionRecoveryStatus.Resumed)
                         throw new GameSessionRecoveryRejectedException(hello.Recovery.Status, hello.Recovery.Reason);
@@ -180,8 +197,8 @@ namespace Lakona.Game.Client
                     _core.BindReliablePush(client, error => HandleReceiptFailure(client, IsCandidate, error));
                     BindFrameworkNotifications(client, IsCandidate, token);
                     if (recovering)
-                        await _core.CompleteRecoveryAsync(client, token).ConfigureAwait(false);
-                    await _core.StopHeartbeatAsync().ConfigureAwait(false);
+                        await _core.CompleteRecoveryAsync(client, token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                    await _core.StopHeartbeatAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
 
                     lock (_stateGate)
                     {
@@ -217,13 +234,13 @@ namespace Lakona.Game.Client
                         candidate = false;
                         candidateRecovery = null;
                     }
-                    await client.DisposeAsync().ConfigureAwait(false);
+                    await client.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
                     throw;
                 }
                 // Publication completes recovery. Cleanup cannot revoke a healthy replacement.
                 if (previous is not null)
                 {
-                    try { await previous.DisposeAsync().ConfigureAwait(false); }
+                    try { await previous.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
                     catch (Exception error) { _connectionLogger.LogError(error, "Previous game connection cleanup failed."); }
                 }
             }
@@ -251,7 +268,7 @@ namespace Lakona.Game.Client
                         token = ReferenceEquals(_rpcClient, client) && _apiReady ? _lifetime.Token : candidateToken;
                     }
                     var apply = await _core.PrepareGameSessionEstablishedAsync(
-                        LakonaInternalCodec.DecodeGameSessionEstablished(payload), token).ConfigureAwait(false);
+                        LakonaInternalCodec.DecodeGameSessionEstablished(payload), token).ConfigureAwait(_scheduler.IsSingleThreaded);
                     lock (_stateGate)
                     {
                         if (!CanApplyFrameworkNotification(client, isCandidate)) return;
@@ -259,7 +276,7 @@ namespace Lakona.Game.Client
                     }
                     using var acknowledgement = await client.CallRawAsync(GameSessionEstablishedRpcIds.ServiceId,
                         GameSessionEstablishedRpcIds.AckMethodId, ReadOnlyMemory<byte>.Empty, token)
-                        .ConfigureAwait(false);
+                        .ConfigureAwait(_scheduler.IsSingleThreaded);
                 });
             client.RegisterRawNotificationHandler(GameSessionNotificationRpcIds.ServiceId,
                 GameSessionNotificationRpcIds.TerminatedNotificationId, payload =>
@@ -313,14 +330,14 @@ namespace Lakona.Game.Client
                 SetConnectionState(LakonaGameConnectionState.Disconnected);
                 // Retire the failed connection outside its receive loop. A recovery candidate
                 // may still be waiting for its replay heartbeat or cleaning up the old source.
-                var cleanup = Task.Run(async () =>
+                var cleanup = _scheduler.RunAsync(async () =>
                 {
                     try
                     {
                         _lifetime.Cancel();
-                        await _core.DisposeAsync().ConfigureAwait(false);
+                        await _core.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
                     }
-                    finally { await source.DisposeAsync().ConfigureAwait(false); }
+                    finally { await source.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
                 });
                 _recoveryTask = _recoveryTask is null ? cleanup : Task.WhenAll(_recoveryTask, cleanup);
             }
@@ -343,8 +360,8 @@ namespace Lakona.Game.Client
             // Register every admitted generation's failure, even while the preceding
             // recovery is finishing cleanup. The worker joins its predecessor first.
             // RPC dispatch and heartbeat callbacks must never join their own loops.
-            recovery.DeadlineTask = Task.Run(() => WatchRecoveryDeadlineAsync(recovery));
-            _recoveryTask = Task.Run(() => RecoverConnectionAsync(previousRecovery, recovery, stopConnection));
+            recovery.DeadlineTask = _scheduler.RunAsync(() => WatchRecoveryDeadlineAsync(recovery));
+            _recoveryTask = _scheduler.RunAsync(() => RecoverConnectionAsync(previousRecovery, recovery, stopConnection));
         }
 
         private async Task RecoverConnectionAsync(Task? previousRecovery, RecoveryOperation recovery,
@@ -354,7 +371,7 @@ namespace Lakona.Game.Client
             {
                 if (previousRecovery is not null)
                 {
-                    try { await previousRecovery.ConfigureAwait(false); }
+                    try { await previousRecovery.ConfigureAwait(_scheduler.IsSingleThreaded); }
                     catch (Exception error)
                     {
                         _connectionLogger.LogError(error, "Previous game connection recovery failed during handoff.");
@@ -363,8 +380,8 @@ namespace Lakona.Game.Client
                 lock (_stateGate) ThrowIfRecoveryEnded(recovery, recovery.Token);
                 if (stopConnection)
                 {
-                    await _core.StopHeartbeatAsync().ConfigureAwait(false);
-                    try { await recovery.Source.DisposeAsync().ConfigureAwait(false); }
+                    await _core.StopHeartbeatAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
+                    try { await recovery.Source.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
                     catch (Exception error)
                     {
                         FailRecovery(recovery, error, () => _core.MarkConnectionFailed(new ClientConnectionFailure(
@@ -372,7 +389,7 @@ namespace Lakona.Game.Client
                         return;
                     }
                 }
-                await RecoverAsync(recovery).ConfigureAwait(false);
+                await RecoverAsync(recovery).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
             catch (OperationCanceledException)
             {
@@ -386,11 +403,11 @@ namespace Lakona.Game.Client
             finally
             {
                 recovery.StopDeadline();
-                try { await recovery.DeadlineTask.ConfigureAwait(false); }
+                try { await recovery.DeadlineTask.ConfigureAwait(_scheduler.IsSingleThreaded); }
                 finally
                 {
                     // A failed or expired recovery still owns its original connection.
-                    try { await DisposeRecoverySourceAsync(recovery).ConfigureAwait(false); }
+                    try { await DisposeRecoverySourceAsync(recovery).ConfigureAwait(_scheduler.IsSingleThreaded); }
                     finally { recovery.Dispose(); }
                 }
             }
@@ -408,9 +425,9 @@ namespace Lakona.Game.Client
                     if (remaining <= TimeSpan.Zero) break;
                     var delay = scheduler.GetDelay(attempt++);
                     if (delay > remaining) delay = remaining;
-                    await scheduler.DelayAsync(delay, recovery.Token).ConfigureAwait(false);
+                    await scheduler.DelayAsync(delay, recovery.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
                     lock (_stateGate) ThrowIfRecoveryEnded(recovery, recovery.Token);
-                    await ConnectGenerationAsync(recovery, recovery.Token).ConfigureAwait(false);
+                    await ConnectGenerationAsync(recovery, recovery.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
                     return;
                 }
                 catch (OperationCanceledException) when (recovery.Token.IsCancellationRequested || RecoveryTimeExpired(recovery))
@@ -455,17 +472,17 @@ namespace Lakona.Game.Client
                 {
                     var remaining = recovery.Deadline - _options.RecoveryScheduler.GetUtcNow();
                     if (remaining <= TimeSpan.Zero) break;
-                    await _options.RecoveryScheduler.DelayAsync(remaining, recovery.DeadlineToken).ConfigureAwait(false);
+                    await _options.RecoveryScheduler.DelayAsync(remaining, recovery.DeadlineToken).ConfigureAwait(_scheduler.IsSingleThreaded);
                 }
                 ExpireRecovery(recovery);
-                await DisposeRecoverySourceAsync(recovery).ConfigureAwait(false);
+                await DisposeRecoverySourceAsync(recovery).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
             catch (OperationCanceledException) when (recovery.DeadlineToken.IsCancellationRequested) { }
             catch (Exception error)
             {
                 FailRecovery(recovery, error, () => _core.MarkConnectionFailed(new ClientConnectionFailure(
                     ClientConnectionFailureKind.Disconnected, error.Message)));
-                await DisposeRecoverySourceAsync(recovery).ConfigureAwait(false);
+                await DisposeRecoverySourceAsync(recovery).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
         }
 
@@ -500,8 +517,8 @@ namespace Lakona.Game.Client
         {
             try
             {
-                await _core.StopHeartbeatAsync(recovery.Source).ConfigureAwait(false);
-                await recovery.Source.DisposeAsync().ConfigureAwait(false);
+                await _core.StopHeartbeatAsync(recovery.Source).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await recovery.Source.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
             }
             catch (Exception error) { _connectionLogger.LogError(error, "Failed game connection cleanup failed."); }
         }
@@ -567,18 +584,18 @@ namespace Lakona.Game.Client
                 lock (_stateGate) recovery = _recoveryTask;
                 try
                 {
-                    if (recovery is not null) await recovery.ConfigureAwait(false);
+                    if (recovery is not null) await recovery.ConfigureAwait(_scheduler.IsSingleThreaded);
                 }
                 finally
                 {
                     // Also joins an initial connection that is still creating or handshaking.
-                    await _connectionGate.WaitAsync().ConfigureAwait(false);
+                    await _connectionGate.WaitAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
                     try
                     {
-                        try { await _core.DisposeAsync().ConfigureAwait(false); }
+                        try { await _core.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
                         finally
                         {
-                            if (_rpcClient is not null) await _rpcClient.DisposeAsync().ConfigureAwait(false);
+                            if (_rpcClient is not null) await _rpcClient.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
                         }
                     }
                     finally
@@ -606,7 +623,7 @@ namespace Lakona.Game.Client
             _stateChanges.Enqueue((change, observers));
             if (_stateChangesDispatching) return;
             _stateChangesDispatching = true;
-            ThreadPool.QueueUserWorkItem(_ => DispatchStateChanges());
+            _scheduler.Post(DispatchStateChanges);
         }
 
         private void DispatchStateChanges()

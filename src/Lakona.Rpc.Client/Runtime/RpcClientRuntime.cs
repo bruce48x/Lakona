@@ -50,6 +50,10 @@ namespace Lakona.Rpc.Client
             SingleReader = true,
             SingleWriter = true
         });
+        private readonly RpcClientScheduler _scheduler;
+        [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+        public RpcClientScheduler Scheduler => _scheduler;
+        private readonly TimeSpan _connectTimeout;
         private readonly ITransport _transport;
         private readonly IRpcSerializer _serializer;
         private readonly RpcKeepAliveOptions _keepAlive;
@@ -113,6 +117,7 @@ namespace Lakona.Rpc.Client
                 options.KeepAlive,
                 options.LoggerFactory)
         {
+            _connectTimeout = options.ConnectTimeout;
             _payloadLogger = RpcPayloadLogging.Create(options.LoggerFactory, RpcClientRequestLogging.Category, options.PayloadLogging);
         }
 
@@ -136,6 +141,8 @@ namespace Lakona.Rpc.Client
             _requestLogger = loggerFactory?.CreateLogger(RpcClientRequestLogging.Category)
                 ?? NullLogger.Instance;
             _connection = new RpcConnectionChannel(_transport, _keepAlive);
+            _scheduler = RpcClientScheduler.For(transport);
+            _connectTimeout = _scheduler.DefaultConnectTimeout;
         }
 
         /// <summary>
@@ -149,7 +156,7 @@ namespace Lakona.Rpc.Client
 
         /// <summary>Raised for each local connection state transition after subscribing.</summary>
         /// <remarks>
-        /// Notifications are serialized on the thread pool, outside runtime locks. Subscriber failures
+        /// Notifications are serialized outside runtime locks on the thread pool or single-threaded host loop. Subscriber failures
         /// are logged and isolated. The payload describes the transition; ConnectionState may already
         /// be newer. UI subscribers must marshal to their main thread. Startup and disposal do not
         /// wait for subscribers, and subscribing does not replay the current state.
@@ -215,13 +222,23 @@ namespace Lakona.Rpc.Client
                 SetConnectionState(RpcClientConnectionState.Connecting);
                 _startupCompletion = startup.Task;
                 _dispatchContext = (_hasConfiguredDispatchContext ? _configuredDispatchContext : SynchronizationContext.Current)
-                    ?? new RpcDispatchSynchronizationContext();
+                    ?? _scheduler.Context ?? new RpcDispatchSynchronizationContext();
             }
 
             try
             {
                 using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
-                await _transport.ConnectAsync(connecting.Token).ConfigureAwait(false);
+                using var timeout = _scheduler.CancelAfter(connecting, _connectTimeout);
+                try
+                {
+                    await _transport.ConnectAsync(connecting.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                    connecting.Token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException error) when (connecting.IsCancellationRequested &&
+                    !ct.IsCancellationRequested && !_cts.IsCancellationRequested)
+                {
+                    throw new TimeoutException("RPC connection timed out.", error);
+                }
                 lock (_lifecycleGate)
                 {
                     // A transport may finish connecting after cancellation. Never publish that connection.
@@ -229,10 +246,10 @@ namespace Lakona.Rpc.Client
                     if (Volatile.Read(ref _disposed) != 0)
                         throw new OperationCanceledException("RPC client was disposed during connection.", connecting.Token);
                     _connection.ResetActivity();
-                    _dispatchLoop = Task.Run(ProcessMessagesAsync);
-                    _recvLoop = Task.Run(ReceiveLoopAsync);
+                    _dispatchLoop = _scheduler.RunAsync(ProcessMessagesAsync);
+                    _recvLoop = _scheduler.RunAsync(ReceiveLoopAsync);
                     if (_keepAlive.Enabled)
-                        _keepAliveLoop = Task.Run(KeepAliveLoopAsync);
+                        _keepAliveLoop = _scheduler.RunAsync(KeepAliveLoopAsync);
                     SetConnectionState(RpcClientConnectionState.Connected);
                 }
             }
@@ -422,7 +439,7 @@ namespace Lakona.Rpc.Client
                     ? CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token)
                     : null)
                 {
-                    await SendFrameAsyncSerialized(frame.Memory, sending?.Token ?? _cts.Token).ConfigureAwait(false);
+                    await SendFrameAsyncSerialized(frame.Memory, sending?.Token ?? _cts.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
                 }
             }
             catch (Exception error)
@@ -470,22 +487,22 @@ namespace Lakona.Rpc.Client
             try
             {
                 StopConnection();
-                await _cancellationCompleted.Task.ConfigureAwait(false);
+                await _cancellationCompleted.Task.ConfigureAwait(_scheduler.IsSingleThreaded);
                 error = _cancellationError;
                 Cleanup(_dispatchCts.Cancel);
                 Cleanup(() => _pending.Close(new ObjectDisposedException(nameof(RpcClientRuntime))));
                 if (_startupCompletion is not null)
-                    await _startupCompletion.ConfigureAwait(false);
-                await JoinLoopAsync(_recvLoop).ConfigureAwait(false);
-                await JoinLoopAsync(_keepAliveLoop).ConfigureAwait(false);
+                    await _startupCompletion.ConfigureAwait(_scheduler.IsSingleThreaded);
+                await JoinLoopAsync(_recvLoop).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await JoinLoopAsync(_keepAliveLoop).ConfigureAwait(_scheduler.IsSingleThreaded);
                 _messageQueue.Writer.TryComplete();
-                await JoinLoopAsync(_dispatchLoop).ConfigureAwait(false);
-                await _sendsCompleted.Task.ConfigureAwait(false);
+                await JoinLoopAsync(_dispatchLoop).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await _sendsCompleted.Task.ConfigureAwait(_scheduler.IsSingleThreaded);
             }
             catch (Exception failure) { error = CombineErrors(error, failure); }
             finally
             {
-                try { await _transport.DisposeAsync().ConfigureAwait(false); }
+                try { await _transport.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
                 catch (Exception failure) { error = CombineErrors(error, failure); }
                 Cleanup(_connection.Dispose);
                 Cleanup(_cts.Dispose);
@@ -505,10 +522,10 @@ namespace Lakona.Rpc.Client
         private static Exception CombineErrors(Exception? earlier, Exception later) =>
             earlier is null ? later : new AggregateException(earlier, later);
 
-        private static async Task JoinLoopAsync(Task? loop)
+        private async Task JoinLoopAsync(Task? loop)
         {
             if (loop is null) return;
-            try { await loop.ConfigureAwait(false); }
+            try { await loop.ConfigureAwait(_scheduler.IsSingleThreaded); }
             catch { } // The loop's terminal reason is published through Disconnected.
         }
 
@@ -521,7 +538,7 @@ namespace Lakona.Rpc.Client
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    using var frame = await _connection.ReceiveApplicationFrameAsync(ct).ConfigureAwait(false);
+                    using var frame = await _connection.ReceiveApplicationFrameAsync(ct).ConfigureAwait(_scheduler.IsSingleThreaded);
                     if (frame.IsEmpty)
                         throw new InvalidOperationException("Transport closed.");
 
@@ -552,7 +569,7 @@ namespace Lakona.Rpc.Client
                                 }
                                 var middleware = _notificationReceiveMiddleware;
                                 if (middleware is null) Enqueue();
-                                else await middleware(push.Metadata, Enqueue, ct).ConfigureAwait(false);
+                                else await middleware(push.Metadata, Enqueue, ct).ConfigureAwait(_scheduler.IsSingleThreaded);
                                 if (enqueued && shouldWarn) LogNotificationBacklog(push, queuedCount, queuedBytes);
                             }
                             finally
@@ -585,11 +602,22 @@ namespace Lakona.Rpc.Client
             Exception? error = null;
             try
             {
-                await foreach (var message in _messageQueue.Reader.ReadAllAsync(_dispatchCts.Token).ConfigureAwait(false))
+                // ReadAllAsync internally suppresses context capture. Await the readiness signal
+                // directly so a host without a worker pool can resume on its own loop.
+                while (await _messageQueue.Reader.WaitToReadAsync(_dispatchCts.Token).ConfigureAwait(_scheduler.IsSingleThreaded))
                 {
-                    if (message is RpcPushFrame queuedPush) TrackNotificationDequeued(queuedPush);
-                    try { await DispatchOnContextAsync(() => DispatchMessage(message)).ConfigureAwait(false); }
-                    catch { DiscardMessage(message); throw; }
+                    var previousWasResponse = false;
+                    while (_messageQueue.Reader.TryRead(out var message))
+                    {
+                        if (message is RpcPushFrame queuedPush) TrackNotificationDequeued(queuedPush);
+                        // An awaited response can post its caller to the player context.
+                        // Queue a following push behind that continuation, but batch adjacent
+                        // pushes and adjacent replies instead of spending a frame per message.
+                        var defer = previousWasResponse && message is RpcPushFrame;
+                        previousWasResponse = message is RpcResponseFrame;
+                        try { await DispatchOnContextAsync(() => DispatchMessage(message), defer).ConfigureAwait(_scheduler.IsSingleThreaded); }
+                        catch { DiscardMessage(message); throw; }
+                    }
                 }
             }
             catch (OperationCanceledException) when (_dispatchCts.IsCancellationRequested) { }
@@ -597,13 +625,13 @@ namespace Lakona.Rpc.Client
             finally
             {
                 StopConnection(error);
-                await _cancellationCompleted.Task.ConfigureAwait(false);
+                await _cancellationCompleted.Task.ConfigureAwait(_scheduler.IsSingleThreaded);
                 if (_startupCompletion is not null)
-                    await _startupCompletion.ConfigureAwait(false);
+                    await _startupCompletion.ConfigureAwait(_scheduler.IsSingleThreaded);
                 // Stop the producer before releasing queued frames or publishing the terminal event.
-                await JoinLoopAsync(_recvLoop).ConfigureAwait(false);
-                await JoinLoopAsync(_keepAliveLoop).ConfigureAwait(false);
-                await _sendsCompleted.Task.ConfigureAwait(false);
+                await JoinLoopAsync(_recvLoop).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await JoinLoopAsync(_keepAliveLoop).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await _sendsCompleted.Task.ConfigureAwait(_scheduler.IsSingleThreaded);
                 while (_messageQueue.Reader.TryRead(out var message))
                 {
                     if (message is RpcPushFrame push) TrackNotificationDequeued(push);
@@ -616,8 +644,14 @@ namespace Lakona.Rpc.Client
             }
         }
 
-        private async Task DispatchOnContextAsync(Action action)
+        private async Task DispatchOnContextAsync(Action action, bool defer)
         {
+            if (_scheduler.IsSingleThreaded && !defer && SynchronizationContext.Current == _dispatchContext)
+            {
+                // The queue already woke us on the player thread. Avoid one frame per RPC.
+                action();
+                return;
+            }
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var state = 0;
             using var canceled = _dispatchCts.Token.Register(() =>
@@ -630,7 +664,7 @@ namespace Lakona.Rpc.Client
                 try { action(); completion.TrySetResult(true); }
                 catch (Exception error) { completion.TrySetException(error); }
             }, null);
-            await completion.Task.ConfigureAwait(false);
+            await completion.Task.ConfigureAwait(_scheduler.IsSingleThreaded);
         }
 
         private void DispatchMessage(IDisposable message)
@@ -704,7 +738,7 @@ namespace Lakona.Rpc.Client
             try
             {
                 await _connection.RunKeepAliveAsync(
-                    "RPC keepalive timed out.", StopConnection, _cts.Token).ConfigureAwait(false);
+                    "RPC keepalive timed out.", StopConnection, _cts.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
             catch (Exception error) { StopConnection(error); }
@@ -854,7 +888,7 @@ namespace Lakona.Rpc.Client
             _stateChanges.Enqueue((change, observers));
             if (_stateChangesDispatching) return;
             _stateChangesDispatching = true;
-            ThreadPool.QueueUserWorkItem(_ => DispatchStateChanges());
+            _scheduler.Post(DispatchStateChanges);
         }
 
         private void DispatchStateChanges()

@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../../src/Lakona.Rpc.Transport.WebSocket/Unity/UnityWsClient.cs" Link="UnityWsClient.cs" />
   </ItemGroup>
 
   <ItemGroup>

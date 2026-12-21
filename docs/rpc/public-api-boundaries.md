@@ -175,6 +175,9 @@ Core-owned connection module instead of receiving friend-assembly access to
 Core internals.
 
 - `RpcConnectionChannel`.
+- `IRpcScheduledTransport`, `RpcClientScheduler` and `RpcClientRuntime.Scheduler`
+  let the transport select the execution policy for that connection. Hosts
+  using the bundled WebSocket plugin need no application-level registration.
 
 The channel serializes transport writes, tracks send and receive activity,
 consumes keepalive ping/pong frames, measures RTT, and runs peer-liveness

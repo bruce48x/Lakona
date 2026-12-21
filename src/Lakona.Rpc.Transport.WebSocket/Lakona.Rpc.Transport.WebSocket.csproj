@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageId>Lakona.Rpc.Transport.WebSocket</PackageId>
-    <Version>0.11.54</Version>
+    <Version>0.11.56</Version>
     <Description>WebSocket client/server transport implementations for Lakona.Rpc.</Description>
     <PackageTags>rpc;transport;websocket</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -25,6 +25,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- NuGetForUnity extracts these alongside lib/. Only Unity compiles the bridge. -->
+    <Compile Remove="Unity/**/*.cs" />
+    <None Remove="Unity/**/*" />
+    <None Include="Unity/**/*" Pack="true" PackagePath="unity/%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="README.md" Pack="true" PackagePath="" />
   </ItemGroup>
 </Project>

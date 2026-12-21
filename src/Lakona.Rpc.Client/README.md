@@ -22,6 +22,13 @@ await client.ConnectAsync(cancellationToken);
 
 Use the project's actual generated namespace and configured transport/serializer.
 
+## Single-threaded players
+
+The bundled Unity WebGL WebSocket bridge selects player-loop scheduling for
+receive, dispatch and optional keepalive. Set `RpcClientOptions.ConnectTimeout`
+to configure the connection deadline. It defaults to eight seconds for this
+bridge and to infinite for native transports. Caller cancellation is independent.
+
 ## Guides
 
 - [RPC architecture](https://github.com/bruce48x/Lakona/blob/main/docs/rpc/architecture.md): connection lifecycle, ordered delivery, notification failures, and KeepAlive.

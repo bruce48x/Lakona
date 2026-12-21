@@ -109,6 +109,10 @@ internal static class UnityClientCodeTemplates
             [RequireComponent(typeof(UIDocument))]
             public sealed class GameController : MonoBehaviour
             {
+                #if (UNITY_WEBGL || UNITY_MINIGAME) && !UNITY_EDITOR
+                // The console provider starts a background writer. A host logger can be supplied here.
+                private static readonly ILoggerFactory ClientLoggerFactory = Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance;
+                #else
                 // Replace this provider to use Serilog, a game-engine logger, or another project-specific logger.
                 private static readonly ILoggerFactory ClientLoggerFactory = LoggerFactory.Create(static logging =>
                 {
@@ -119,6 +123,7 @@ internal static class UnityClientCodeTemplates
                     });
                     logging.SetMinimumLevel(LogLevel.Information);
                 });
+                #endif
 
                 [SerializeField] private string _serverHost = "127.0.0.1";
                 [SerializeField] private int _serverPort = 20000;
