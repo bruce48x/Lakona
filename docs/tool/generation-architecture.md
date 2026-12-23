@@ -568,9 +568,8 @@ must not reference the hotfix project as a normal compile dependency.
 ### Client Renderers
 
 WebClientRenderer supplies public HTML, CSS and module source plus the local
-preview helper. ServerAppRenderer selects the Web-only startup hooks. JSON
-uses the `web-json-v1` profile. MemoryPack uses the normal endpoint serializer
-and exposes `LakonaWebMemoryPack=true` to the compiler for the browser schema.
+preview helper. ServerAppRenderer selects the Web-only startup hooks and
+registers the WebSocket endpoint with the `web-json-v1` profile.
 The optional Web package embeds the client in Server.App
 at compile time. Local startup and explicit export materialize it as described
 in the [Web client guide](web-client.md). Web uses the common server Git

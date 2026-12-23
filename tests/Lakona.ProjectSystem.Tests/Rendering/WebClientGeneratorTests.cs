@@ -204,25 +204,8 @@ public sealed class WebClientGeneratorTests
         Assert.Contains("export type Pet = (Fox & { \"kind\": \"fox\" }) | (Bird & { \"kind\": 2 })", assets);
         Assert.Contains("\"Animal\": Pet | null", assets);
         Assert.Contains("\"Day\": WireValue<\"Contracts.Message.Day\">", assets);
-        Assert.DoesNotContain("const mpObjects", assets);
         var duplicate = Generate(contract.Replace("typeof(Bird), 2", "typeof(Bird), \"fox\""));
         Assert.Contains("Duplicate discriminator", Assert.Single(duplicate.Diagnostics).GetMessage());
-    }
-
-    [Fact]
-    public void MemoryPackRequiresAnExplicitLayoutAndUsesOrderInsteadOfDeclarationOrder()
-    {
-        Assert.Equal("LAKONA41001", Assert.Single(Generate(Contract, binary: true).Diagnostics).Id);
-        var contract = Contract.Replace("public class Message",
-            "[MemoryPack.MemoryPackable(MemoryPack.GenerateType.VersionTolerant)] public partial class Message")
-            .Replace("public long Id;", "[MemoryPack.MemoryPackOrder(2)] public long Id;")
-            .Replace("public string? Body", "[MemoryPack.MemoryPackOrder(0)] public string? Body")
-            .Replace("public int[] Tags", "[MemoryPack.MemoryPackOrder(1)] public int[] Tags");
-        var assets = Assets(Generate(contract, binary: true));
-        Assert.Contains("const defaultSerializer = memoryPackSerializer", assets);
-        Assert.Contains("""[["Body","String"],["Tags",["list","Int32"]],["Id","Int64"]]""", assets);
-        Assert.Contains("\"37/9/notification\"", assets);
-        Assert.Contains("\"37/5/response\"", assets);
     }
 
     [Theory]
@@ -244,7 +227,7 @@ public sealed class WebClientGeneratorTests
         ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator).Select(path => MetadataReference.CreateFromFile(path)).ToArray();
 
-    private static GeneratorRunResult Generate(string contract, string role = "ServerApp", bool binary = false)
+    private static GeneratorRunResult Generate(string contract, string role = "ServerApp")
     {
         var references = References();
         var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
@@ -259,23 +242,23 @@ public sealed class WebClientGeneratorTests
                 [RpcMethod(1)] System.Threading.Tasks.ValueTask PrivateAsync(Contracts.Message message);
             }
             """)], [..references, shared.ToMetadataReference()], options);
-        var driver = CSharpGeneratorDriver.Create([new WebClientGenerator()], optionsProvider: new OptionsProvider(role, binary));
+        var driver = CSharpGeneratorDriver.Create([new WebClientGenerator()], optionsProvider: new OptionsProvider(role));
         return Assert.Single(driver.RunGenerators(app).GetRunResult().Results);
     }
 
-    private sealed class OptionsProvider(string role, bool binary) : AnalyzerConfigOptionsProvider
+    private sealed class OptionsProvider(string role) : AnalyzerConfigOptionsProvider
     {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(role, binary);
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(role);
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
     }
 
-    private sealed class Options(string role, bool binary) : AnalyzerConfigOptions
+    private sealed class Options(string role) : AnalyzerConfigOptions
     {
         public override bool TryGetValue(string key, out string value)
         {
-            value = key == "build_property.LakonaWebMemoryPack" ? binary.ToString() : role;
-            return key is "build_property.LakonaProjectRole" or "build_property.LakonaWebMemoryPack";
+            value = role;
+            return key == "build_property.LakonaProjectRole";
         }
     }
 }

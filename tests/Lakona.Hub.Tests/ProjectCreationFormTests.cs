@@ -12,14 +12,11 @@ public sealed class ProjectCreationFormTests
         form.SelectedClient = ProjectCreationForm.Web;
         Assert.Empty(form.ClientVersionOptions);
         Assert.Equal("websocket", Assert.Single(form.TransportOptions).Id);
-        Assert.Equal(["json", "memorypack"], form.SerializerOptions.Select(option => option.Id));
+        Assert.Equal("json", Assert.Single(form.SerializerOptions).Id);
         var request = form.CreateRequest();
         Assert.Equal(LakonaClientEngine.Web, request.ClientEngine);
         Assert.Equal(LakonaTransport.WebSocket, request.Transport);
         Assert.Equal(LakonaSerializer.Json, request.Serializer);
-        form.SelectedSerializer = form.SerializerOptions.Single(option => option.Id == "memorypack");
-        Assert.Equal(LakonaSerializer.MemoryPack, form.CreateRequest().Serializer);
-        form.SelectedSerializer = form.SerializerOptions.Single(option => option.Id == "json");
         form.SelectedClient = ProjectCreationForm.Unity;
         Assert.Equal("kcp", form.SelectedTransport.Id);
         Assert.Equal("memorypack", form.SelectedSerializer.Id);

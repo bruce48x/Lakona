@@ -38,9 +38,6 @@ internal sealed class ServerAppRenderer : IPlanContributor
         var runArguments = arguments.Length == 0
             ? string.Empty
             : $"\n    <RunArguments>{string.Join(' ', arguments)}</RunArguments>";
-        var webBinary = spec.ClientEngine == ClientEngine.Web && spec.Serializer == SerializerKind.MemoryPack;
-        var webProperty = webBinary ? "\n    <LakonaWebMemoryPack>true</LakonaWebMemoryPack>" : "";
-        var webOption = webBinary ? "\n    <CompilerVisibleProperty Include=\"LakonaWebMemoryPack\" />" : "";
         var packageReferences = PackageReferenceRenderer.RenderSdkPackageReferences(
             DependencyPlanner.Create(ProjectTarget.ServerApp, spec).PackageReferences);
 
@@ -56,7 +53,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
             <RootNamespace>Server.App</RootNamespace>
             <AssemblyName>Server.App</AssemblyName>
             <BuildInParallel>false</BuildInParallel>
-            <LakonaProjectRole>ServerApp</LakonaProjectRole>{{webProperty}}
+            <LakonaProjectRole>ServerApp</LakonaProjectRole>
           </PropertyGroup>
 
           <ItemGroup>
@@ -66,7 +63,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
           </ItemGroup>
 
           <ItemGroup>
-        {{packageReferences}}{{webOption}}
+        {{packageReferences}}
           </ItemGroup>
 
           <ItemGroup>
@@ -317,7 +314,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
     }
 
     private static string SerializerName(LakonaProjectSpec spec) =>
-        spec.ClientEngine == ClientEngine.Web && spec.Serializer == SerializerKind.Json ? "web-json-v1" : ProjectOptionText.ToCliValue(spec.Serializer);
+        spec.ClientEngine == ClientEngine.Web ? "web-json-v1" : ProjectOptionText.ToCliValue(spec.Serializer);
 
     private static string RenderAppSettings(LakonaProjectSpec spec)
     {

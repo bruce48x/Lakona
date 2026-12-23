@@ -6,9 +6,9 @@ date and package versions of important releases are retained.
 
 ## 2026-12-23 — Browser clients from Shared contracts
 
-**Key releases** include `Lakona.Game.Web 0.3.0`, `Lakona.Tool 0.45.0` and `Lakona.Hub 0.20.0`.
+**Key releases** include `Lakona.Game.Web 0.3.1`, `Lakona.Tool 0.45.1` and `Lakona.Hub 0.20.1`.
 
-- Shared contracts generate a browser module and editor declarations for JSON with tagged polymorphism and custom converters, or MemoryPack with explicitly ordered members.
+- Shared contracts generate a browser module and editor declarations for JSON with tagged polymorphism and custom converters.
 - The module supports standalone RPC and Game clients, socket factories, custom codecs, diagnostics, cancellation and session recovery with optional reliable push cursor storage.
 - Tool and Hub create a plain HTML and Canvas arena with a local preview. Existing C# projects keep their client packages and generation path.
 

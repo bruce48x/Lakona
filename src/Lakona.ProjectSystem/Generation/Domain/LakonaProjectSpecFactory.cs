@@ -8,8 +8,9 @@ internal sealed class ProjectSpecFactory
     {
         var projectName = string.IsNullOrWhiteSpace(request.ProjectName) ? "MyGame" : request.ProjectName;
         var clientEngine = Map(request.ClientEngine);
-        if (clientEngine == ClientEngine.Web && request.Transport != LakonaTransport.WebSocket)
-            throw new ArgumentException("Web requires WebSocket.", nameof(request));
+        if (clientEngine == ClientEngine.Web &&
+            (request.Transport != LakonaTransport.WebSocket || request.Serializer != LakonaSerializer.Json))
+            throw new ArgumentException("Web requires WebSocket and JSON.", nameof(request));
 
         var layout = ProjectLayout.Create(projectName, request.OutputPath);
         var nuGetForUnitySource = ClientEnginePolicy.GetEffectiveNuGetForUnitySource(

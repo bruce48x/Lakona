@@ -15,10 +15,8 @@ cd Arena
 lakona-tool run
 ```
 
-JSON is the default. Choose MemoryPack in Hub or add `--serializer memorypack`
-to the creation command for a binary starter. Both profiles use WebSocket.
-The module selects its serializer at generation time. A client and its
-endpoint must agree on the profile.
+The Web starter uses WebSocket and JSON. To use another payload format,
+supply a custom serializer and configure the matching server endpoint.
 
 Open http://127.0.0.1:20081/ in two tabs. Pick different callsigns and move
 with WASD or the arrow keys. The local preview serves the public Client
@@ -157,8 +155,7 @@ await rpc.DisposeAsync()
   a Uint8Array and `decode(bytes, context)` returning a value. Context carries
   `ServiceId`, `MethodId` and `Kind` (request, response or notification).
   It handles business payloads only. A server needs the matching
-  `IRpcSerializer`. The module exports `jsonSerializer` and, for binary
-  projects, `memoryPackSerializer` to delegate unchanged methods.
+  `IRpcSerializer`. Delegate unchanged methods to the exported `jsonSerializer`.
 - A synchronous `frameCodec` can transform complete RPC envelopes, including
   control frames. Both `encode` and `decode` take and return a Uint8Array.
   The length prefix sits outside this hook. Match the server transform
@@ -225,29 +222,6 @@ declare module "./lakona.js" {
 }
 ```
 
-## MemoryPack wire and type mapping
-
-The binary starter uses the existing .NET `MemoryPackRpcSerializer`.
-Only business DTO bytes change. Both the browser code and the ordered
-schema come from Shared. The starter sets the compiler-visible App property
-`LakonaWebMemoryPack` to `true`. Set that property and include
-`<CompilerVisibleProperty Include="LakonaWebMemoryPack" />` in an ItemGroup
-when configuring an existing App for this profile.
-
-- Use `[MemoryPackable(GenerateType.VersionTolerant)]` classes with a unique
-  `[MemoryPackOrder(n)]` on each serialized member, as in the starter.
-  Ordinary MemoryPackable classes require contiguous explicit orders.
-  Version-tolerant readers skip unknown fields by length.
-- Supported values include booleans, integer and floating-point primitives,
-  decimal, char, strings, enums, nullable primitives, byte arrays, arrays,
-  lists and Dictionary with string, integer or enum keys. The JS conventions
-  for decimal, 64-bit values and base64 bytes are the same as for JSON.
-- Use the JSON profile for tagged inheritance, custom JSON converters,
-  Guid and date/time types. MemoryPack unions, arbitrary struct layouts,
-  custom formatters and circular references are outside this binary subset.
-  The browser limits nesting to 100 levels and aggregate collection entries
-  to one million per payload.
-
 ## Use an existing page or publish static files
 
 Use a Web starter as the server or reference Lakona.Game.Web privately on
@@ -277,8 +251,6 @@ From the Lakona repository, use Node 22 or later for these optional checks.
 - `node tests/Web/lifecycle.mjs <path-to-Client>` uses the JSON starter
   with scripted frames to check standalone RPC, codecs, keepalive, ordering,
   cancellation, deadlines, cursor storage, recovery and diagnostics.
-- `node tests/Web/memorypack.mjs <path-to-Client>` uses the binary starter
-  and checks encoded bytes, evolution and malformed payload handling.
 - `node tests/Web/arena.mjs <path-to-Client>` requires the running Web starter
   and checks declarations, two real sockets, movement seen by a peer and
   recovery on a replacement connection.

@@ -48,13 +48,8 @@ public sealed partial class LakonaRpcSourceGenerator
             .ToDictionary(t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), StringComparer.Ordinal);
         var services = RpcSymbolReader.FindServices(compilation, true, projects)
             .Where(s => symbols.ContainsKey(s.FullName)).ToArray();
-        var binary = context.AnalyzerConfigOptions.GlobalOptions.TryGetValue("build_property.LakonaWebMemoryPack", out var flag)
-            && string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
-        var memory = binary ? new MemoryPackSchema() : null;
         var dto = new WebTypes(ServerAppRpcContracts.EnumerateTypes(shared.GlobalNamespace));
         var js = new StringBuilder(Read("Runtime.js")).AppendLine()
-            .AppendLine(binary ? Read("MemoryPack.js") : "")
-            .AppendLine(binary ? "const defaultSerializer = memoryPackSerializer" : "const defaultSerializer = jsonSerializer")
             .AppendLine(Read("Sessions.js")).AppendLine(Read("Client.js"))
             .AppendLine("function createApi(call) { return {");
         var api = new StringBuilder("export interface RpcApi {\n");
@@ -79,9 +74,6 @@ public sealed partial class LakonaRpcSourceGenerator
                         throw new InvalidOperationException($"Web RPC overloads are unsupported: {service.FullName}.{method.Name}");
                     var member = Method(symbols[service.FullName], method.Name, "RpcMethodAttribute");
                     var request = dto.Describe(member.Parameters[0].Type);
-                    memory?.Register(service.ServiceId, method.MethodId, "request", member.Parameters[0].Type);
-                    if (!method.IsVoid)
-                        memory?.Register(service.ServiceId, method.MethodId, "response", ((INamedTypeSymbol)member.ReturnType).TypeArguments[0]);
                     var response = method.IsVoid ? "void" : dto.Describe(((INamedTypeSymbol)member.ReturnType).TypeArguments[0]);
                     js.AppendLine($"      [{Quote(method.Name)}]: (request, options) => call({service.ServiceId}, {method.MethodId}, request, {(method.IsVoid ? "true" : "false")}, options),");
                     api.AppendLine($"      {Quote(method.Name)}(request: {request}, options?: CallOptions): Promise<{response}>");
@@ -98,7 +90,6 @@ public sealed partial class LakonaRpcSourceGenerator
                         throw new InvalidOperationException($"Place callbacks for {service.FullName} in Shared.");
                     var member = Method(receiver, push.Name, "RpcNotificationAttribute");
                     var payload = dto.Describe(member.Parameters[0].Type);
-                    memory?.Register(service.ServiceId, push.MethodId, "notification", member.Parameters[0].Type);
                     var flat = callbackCounts[push.Name] == 1;
                     routes.AppendLine($"  [\"{service.ServiceId}/{push.MethodId}\", {{ scope: {Quote(scope)}, name: {Quote(push.Name)}, flat: {(flat ? "true" : "false")} }}],");
                     var signature = $"{Quote(push.Name)}?(value: {payload}): void | Promise<void>";
@@ -113,10 +104,9 @@ public sealed partial class LakonaRpcSourceGenerator
             js.AppendLine("  },");
             api.AppendLine("  }");
         }
-        js.AppendLine("} }").Append(routes).AppendLine("])").Append(dto.Constants).Append(memory?.Emit());
+        js.AppendLine("} }").Append(routes).AppendLine("])").Append(dto.Constants);
         var declarations = api.AppendLine("}").Append(callbacks).AppendLine("}")
-            .Append(dto.Declarations).AppendLine(Read("Runtime.d.ts"))
-            .AppendLine(binary ? "export const memoryPackSerializer: RpcSerializer" : "").ToString();
+            .Append(dto.Declarations).AppendLine(Read("Runtime.d.ts")).ToString();
         var source = Read("WebAssets.cs.txt")
             .Replace("/*ENUM_CONVERTERS*/", dto.Converters.ToString())
             .Replace("/*DECLARATIONS*/", Quote(declarations))

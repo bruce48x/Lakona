@@ -422,11 +422,11 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
     {
         if (SelectedClient.Id == Web.Id)
         {
-            var enteringWeb = previousProfile is null;
             previousProfile ??= (SelectedTransport.Id, SelectedSerializer.Id);
             TransportOptions = [Find(TransportOptions, "websocket")];
+            SerializerOptions = [Find(SerializerOptions, "json")];
             SelectedTransport = TransportOptions[0];
-            if (enteringWeb) SelectedSerializer = Find(SerializerOptions, "json");
+            SelectedSerializer = SerializerOptions[0];
         }
         else if (previousProfile is { } saved)
         {

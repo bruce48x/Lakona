@@ -21,7 +21,7 @@ class BrowserClient {
       queueMicrotask(() => this.#observe(options.onDiagnostic, Object.freeze(event)))
     this.#options = {
       ...options,
-      serializer: options.serializer ?? defaultSerializer,
+      serializer: options.serializer ?? jsonSerializer,
       connectTimeoutMs: milliseconds(options.connectTimeoutMs ?? 8000),
       requestTimeoutMs: milliseconds(options.requestTimeoutMs ?? 15000)
     }

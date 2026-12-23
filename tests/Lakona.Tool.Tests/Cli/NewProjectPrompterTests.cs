@@ -20,7 +20,7 @@ public sealed class NewProjectPrompterTests
         Assert.Equal(ClientEngine.Web, options.ClientEngine);
         Assert.Equal(TransportKind.WebSocket, options.Transport);
         Assert.Equal(SerializerKind.Json, options.Serializer);
-        Assert.Equal(SerializerKind.MemoryPack, prompter.Complete(NewProjectOptionParser.Parse([..args, "--serializer", "memorypack"])).Serializer);
+        Assert.Throws<CliUsageException>(() => prompter.Complete(NewProjectOptionParser.Parse([..args, "--serializer", "memorypack"])));
         Assert.Throws<CliUsageException>(() => prompter.Complete(NewProjectOptionParser.Parse([..args, "--transport", "kcp"])));
     }
 

@@ -17,6 +17,8 @@ public sealed class LakonaProjectCreatorTests
             var creator = new LakonaProjectCreator(new GitUnavailableRunner());
             var web = new LakonaProjectCreationRequest("Browser", outputRoot, LakonaClientEngine.Web,
                 Transport: LakonaTransport.WebSocket, Serializer: LakonaSerializer.Json);
+            Assert.Throws<ArgumentException>(() => new ProjectSpecFactory().Create(
+                web with { Serializer = LakonaSerializer.MemoryPack }));
             var project = await creator.CreateAsync(web, TestContext.Current.CancellationToken);
             Assert.Equal(LakonaProjectClient.Web, new LakonaProjectInspector().Inspect(project.RootPath).Client);
             var client = Path.Combine(project.RootPath, "Client");

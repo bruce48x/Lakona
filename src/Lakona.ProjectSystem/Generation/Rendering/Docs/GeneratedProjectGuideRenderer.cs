@@ -298,7 +298,7 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
             "without textures, and the project uses SDK-style package references.",
         ClientEngine.Web =>
             "Edit Client/index.html, style.css and main.js and refresh the browser. Change contracts in Shared and restart with `lakona-tool run` to regenerate lakona.js and lakona.d.ts. " +
-            "JavaScript represents 64-bit integers as decimal strings with either JSON or MemoryPack. Deploy Client/ as static files and configure the WebSocket URL in main.js. No npm setup is needed.",
+            "WebSocket uses the web-json-v1 profile with 64-bit integers represented as decimal strings. Deploy Client/ as static files and configure the WebSocket URL in main.js. No npm setup is needed.",
         ClientEngine.Console =>
             "The console client is intended for smoke/load flows and generates no game-engine assets.",
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, null)

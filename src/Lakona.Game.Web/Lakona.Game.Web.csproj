@@ -6,7 +6,7 @@
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <NoWarn>$(NoWarn);RS2008;NU5128</NoWarn>
     <PackageId>Lakona.Game.Web</PackageId>
-    <Version>0.3.0</Version>
+    <Version>0.3.1</Version>
     <Description>Browser ES module and TypeScript declarations generated from Lakona Shared contracts.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeBuildOutput>false</IncludeBuildOutput>
@@ -20,7 +20,7 @@
     <Compile Include="$(ContractSources)\LakonaRpcSourceGenerator.Models.cs" />
     <Compile Include="$(ContractSources)\LakonaRpcSourceGenerator.Naming.cs" />
     <Compile Include="$(ContractSources)\LakonaRpcSourceGenerator.SymbolReader.cs" />
-    <EmbeddedResource Include="Runtime.js;MemoryPack.js;Sessions.js;Client.js;Runtime.d.ts;WebAssets.cs.txt" WithCulture="false" LogicalName="Lakona.Game.Web.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Runtime.js;Sessions.js;Client.js;Runtime.d.ts;WebAssets.cs.txt" WithCulture="false" LogicalName="Lakona.Game.Web.%(Filename)%(Extension)" />
     <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     <None Update="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>

@@ -8,12 +8,13 @@ internal sealed class NewProjectPrompter(global::ToolText text, global::ICliTerm
     private static NewProjectOptions ApplyWebDefaults(NewProjectOptions options)
     {
         if (options.ClientEngine != LakonaClientEngine.Web) return options;
-        if (options.HasExplicit(NewProjectOptionPresence.Transport) && options.Transport != LakonaTransport.WebSocket)
-            throw new global::CliUsageException("Web requires --transport websocket.");
+        if ((options.HasExplicit(NewProjectOptionPresence.Transport) && options.Transport != LakonaTransport.WebSocket) ||
+            (options.HasExplicit(NewProjectOptionPresence.Serializer) && options.Serializer != LakonaSerializer.Json))
+            throw new global::CliUsageException("Web requires --transport websocket --serializer json.");
         return options with
         {
             Transport = LakonaTransport.WebSocket,
-            Serializer = options.HasExplicit(NewProjectOptionPresence.Serializer) ? options.Serializer : LakonaSerializer.Json,
+            Serializer = LakonaSerializer.Json,
             Presence = options.Presence | NewProjectOptionPresence.Transport | NewProjectOptionPresence.Serializer
         };
     }

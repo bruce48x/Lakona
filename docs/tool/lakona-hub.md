@@ -629,8 +629,8 @@ The creation form shows the project name, output location, client and engine
 version, transport, serializer, and cluster Membership provider on one page.
 The NuGetForUnity source appears for Unity and Tuanjie and is hidden for Godot
 and for Console and Web. Console and Web disable the engine version field.
-Selecting [Web](web-client.md) fixes the transport to WebSocket and defaults
-to JSON. MemoryPack is also available.
+Selecting [Web](web-client.md) fixes the transport to WebSocket and the
+serializer to JSON.
 Leaving Web restores the previous transport and serializer. Web projects
 open their client directory with the selected code editor.
 
