@@ -6,7 +6,11 @@ library can use the same module. No Node, npm or TypeScript build is required.
 
 ## Run the starter
 
-Use .NET 10 and a matching Lakona.Tool and Lakona.Game.Web package set.
+Use a matching Lakona.Tool and Lakona.Game.Web package set. For the
+System.Text.Json fixes in .NET 10.0.16, use .NET 10.0.16 or a newer patched
+10.0 runtime on the host. For self-contained deployments, republish with
+the patched runtime. Updating the NuGet package alone does not update the
+shared runtime.
 Select Web in Hub or run these commands.
 
 ```sh

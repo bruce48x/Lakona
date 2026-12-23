@@ -6,11 +6,11 @@ date and package versions of important releases are retained.
 
 ## 2026-12-23 — Browser clients from Shared contracts
 
-**Key releases** include `Lakona.Game.Web 0.3.1`, `Lakona.Tool 0.45.1` and `Lakona.Hub 0.20.1`.
+**Key releases** include `Lakona.Game.Web 0.3.1`, `Lakona.Rpc.Serializer.Json 0.11.47`, `Lakona.Tool 0.45.2` and `Lakona.Hub 0.20.2`.
 
 - Shared contracts generate a browser module and editor declarations for JSON with tagged polymorphism and custom converters.
 - The module supports standalone RPC and Game clients, socket factories, custom codecs, diagnostics, cancellation and session recovery with optional reliable push cursor storage.
-- Tool and Hub create a plain HTML and Canvas arena with a local preview. Existing C# projects keep their client packages and generation path.
+- Tool and Hub create a plain HTML and Canvas arena with a local preview. The Web template and JSON serializer pin System.Text.Json 10.0.16 for .NET Standard. Use a patched .NET 10 runtime for CVE-2026-128145 and CVE-2026-136570.
 
 ## 2026-12-21 — Single-threaded RPC and WebSocket support for Unity WebGL and compatible mini-game players
 

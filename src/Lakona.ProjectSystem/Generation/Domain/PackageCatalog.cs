@@ -25,5 +25,5 @@ internal sealed class PackageCatalog
     public string LakonaRpcSerializerJson => global::GeneratedProjectPackageVersions.LakonaRpcSerializerJson;
     public string LakonaRpcSerializerMemoryPack => global::GeneratedProjectPackageVersions.LakonaRpcSerializerMemoryPack;
     public string SystemTextJson => "8.0.6";
-    public string WebSystemTextJson => "10.0.2";
+    public string WebSystemTextJson => "10.0.16";
 }
