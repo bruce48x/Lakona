@@ -5,5 +5,6 @@ internal enum ClientEngine
     Unity,
     Tuanjie,
     Godot,
-    Console
+    Console,
+    Web
 }

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lakona · Arena</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header><strong>LAKONA <span> / </span> ARENA</strong><output id="status">Ready</output></header>
+    <section>
+      <canvas width="1280" height="720" aria-label="Multiplayer arena"></canvas>
+      <form>
+        <h1>Enter the arena</h1>
+        <label for="name">Callsign</label>
+        <input id="name" required maxlength="20" autofocus autocomplete="off" placeholder="Player name">
+        <button>Play</button>
+        <div role="alert"></div>
+      </form>
+    </section>
+    <footer>Move with WASD or arrow keys. You fire automatically. <b id="score"></b></footer>
+  </main>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

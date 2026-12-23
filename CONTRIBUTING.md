@@ -54,7 +54,7 @@ a document leaves the current contributor path.
 | RPC | [Architecture](./docs/rpc/architecture.md), [Transport Contract](./docs/rpc/transport-contract.md), [Source Generation](./docs/rpc/source-generation.md), [Public API Boundaries](./docs/rpc/public-api-boundaries.md), [Wire Protocol](./docs/rpc/wire-protocol-v1.md), [Status Model](./docs/rpc/status-error-model.md) |
 | Hotfix generation and service binding | [Architecture](./docs/hotfix/architecture.md), [Service Binding](./docs/hotfix/service-binding.md) |
 | Packaging and deployment | [Packaging and Deployment](./docs/deployment.md) |
-| Project tooling | [Default Experience](./docs/tool/default-experience.md), [Generation Architecture](./docs/tool/generation-architecture.md), [Lakona Hub](./docs/tool/lakona-hub.md), [Agent Skills](./docs/tool/agent-skills.md), [Package Version Graph](./docs/tool/package-version-graph.md) |
+| Project tooling | [Default Experience](./docs/tool/default-experience.md), [Web Client](./docs/tool/web-client.md), [Generation Architecture](./docs/tool/generation-architecture.md), [Lakona Hub](./docs/tool/lakona-hub.md), [Agent Skills](./docs/tool/agent-skills.md), [Package Version Graph](./docs/tool/package-version-graph.md) |
 
 Durable design notes belong under `docs/**`. Delete completed plans, obsolete
 roadmaps, and history-only notes instead of retaining them in the default

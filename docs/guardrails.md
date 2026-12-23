@@ -104,6 +104,8 @@ reserved ranges do not imply that every ID is implemented.
 Other leading digits are reserved. Diagnostic severity is independent of its
 ID. Allocate new rules within their owner's range and check for collisions.
 
+The optional Web generator reports `LAKONA41001` for contracts it cannot expose to the [browser client](tool/web-client.md).
+
 ### Migration from previous IDs
 
 This release changes diagnostic identifiers, not rule behavior or severity.

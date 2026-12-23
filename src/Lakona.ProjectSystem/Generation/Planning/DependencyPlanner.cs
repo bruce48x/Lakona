@@ -41,6 +41,9 @@ internal static class DependencyPlanner
 
         references.Add(Sdk("MemoryPack", catalog.MemoryPack));
         references.Add(Sdk("MemoryPack.Generator", catalog.MemoryPack, privateAssets: "all", includeAssets: AnalyzerIncludeAssets));
+        // Web contracts can use JSON attributes on both Shared target frameworks.
+        if (spec.ClientEngine == ClientEngine.Web)
+            references.Add(Sdk("System.Text.Json", catalog.WebSystemTextJson));
 
         return references;
     }
@@ -56,6 +59,9 @@ internal static class DependencyPlanner
             Sdk("MemoryPack", catalog.MemoryPack),
             Sdk("MemoryPack.Generator", catalog.MemoryPack, privateAssets: "all", includeAssets: AnalyzerIncludeAssets)
         };
+
+        if (spec.ClientEngine == ClientEngine.Web)
+            references.Add(Sdk("Lakona.Game.Web", catalog.LakonaGameWeb, privateAssets: "all"));
 
         if (spec.MembershipProvider != MembershipProviderKind.Memory)
         {

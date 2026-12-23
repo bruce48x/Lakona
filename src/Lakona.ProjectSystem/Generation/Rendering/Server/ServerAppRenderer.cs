@@ -1,6 +1,7 @@
 using Lakona.ProjectSystem.Generation.Domain;
 using Lakona.ProjectSystem.Generation.Planning;
 using Lakona.ProjectSystem.Generation.Rendering.Common;
+using Lakona.ProjectSystem.Generation.Rendering.Client;
 
 namespace Lakona.ProjectSystem.Generation.Rendering.Server;
 
@@ -37,6 +38,9 @@ internal sealed class ServerAppRenderer : IPlanContributor
         var runArguments = arguments.Length == 0
             ? string.Empty
             : $"\n    <RunArguments>{string.Join(' ', arguments)}</RunArguments>";
+        var webBinary = spec.ClientEngine == ClientEngine.Web && spec.Serializer == SerializerKind.MemoryPack;
+        var webProperty = webBinary ? "\n    <LakonaWebMemoryPack>true</LakonaWebMemoryPack>" : "";
+        var webOption = webBinary ? "\n    <CompilerVisibleProperty Include=\"LakonaWebMemoryPack\" />" : "";
         var packageReferences = PackageReferenceRenderer.RenderSdkPackageReferences(
             DependencyPlanner.Create(ProjectTarget.ServerApp, spec).PackageReferences);
 
@@ -52,7 +56,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
             <RootNamespace>Server.App</RootNamespace>
             <AssemblyName>Server.App</AssemblyName>
             <BuildInParallel>false</BuildInParallel>
-            <LakonaProjectRole>ServerApp</LakonaProjectRole>
+            <LakonaProjectRole>ServerApp</LakonaProjectRole>{{webProperty}}
           </PropertyGroup>
 
           <ItemGroup>
@@ -62,7 +66,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
           </ItemGroup>
 
           <ItemGroup>
-        {{packageReferences}}
+        {{packageReferences}}{{webOption}}
           </ItemGroup>
 
           <ItemGroup>
@@ -147,9 +151,11 @@ internal sealed class ServerAppRenderer : IPlanContributor
             """,
             _ => throw new ArgumentOutOfRangeException(nameof(spec), spec.Transport, null)
         };
-        var serializerName = ProjectOptionText.ToCliValue(spec.Serializer);
+        var serializerName = SerializerName(spec);
         var endpointSerializer = spec.Serializer switch
         {
+            SerializerKind.Json when spec.ClientEngine == ClientEngine.Web =>
+                "new JsonRpcSerializer(Lakona.Game.Web.WebAssets.JsonOptions())",
             SerializerKind.Json => "new JsonRpcSerializer()",
             SerializerKind.MemoryPack => "new MemoryPackRpcSerializer()",
             _ => throw new ArgumentOutOfRangeException(nameof(spec), spec.Serializer, null)
@@ -160,7 +166,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
         {{transportUsing}}
         using Microsoft.Extensions.Logging;
 
-        return await LakonaGameServer.RunAsync(args, static server => server
+        {{(spec.ClientEngine == ClientEngine.Web ? WebClientRenderer.PreviewStartup : "")}}return await LakonaGameServer.RunAsync(args, static server => server
             {{(membershipRegistration is null ? "" : membershipRegistration + "\n    ")}}.ConfigureLogging(static logging => logging.AddSimpleConsole(options =>
             {
                 options.SingleLine = true;
@@ -310,12 +316,15 @@ internal sealed class ServerAppRenderer : IPlanContributor
         """;
     }
 
+    private static string SerializerName(LakonaProjectSpec spec) =>
+        spec.ClientEngine == ClientEngine.Web && spec.Serializer == SerializerKind.Json ? "web-json-v1" : ProjectOptionText.ToCliValue(spec.Serializer);
+
     private static string RenderAppSettings(LakonaProjectSpec spec)
     {
         var endpoint = new Dictionary<string, object?>
         {
             ["Transport"] = ProjectOptionText.ToCliValue(spec.Transport),
-            ["Serializer"] = ProjectOptionText.ToCliValue(spec.Serializer),
+            ["Serializer"] = SerializerName(spec),
             ["Host"] = "127.0.0.1",
             ["Port"] = 20000,
             ["ReliablePush"] = false,

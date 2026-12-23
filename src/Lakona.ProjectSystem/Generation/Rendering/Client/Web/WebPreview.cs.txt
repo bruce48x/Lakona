@@ -1,0 +1,39 @@
+using Lakona.Game.Web;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.FileProviders;
+
+internal static class WebPreview
+{
+    public static async Task<WebApplication?> StartAsync()
+    {
+        // Resolve from App/bin/<configuration>/<framework>, independent of
+        // whether the tool, IDE or dotnet run launched the process.
+        var project = Path.GetFullPath("../../..", AppContext.BaseDirectory);
+        if (!File.Exists(Path.Combine(project, "Server.App.csproj"))) return null;
+        var root = Path.GetFullPath("../../Client", project);
+        if (!File.Exists(Path.Combine(root, "index.html"))) return null;
+        WebAssets.WriteTo(root);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 20081));
+        var app = builder.Build();
+        try
+        {
+            var files = new PhysicalFileProvider(root);
+            app.Lifetime.ApplicationStopped.Register(files.Dispose);
+            app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = files });
+            app.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = files,
+                OnPrepareResponse = context => context.Context.Response.Headers.CacheControl = "no-store"
+            });
+            await app.StartAsync();
+            return app;
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
+    }
+}

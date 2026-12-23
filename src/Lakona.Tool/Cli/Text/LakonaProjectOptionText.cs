@@ -10,6 +10,7 @@ internal static class LakonaProjectOptionText
         LakonaClientEngine.Tuanjie => "tuanjie",
         LakonaClientEngine.Godot => "godot",
         LakonaClientEngine.Console => "console",
+        LakonaClientEngine.Web => "web",
         _ => throw new ArgumentOutOfRangeException(nameof(value), value, null)
     };
 

@@ -50,7 +50,7 @@ public sealed class LakonaProjectCreator : ILakonaProjectCreator
                 new AgentSkillsRenderer(),
                 new GeneratedProjectGuideRenderer()
             ],
-            [new UnityClientRenderer(), new GodotClientRenderer(), new ConsoleClientRenderer()]),
+            [new UnityClientRenderer(), new GodotClientRenderer(), new ConsoleClientRenderer(), new WebClientRenderer()]),
         new GenerationExecutor(new TransactionalOutputWriter()),
         new GitInitializer(gitCommandRunner),
         unityDependencyRestorer);

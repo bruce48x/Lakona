@@ -9,6 +9,33 @@ namespace Lakona.ProjectSystem.Tests;
 public sealed class LakonaProjectCreatorTests
 {
     [Fact]
+    public async Task Web_UsesPlainBrowserAssetsAndOnlyTheWebAppReferencesTheGenerator()
+    {
+        var outputRoot = CreateTempRoot();
+        try
+        {
+            var creator = new LakonaProjectCreator(new GitUnavailableRunner());
+            var web = new LakonaProjectCreationRequest("Browser", outputRoot, LakonaClientEngine.Web,
+                Transport: LakonaTransport.WebSocket, Serializer: LakonaSerializer.Json);
+            var project = await creator.CreateAsync(web, TestContext.Current.CancellationToken);
+            Assert.Equal(LakonaProjectClient.Web, new LakonaProjectInspector().Inspect(project.RootPath).Client);
+            var client = Path.Combine(project.RootPath, "Client");
+            Assert.Equal(["index.html", "main.js", "style.css"], Directory.GetFiles(client).Select(path => Path.GetFileName(path)!).Order().ToArray());
+            var server = Path.Combine("Server", "App", "Server.App.csproj");
+            Assert.Contains("Lakona.Game.Web", File.ReadAllText(Path.Combine(project.RootPath, server)));
+            Assert.DoesNotContain("Lakona.Game.Web", File.ReadAllText(Path.Combine(project.RootPath, "Shared", "Shared.csproj")));
+            var console = await creator.CreateAsync(web with { ProjectName = "Headless", ClientEngine = LakonaClientEngine.Console },
+                TestContext.Current.CancellationToken);
+            Assert.DoesNotContain("Lakona.Game.Web", File.ReadAllText(Path.Combine(console.RootPath, server)));
+            Assert.False(File.Exists(Path.Combine(console.RootPath, "Server", "App", "WebPreview.cs")));
+        }
+        finally
+        {
+            Directory.Delete(outputRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CreateAsync_GeneratesCompleteConsoleProjectThroughSharedFacade()
     {
         var outputRoot = CreateTempRoot();

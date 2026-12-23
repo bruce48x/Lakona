@@ -8,6 +8,9 @@ internal sealed class ProjectSpecFactory
     {
         var projectName = string.IsNullOrWhiteSpace(request.ProjectName) ? "MyGame" : request.ProjectName;
         var clientEngine = Map(request.ClientEngine);
+        if (clientEngine == ClientEngine.Web && request.Transport != LakonaTransport.WebSocket)
+            throw new ArgumentException("Web requires WebSocket.", nameof(request));
+
         var layout = ProjectLayout.Create(projectName, request.OutputPath);
         var nuGetForUnitySource = ClientEnginePolicy.GetEffectiveNuGetForUnitySource(
             clientEngine,
@@ -35,6 +38,7 @@ internal sealed class ProjectSpecFactory
         LakonaClientEngine.Tuanjie => ClientEngine.Tuanjie,
         LakonaClientEngine.Godot => ClientEngine.Godot,
         LakonaClientEngine.Console => ClientEngine.Console,
+        LakonaClientEngine.Web => ClientEngine.Web,
         _ => throw new ArgumentOutOfRangeException(nameof(value), value, null)
     };
 

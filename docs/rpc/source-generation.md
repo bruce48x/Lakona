@@ -51,6 +51,22 @@ install. `Lakona.Rpc.Core` carries the matching assembly under NuGet's analyzer
 path; `Lakona.Rpc.Client` and `Lakona.Rpc.Server` bring Core in transitively.
 Shared contract projects may reference Core directly.
 
+## Browser client generation
+
+The opt-in [Web client](../tool/web-client.md) uses the separate
+`Lakona.Game.Web` analyzer in ServerApp. It links the existing service reader,
+model, naming and assembly selection sources and emits only services declared
+in the selected Shared assembly. DTO declarations follow reachable public
+member types, including concrete generic arguments and nullable elements.
+The module includes runtime code, enum constants, service methods and push
+routes scoped by service. JSON discriminators produce tagged unions. When
+`LakonaWebMemoryPack` is compiler-visible and true, the Web generator also
+emits ordered per-method binary schemas. Both browser facades share one API
+and callback map. The compiler adds a C# asset container to the App compilation.
+Local startup or explicit export writes the browser files. LAKONA41001
+reports unsupported Web contracts. The following table describes the
+existing C# generator, which is independent of Web.
+
 ## Project Configuration
 
 Generated Lakona Game projects declare these roles in their respective project files.

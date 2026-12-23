@@ -128,6 +128,11 @@ public sealed class LakonaProjectInspector
             return (LakonaProjectClient.Console, null);
         }
 
+        if (File.Exists(Path.Combine(clientDirectory, "index.html")))
+        {
+            return (LakonaProjectClient.Web, null);
+        }
+
         diagnostics.Add(new("missing-client", $"No supported client project was found in {clientDirectory}."));
         return (LakonaProjectClient.Unknown, null);
     }
@@ -203,7 +208,13 @@ public sealed class LakonaProjectInspector
     private static ProjectLayout ResolveLayout(string rootPath) => new(
         FindTopLevelDirectory(rootPath, "Shared", directory => File.Exists(Path.Combine(directory, "Shared.csproj"))),
         FindTopLevelDirectory(rootPath, "Server", directory => ServerMarkers.Any(marker => File.Exists(Resolve(directory, marker)))),
-        FindTopLevelDirectory(rootPath, "Client", directory => ClientMarkers.Any(marker => File.Exists(Resolve(directory, marker)))));
+        // A documentation site can also contain index.html. Preserve all existing
+        // engine matches, including renamed client roots, before looking for Web.
+        FindTopLevelDirectory(rootPath, "Client", directory => ClientMarkers.Any(marker => File.Exists(Resolve(directory, marker)))) ??
+        FindTopLevelDirectory(rootPath, "Client", directory =>
+            File.Exists(Path.Combine(directory, "index.html")) &&
+            (Path.GetFileName(directory).Equals("Client", StringComparison.OrdinalIgnoreCase) ||
+             File.Exists(Path.Combine(directory, "main.js")))));
 
     private static LayoutPath[] RequiredPaths(string rootPath, ProjectLayout layout) =>
     [

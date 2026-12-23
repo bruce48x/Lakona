@@ -4,6 +4,14 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
+## 2026-12-23 — Browser clients from Shared contracts
+
+**Key releases** include `Lakona.Game.Web 0.3.0`, `Lakona.Tool 0.45.0` and `Lakona.Hub 0.20.0`.
+
+- Shared contracts generate a browser module and editor declarations for JSON with tagged polymorphism and custom converters, or MemoryPack with explicitly ordered members.
+- The module supports standalone RPC and Game clients, socket factories, custom codecs, diagnostics, cancellation and session recovery with optional reliable push cursor storage.
+- Tool and Hub create a plain HTML and Canvas arena with a local preview. Existing C# projects keep their client packages and generation path.
+
 ## 2026-12-21 — Single-threaded RPC and WebSocket support for Unity WebGL and compatible mini-game players
 
 **Key releases** include `Lakona.Rpc.Core 0.16.15`, `Lakona.Rpc.Client 0.14.28`, `Lakona.Game.Client 0.7.2`, `Lakona.Rpc.Transport.WebSocket 0.11.56`, `Lakona.Tool 0.43.157` and `Lakona.Hub 0.18.50`.

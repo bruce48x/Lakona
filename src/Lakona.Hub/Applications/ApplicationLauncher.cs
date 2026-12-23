@@ -49,10 +49,10 @@ internal static class ApplicationLaunchPlanner
             (LakonaProjectClient.Unity, LocalApplicationKind.Unity) => new[] { "-projectPath", clientDirectory },
             (LakonaProjectClient.Tuanjie, LocalApplicationKind.Tuanjie) => new[] { "-projectPath", clientDirectory },
             (LakonaProjectClient.Godot, LocalApplicationKind.Godot) => new[] { "--editor", "--path", clientDirectory },
-            (LakonaProjectClient.Console, LocalApplicationKind.Rider) or
-            (LakonaProjectClient.Console, LocalApplicationKind.VisualStudio) or
-            (LakonaProjectClient.Console, LocalApplicationKind.VisualStudioCode) or
-            (LakonaProjectClient.Console, LocalApplicationKind.Other) => null,
+            (LakonaProjectClient.Console or LakonaProjectClient.Web, LocalApplicationKind.Rider) or
+            (LakonaProjectClient.Console or LakonaProjectClient.Web, LocalApplicationKind.VisualStudio) or
+            (LakonaProjectClient.Console or LakonaProjectClient.Web, LocalApplicationKind.VisualStudioCode) or
+            (LakonaProjectClient.Console or LakonaProjectClient.Web, LocalApplicationKind.Other) => null,
             _ => throw new ArgumentException("The selected application does not match the project client.", nameof(application))
         };
 

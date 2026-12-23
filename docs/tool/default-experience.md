@@ -12,6 +12,15 @@ The generated project must present Lakona.Game's core identity clearly:
 
 These capabilities are part of the default application model. The tool should reduce user-facing configuration and expose only values that are both understandable and likely to vary between machines or deployments.
 
+## Browser projects
+
+`lakona-tool new --name Arena --client-engine web` selects WebSocket and JSON
+without additional prompts. Use `--serializer memorypack` for an ordered
+binary contract. The [Web client](web-client.md) runs the same
+arena in an HTML page with no engine installation. A normal local run
+materializes the generated module and declarations and serves the page on
+http://127.0.0.1:20081/.
+
 ## Default Application Model
 
 Every generated project includes:

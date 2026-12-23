@@ -448,8 +448,8 @@ Rules:
 
 | Target | Always Includes | Conditional Includes |
 | --- | --- | --- |
-| Shared | `Lakona.Rpc.Core`, `MemoryPack`, `MemoryPack.Generator` | none |
-| ServerApp | `Lakona.Game.Server`, `Microsoft.Extensions.Logging.Console`, `MemoryPack`, `MemoryPack.Generator`, selected endpoint transport and serializer | none |
+| Shared | `Lakona.Rpc.Core`, `MemoryPack`, `MemoryPack.Generator` | `System.Text.Json` for JSON attributes on both Web Shared targets only |
+| ServerApp | `Lakona.Game.Server`, `Microsoft.Extensions.Logging.Console`, `MemoryPack`, `MemoryPack.Generator`, selected endpoint transport and serializer | private `Lakona.Game.Web` analyzer for Web only |
 | UnityClient | `Lakona.Rpc.Core` as a physical NuGetForUnity dependency, `Lakona.Rpc.Client`, selected transport, selected serializer, `Lakona.Game.Client`, `Lakona.Game.Abstractions`, `Microsoft.Extensions.Logging.Console`, `MemoryPack` and its generator | SDK-resolved transitive packages, with a `System.Text.Json` baseline for MemoryPack logging |
 | GodotClient | `Lakona.Game.Client`, selected transport, selected serializer, `Microsoft.Extensions.Logging.Console` | local Godot SDK NuGet source if detected |
 | ConsoleClient | `Lakona.Game.Client`, `Lakona.Game.LoadTesting`, selected transport, selected serializer, `Microsoft.Extensions.Logging.Console` | none |
@@ -491,6 +491,7 @@ input model instead of allowing both renderers to emit or mutate the same path.
 | `Client/**` for Unity/Tuanjie | `UnityClientRenderer` |
 | `Client/**` for Godot | `GodotClientRenderer` |
 | `Client/**` for Console | `ConsoleClientRenderer` |
+| `Client/**` and `Server/App/WebPreview.cs` for Web | `WebClientRenderer` |
 | `docker-compose.cluster.yml`, `.env.cluster.example`, `ops/**`, `Server/Dockerfile` | `OperationsRenderer` |
 | `.agents/skills/**` | `AgentSkillsRenderer` |
 | `README.md`, `AGENTS.md`, `CLAUDE.md` | `GeneratedProjectGuideRenderer` |
@@ -566,7 +567,16 @@ must not reference the hotfix project as a normal compile dependency.
 
 ### Client Renderers
 
-Client projects rely on their `Lakona.Game.Client` reference to enable RPC and
+WebClientRenderer supplies public HTML, CSS and module source plus the local
+preview helper. ServerAppRenderer selects the Web-only startup hooks. JSON
+uses the `web-json-v1` profile. MemoryPack uses the normal endpoint serializer
+and exposes `LakonaWebMemoryPack=true` to the compiler for the browser schema.
+The optional Web package embeds the client in Server.App
+at compile time. Local startup and explicit export materialize it as described
+in the [Web client guide](web-client.md). Web uses the common server Git
+attributes and ignores generated JavaScript and declarations.
+
+C# client projects rely on their `Lakona.Game.Client` reference to enable RPC and
 Game client source generation. Renderers must not emit
 `LakonaRpcGenerateClient` or `LakonaGameGenerateClient` opt-in properties or
 assembly marker files. The default generated namespace is `Client.Generated`.
@@ -729,7 +739,7 @@ App in the foreground only after a successful build.
 
 The generated options table describes only options effective for the selected
 client engine. In particular, the NuGetForUnity source appears for Unity and
-Tuanjie projects and is omitted from Godot and Console guidance.
+Tuanjie projects and is omitted from Godot, Console and Web guidance.
 
 ## Generated Project Layout
 

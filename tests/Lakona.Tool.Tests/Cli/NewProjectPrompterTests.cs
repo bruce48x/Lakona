@@ -12,6 +12,19 @@ namespace Lakona.Tool.Tests.Cli;
 public sealed class NewProjectPrompterTests
 {
     [Fact]
+    public void Web_SelectsBrowserProfileWithoutPromptingAndRejectsIncompatibleOptions()
+    {
+        var prompter = new NewProjectPrompter(ToolText.Current, new FakeTerminal([], isInputRedirected: true));
+        string[] args = ["--name", "Arena", "--client-engine", "web"];
+        var options = prompter.Complete(NewProjectOptionParser.Parse(args));
+        Assert.Equal(ClientEngine.Web, options.ClientEngine);
+        Assert.Equal(TransportKind.WebSocket, options.Transport);
+        Assert.Equal(SerializerKind.Json, options.Serializer);
+        Assert.Equal(SerializerKind.MemoryPack, prompter.Complete(NewProjectOptionParser.Parse([..args, "--serializer", "memorypack"])).Serializer);
+        Assert.Throws<CliUsageException>(() => prompter.Complete(NewProjectOptionParser.Parse([..args, "--transport", "kcp"])));
+    }
+
+    [Fact]
     public void Complete_ThrowsWhenRequiredOptionsMissingAndInputRedirected()
     {
         var prompter = new NewProjectPrompter(ToolText.ForCulture(System.Globalization.CultureInfo.InvariantCulture), new FakeTerminal([], isInputRedirected: true));

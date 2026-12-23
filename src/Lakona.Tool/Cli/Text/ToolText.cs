@@ -74,8 +74,8 @@ internal sealed class ToolText
 
               lakona-tool new --name <名称> --client-engine <引擎> --transport <传输协议> --serializer <序列化器> [选项]
                   用于脚本和 CI 的非交互式创建。必填选项为 --name、--client-engine、--transport 和 --serializer。
-                  --client-engine: unity|tuanjie|godot|console
-                  --client-engine-version: Unity 使用 2022|6.0|6.3；Tuanjie 使用 1.6.7；Godot 使用 4.6；Console 不适用。
+                  --client-engine: unity|tuanjie|godot|console|web
+                  --client-engine-version: Unity 使用 2022|6.0|6.3；Tuanjie 使用 1.6.7；Godot 使用 4.6；Console / Web 不适用。
                   --transport: websocket|tcp|kcp（默认 kcp）
                   --serializer: json|memorypack（默认 memorypack）
                   --membership-provider: memory|postgres|redis|mysql（默认 memory）
@@ -130,8 +130,8 @@ internal sealed class ToolText
 
               lakona-tool new --name <名稱> --client-engine <引擎> --transport <傳輸協定> --serializer <序列化器> [選項]
                   用於指令碼和 CI 的非互動式建立。必填選項為 --name、--client-engine、--transport 和 --serializer。
-                  --client-engine: unity|tuanjie|godot|console
-                  --client-engine-version: Unity 使用 2022|6.0|6.3；Tuanjie 使用 1.6.7；Godot 使用 4.6；Console 不適用。
+                  --client-engine: unity|tuanjie|godot|console|web
+                  --client-engine-version: Unity 使用 2022|6.0|6.3；Tuanjie 使用 1.6.7；Godot 使用 4.6；Console / Web 不適用。
                   --transport: websocket|tcp|kcp（預設 kcp）
                   --serializer: json|memorypack（預設 memorypack）
                   --membership-provider: memory|postgres|redis|mysql（預設 memory）
@@ -186,8 +186,8 @@ internal sealed class ToolText
 
               lakona-tool new --name <name> --client-engine <engine> --transport <transport> --serializer <serializer> [options]
                   Non-interactive project creation for scripts and CI. Required: --name, --client-engine, --transport, and --serializer.
-                  --client-engine: unity|tuanjie|godot|console
-                  --client-engine-version: 2022|6.0|6.3 for Unity; 1.6.7 for Tuanjie; 4.6 for Godot; not applicable to Console.
+                  --client-engine: unity|tuanjie|godot|console|web
+                  --client-engine-version: 2022|6.0|6.3 for Unity; 1.6.7 for Tuanjie; 4.6 for Godot; not applicable to Console or Web.
                   --transport: websocket|tcp|kcp (default kcp)
                   --serializer: json|memorypack (default memorypack)
                   --membership-provider: memory|postgres|redis|mysql (default memory)
@@ -406,6 +406,7 @@ internal sealed class ToolText
 
     public string OpenClientStep(string clientEngine, string? clientEngineVersion)
     {
+        if (clientEngine == "web") return "  4) http://127.0.0.1:20081/";
         var isGodot = string.Equals(clientEngine, "godot", StringComparison.OrdinalIgnoreCase);
         var isConsole = string.Equals(clientEngine, "console", StringComparison.OrdinalIgnoreCase);
         var isTuanjie = string.Equals(clientEngine, "tuanjie", StringComparison.OrdinalIgnoreCase);

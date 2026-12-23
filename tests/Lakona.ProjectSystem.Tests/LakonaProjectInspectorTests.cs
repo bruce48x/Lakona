@@ -6,6 +6,18 @@ namespace Lakona.ProjectSystem.Tests;
 public sealed class LakonaProjectInspectorTests
 {
     [Fact]
+    public void Inspect_WebPagesDoNotShadowRenamedCSharpClients()
+    {
+        using var project = TestProject.Create();
+        project.Write("docs/index.html", "<html></html>");
+        project.Write("docs/main.js", "");
+        project.Write("Player/Client.csproj", "<Project />");
+        var inspection = new LakonaProjectInspector().Inspect(project.RootPath);
+        Assert.Equal(LakonaProjectClient.Console, inspection.Client);
+        Assert.Equal(Path.Combine(project.RootPath, "Player"), inspection.ClientPath);
+    }
+
+    [Fact]
     public void Inspect_RecognizesUnityProjectWithoutWritingProjectData()
     {
         using var project = TestProject.Create();

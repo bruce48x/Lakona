@@ -6,5 +6,6 @@ public enum LakonaProjectClient
     Unity,
     Tuanjie,
     Godot,
-    Console
+    Console,
+    Web
 }

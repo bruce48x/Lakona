@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Generation\Rendering\Client\TemplateAssets\NuGetForUnity.4.5.0.zip" LogicalName="Lakona.ProjectSystem.Generation.Rendering.Client.TemplateAssets.NuGetForUnity.4.5.0.zip" />
+    <EmbeddedResource Include="Generation\Rendering\Client\Web\*" WithCulture="false" LogicalName="Lakona.Web.%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\skills\**\*">
       <LogicalName>Lakona.ProjectSystem.SkillPack/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
@@ -35,6 +36,9 @@
     </XmlPeek>
     <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)\..\Lakona.Game.LoadTesting\Lakona.Game.LoadTesting.csproj" Query="/Project/PropertyGroup/Version/text()">
       <Output TaskParameter="Result" PropertyName="LakonaGameLoadTestingPackageVersion" />
+    </XmlPeek>
+    <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)\..\Lakona.Game.Web\Lakona.Game.Web.csproj" Query="/Project/PropertyGroup/Version/text()">
+      <Output TaskParameter="Result" PropertyName="LakonaGameWebPackageVersion" />
     </XmlPeek>
     <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)\..\Lakona.Game.Server\Lakona.Game.Server.csproj" Query="/Project/PropertyGroup/Version/text()">
       <Output TaskParameter="Result" PropertyName="LakonaGameServerPackageVersion" />
@@ -78,6 +82,7 @@
       <GeneratedProjectPackageVersionsLine Include="    public const string LakonaGameAbstractions = &quot;$(LakonaGameAbstractionsPackageVersion)&quot;%3B" />
       <GeneratedProjectPackageVersionsLine Include="    public const string LakonaGameClient = &quot;$(LakonaGameClientPackageVersion)&quot;%3B" />
       <GeneratedProjectPackageVersionsLine Include="    public const string LakonaGameLoadTesting = &quot;$(LakonaGameLoadTestingPackageVersion)&quot;%3B" />
+      <GeneratedProjectPackageVersionsLine Include="    public const string LakonaGameWeb = &quot;$(LakonaGameWebPackageVersion)&quot;%3B" />
       <GeneratedProjectPackageVersionsLine Include="    public const string LakonaGameServer = &quot;$(LakonaGameServerPackageVersion)&quot;%3B" />
       <GeneratedProjectPackageVersionsLine Include="    public const string LakonaGameClusteringPostgres = &quot;$(LakonaGameClusteringPostgresPackageVersion)&quot;%3B" />
       <GeneratedProjectPackageVersionsLine Include="    public const string LakonaGameClusteringRedis = &quot;$(LakonaGameClusteringRedisPackageVersion)&quot;%3B" />

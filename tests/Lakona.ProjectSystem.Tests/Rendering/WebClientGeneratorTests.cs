@@ -1,0 +1,281 @@
+using System.Runtime.Loader;
+using System.Text.Json;
+using Lakona.Rpc.Analyzers;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Xunit;
+
+namespace Lakona.ProjectSystem.Tests.Rendering;
+
+public sealed class WebClientGeneratorTests
+{
+    private const string Contract = """
+        using System.Threading.Tasks;
+        using Lakona.Rpc.Core;
+        [assembly: System.Reflection.AssemblyMetadata("LakonaProjectRole", "Shared")]
+        namespace Contracts;
+
+        [RpcService(37, ApiGroup = "Social", ApiName = "Channel", NotificationContract = typeof(IEvents))]
+        public interface IChatService
+        {
+            [RpcMethod(5)] ValueTask<Message> SendAsync(Message message);
+        }
+
+        [RpcNotificationContract]
+        public interface IEvents
+        {
+            [RpcNotification(9)] void Received(Message message);
+        }
+
+        public class Message
+        {
+            public long Id;
+            public string? Body { get; set; }
+            public int[] Tags { get; set; } = [];
+        }
+        """;
+
+    [Fact]
+    public void SharedChangesReachTheModuleAndDeclarationsWithoutExposingLocalServices()
+    {
+        var original = Generate(Contract);
+        Assert.Empty(original.Diagnostics);
+        var assets = Assets(original);
+        Assert.Contains("[\"Social\"]", assets);
+        Assert.Contains("[\"Channel\"]", assets);
+        Assert.Contains("call(37, 5, request, false, options)", assets);
+        Assert.Contains("[\"37/9\", { scope: \"Channel\", name: \"Received\", flat: true }]", assets);
+        Assert.Contains("\"Id\": string", assets);
+        Assert.Contains("\"Body\": string | null", assets);
+        Assert.Contains("\"Tags\": Array<number>", assets);
+        Assert.DoesNotContain("PrivateAsync", assets);
+
+        var updated = Assets(Generate(Contract.Replace("SendAsync", "PublishAsync")
+            .Replace("long Id", "uint Sequence")));
+        Assert.DoesNotContain("SendAsync", updated);
+        Assert.Contains("\"PublishAsync\"(request: Message, options?: CallOptions): Promise<Message>", updated);
+        Assert.Contains("\"Sequence\": number", updated);
+    }
+
+    [Fact]
+    public void UnsupportedFieldFailsGenerationWithMemberName()
+    {
+        var result = Generate(Contract.Replace("long Id", "object Price"));
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal("LAKONA41001", diagnostic.Id);
+        Assert.Contains("Message.Price", diagnostic.GetMessage());
+        Assert.Empty(result.GeneratedSources);
+    }
+
+    [Fact]
+    public void ClosedGenericsEnumsAndNullableDictionaryValuesKeepTheirWireShape()
+    {
+        var contract = Contract.Replace("public long Id;", """
+            public decimal Price;
+            public Page<string?>? Names;
+            public Page<int> Scores = new();
+            public System.Collections.Generic.Dictionary<long, Page<Message?>?>? Links;
+            public System.Collections.Generic.Dictionary<Slot, Item?>? Slots;
+            public Huge HugeValue;
+            """) + """
+
+            public class Page<T> { public T[] Items = []; }
+            public enum Slot { Left = -1, Right = 8 }
+            public enum Huge : ulong { All = ulong.MaxValue }
+            public record Item(int Count);
+            """;
+        var result = Generate(contract);
+        Assert.Empty(result.Diagnostics);
+        var assets = Assets(result);
+        Assert.Contains("\"Price\": string", assets);
+        Assert.Contains("Array<string | null>", assets);
+        Assert.Contains("Array<Message | null>", assets);
+        Assert.Contains("\"Links\": Record<string,", assets);
+        Assert.Contains("\"Slots\": Record<number, Item | null> | null", assets);
+        Assert.Contains("[\"Left\"]: -1", assets);
+        Assert.Contains("[\"All\"]: \"18446744073709551615\"", assets);
+    }
+
+    [Fact]
+    public void GeneratedJsonProfileRoundTripsNumericKeysAndRejectsPrecisionLoss()
+    {
+        var contract = Contract.Replace("public long Id;", """
+            public decimal Price { get; set; }
+            public System.Collections.Generic.Dictionary<long, Token>? Tokens { get; set; }
+            public System.Collections.Generic.Dictionary<Token, decimal>? Balances { get; set; }
+            public System.Collections.Generic.Dictionary<Slot, ulong>? Counts { get; set; }
+            """) + """
+
+            public enum Token : ulong { Max = ulong.MaxValue }
+            public enum Slot : short { Left = -1 }
+            """;
+        var source = Assert.Single(Generate(contract).GeneratedSources).SyntaxTree;
+        var syntax = CSharpSyntaxTree.ParseText(contract, cancellationToken: TestContext.Current.CancellationToken);
+        var profile = CSharpCompilation.Create("WebProfile", [syntax, source],
+            References(), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var stream = new MemoryStream();
+        var result = profile.Emit(stream, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        stream.Position = 0;
+        var context = new AssemblyLoadContext("WebProfile", isCollectible: true);
+        try
+        {
+            var assembly = context.LoadFromStream(stream);
+            var type = assembly.GetType("Contracts.Message")!;
+            var assets = assembly.GetType("Lakona.Game.Web.WebAssets")!;
+            var options = (JsonSerializerOptions)assets.GetMethod("JsonOptions")!.Invoke(null, null)!;
+            const string json = """
+                {
+                  "Price": "79228162514264337593543950335",
+                  "Tokens": { "-9223372036854775808": "18446744073709551615" },
+                  "Balances": { "18446744073709551615": "0.0000000000000000000000000001" },
+                  "Counts": { "-1": "18446744073709551615" },
+                  "Body": null,
+                  "Tags": []
+                }
+                """;
+            var value = JsonSerializer.Deserialize(json, type, options);
+            var roundTrip = JsonSerializer.SerializeToElement(value, type, options);
+            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(json), roundTrip));
+            Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<decimal>(
+                "\"0.00000000000000000000000000001\"", options));
+            Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<decimal>("1.01", options));
+        }
+        finally { context.Unload(); }
+    }
+
+    [Fact]
+    public void DuplicateDtoAndCallbackNamesAreScopedAndJsonAttributesAreRespected()
+    {
+        var contract = Contract.Replace("namespace Contracts;", "namespace Contracts {") + """
+
+            }
+            namespace Other
+            {
+                using System.Text.Json.Serialization;
+                [RpcService(41, NotificationContract = typeof(IUpdates))]
+                public interface IMailService
+                {
+                    [RpcMethod(1)] ValueTask<Message> FetchAsync(Message request);
+                }
+                [RpcNotificationContract]
+                public interface IUpdates { [RpcNotification(2)] void Received(Message value); }
+                public class Message
+                {
+                    [JsonIgnore] public object? Hidden;
+                    [JsonPropertyName("body-text"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+                    public string? Content { get; set; }
+                    [JsonIgnore(Condition = JsonIgnoreCondition.Never)] public bool Flag;
+                    [JsonExtensionData] public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? Extra;
+                }
+            }
+            """;
+        var result = Generate(contract);
+        Assert.Empty(result.Diagnostics);
+        var assets = Assets(result);
+        Assert.Contains("interface Contracts_Message", assets);
+        Assert.Contains("interface Other_Message", assets);
+        Assert.Contains("\"body-text\"?: string | null", assets);
+        Assert.Contains("\"Flag\": boolean", assets);
+        Assert.Contains("[key: string]: unknown", assets);
+        Assert.DoesNotContain("\"Hidden\"", assets);
+        Assert.Contains("scope: \"Channel\", name: \"Received\", flat: false", assets);
+        Assert.Contains("scope: \"Mail\", name: \"Received\", flat: false", assets);
+    }
+
+    [Fact]
+    public void PolymorphicContractsProduceTaggedUnionsAndCustomConvertersExposeTheirWireTypeSlot()
+    {
+        var contract = Contract.Replace("public long Id;", """
+            public Pet? Animal { get; set; }
+            [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+            public System.DayOfWeek Day { get; set; }
+            """) + """
+
+            [System.Text.Json.Serialization.JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+            [System.Text.Json.Serialization.JsonDerivedType(typeof(Fox), "fox")]
+            [System.Text.Json.Serialization.JsonDerivedType(typeof(Bird), 2)]
+            public abstract class Pet { public string Name { get; set; } = ""; }
+            public class Fox : Pet { public int Tails { get; set; } }
+            public class Bird : Pet { public int Wings { get; set; } }
+            """;
+        var assets = Assets(Generate(contract));
+        Assert.Contains("export type Pet = (Fox & { \"kind\": \"fox\" }) | (Bird & { \"kind\": 2 })", assets);
+        Assert.Contains("\"Animal\": Pet | null", assets);
+        Assert.Contains("\"Day\": WireValue<\"Contracts.Message.Day\">", assets);
+        Assert.DoesNotContain("const mpObjects", assets);
+        var duplicate = Generate(contract.Replace("typeof(Bird), 2", "typeof(Bird), \"fox\""));
+        Assert.Contains("Duplicate discriminator", Assert.Single(duplicate.Diagnostics).GetMessage());
+    }
+
+    [Fact]
+    public void MemoryPackRequiresAnExplicitLayoutAndUsesOrderInsteadOfDeclarationOrder()
+    {
+        Assert.Equal("LAKONA41001", Assert.Single(Generate(Contract, binary: true).Diagnostics).Id);
+        var contract = Contract.Replace("public class Message",
+            "[MemoryPack.MemoryPackable(MemoryPack.GenerateType.VersionTolerant)] public partial class Message")
+            .Replace("public long Id;", "[MemoryPack.MemoryPackOrder(2)] public long Id;")
+            .Replace("public string? Body", "[MemoryPack.MemoryPackOrder(0)] public string? Body")
+            .Replace("public int[] Tags", "[MemoryPack.MemoryPackOrder(1)] public int[] Tags");
+        var assets = Assets(Generate(contract, binary: true));
+        Assert.Contains("const defaultSerializer = memoryPackSerializer", assets);
+        Assert.Contains("""[["Body","String"],["Tags",["list","Int32"]],["Id","Int64"]]""", assets);
+        Assert.Contains("\"37/9/notification\"", assets);
+        Assert.Contains("\"37/5/response\"", assets);
+    }
+
+    [Theory]
+    [InlineData("Shared")]
+    [InlineData("Hotfix")]
+    [InlineData("")]
+    public void OtherCompilationRolesDoNotGenerateWebAssets(string role)
+    {
+        var result = Generate(Contract, role);
+        Assert.Empty(result.GeneratedSources);
+        Assert.Empty(result.Diagnostics);
+    }
+
+    private static string Assets(GeneratorRunResult result) =>
+        string.Join("\n", Assert.Single(result.GeneratedSources).SyntaxTree.GetRoot().DescendantTokens()
+            .Where(token => token.IsKind(SyntaxKind.StringLiteralToken)).Select(token => token.ValueText));
+
+    private static MetadataReference[] References() =>
+        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator).Select(path => MetadataReference.CreateFromFile(path)).ToArray();
+
+    private static GeneratorRunResult Generate(string contract, string role = "ServerApp", bool binary = false)
+    {
+        var references = References();
+        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+            nullableContextOptions: NullableContextOptions.Enable);
+        var shared = CSharpCompilation.Create("Shared", [CSharpSyntaxTree.ParseText(contract)], references, options);
+        Assert.Empty(shared.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        var app = CSharpCompilation.Create("App", [CSharpSyntaxTree.ParseText("""
+            using Lakona.Rpc.Core;
+            [RpcService(88)]
+            public interface ILocalService
+            {
+                [RpcMethod(1)] System.Threading.Tasks.ValueTask PrivateAsync(Contracts.Message message);
+            }
+            """)], [..references, shared.ToMetadataReference()], options);
+        var driver = CSharpGeneratorDriver.Create([new WebClientGenerator()], optionsProvider: new OptionsProvider(role, binary));
+        return Assert.Single(driver.RunGenerators(app).GetRunResult().Results);
+    }
+
+    private sealed class OptionsProvider(string role, bool binary) : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(role, binary);
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
+    }
+
+    private sealed class Options(string role, bool binary) : AnalyzerConfigOptions
+    {
+        public override bool TryGetValue(string key, out string value)
+        {
+            value = key == "build_property.LakonaWebMemoryPack" ? binary.ToString() : role;
+            return key is "build_property.LakonaProjectRole" or "build_property.LakonaWebMemoryPack";
+        }
+    }
+}

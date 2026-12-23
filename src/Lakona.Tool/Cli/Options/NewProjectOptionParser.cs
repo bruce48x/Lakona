@@ -107,7 +107,8 @@ internal static class NewProjectOptionParser
             ["unity"] = LakonaClientEngine.Unity,
             ["tuanjie"] = LakonaClientEngine.Tuanjie,
             ["godot"] = LakonaClientEngine.Godot,
-            ["console"] = LakonaClientEngine.Console
+            ["console"] = LakonaClientEngine.Console,
+            ["web"] = LakonaClientEngine.Web
         }, text);
     }
 

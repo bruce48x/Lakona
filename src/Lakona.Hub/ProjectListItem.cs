@@ -143,7 +143,7 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
         : Text.OpenServerWith(serverEditor.DisplayName);
 
     public string ClientOpenToolTip => ClientApplication is null
-        ? ClientKind == LakonaProjectClient.Console
+        ? ClientKind is LakonaProjectClient.Console or LakonaProjectClient.Web
             ? Text.NoServerIde
             : Text.NoClientEditor(ClientName(ClientKind))
         : Text.OpenClientWith(ClientApplication.DisplayName);
@@ -173,7 +173,7 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
     {
         UpdateServerEditor(selectedServerEditor);
 
-        if (ClientKind == LakonaProjectClient.Console)
+        if (ClientKind is LakonaProjectClient.Console or LakonaProjectClient.Web)
         {
             return;
         }
@@ -201,7 +201,7 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
         serverEditor = selectedServerEditor;
         OnPropertyChanged(nameof(CanOpenServer));
         OnPropertyChanged(nameof(ServerOpenToolTip));
-        if (ClientKind == LakonaProjectClient.Console)
+        if (ClientKind is LakonaProjectClient.Console or LakonaProjectClient.Web)
         {
             ClientApplication = selectedServerEditor;
         }
@@ -253,6 +253,7 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
         LakonaProjectClient.Tuanjie => Text.Tuanjie,
         LakonaProjectClient.Godot => "Godot",
         LakonaProjectClient.Console => "Console",
+        LakonaProjectClient.Web => "Web",
         _ => Text.Unknown
     };
 

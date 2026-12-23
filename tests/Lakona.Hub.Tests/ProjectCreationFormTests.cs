@@ -6,6 +6,26 @@ namespace Lakona.Hub.Tests;
 public sealed class ProjectCreationFormTests
 {
     [Fact]
+    public void Web_RestrictsTransportAndRestoresPreviousClientSettings()
+    {
+        var form = Form(HubLanguage.English);
+        form.SelectedClient = ProjectCreationForm.Web;
+        Assert.Empty(form.ClientVersionOptions);
+        Assert.Equal("websocket", Assert.Single(form.TransportOptions).Id);
+        Assert.Equal(["json", "memorypack"], form.SerializerOptions.Select(option => option.Id));
+        var request = form.CreateRequest();
+        Assert.Equal(LakonaClientEngine.Web, request.ClientEngine);
+        Assert.Equal(LakonaTransport.WebSocket, request.Transport);
+        Assert.Equal(LakonaSerializer.Json, request.Serializer);
+        form.SelectedSerializer = form.SerializerOptions.Single(option => option.Id == "memorypack");
+        Assert.Equal(LakonaSerializer.MemoryPack, form.CreateRequest().Serializer);
+        form.SelectedSerializer = form.SerializerOptions.Single(option => option.Id == "json");
+        form.SelectedClient = ProjectCreationForm.Unity;
+        Assert.Equal("kcp", form.SelectedTransport.Id);
+        Assert.Equal("memorypack", form.SelectedSerializer.Id);
+    }
+
+    [Fact]
     public void Defaults_FavorTheHubCreationExperience()
     {
         var form = Form(HubLanguage.SimplifiedChinese);

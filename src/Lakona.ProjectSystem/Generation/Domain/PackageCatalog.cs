@@ -12,6 +12,7 @@ internal sealed class PackageCatalog
     public string LakonaGameAbstractions => global::GeneratedProjectPackageVersions.LakonaGameAbstractions;
     public string LakonaGameClient => global::GeneratedProjectPackageVersions.LakonaGameClient;
     public string LakonaGameLoadTesting => global::GeneratedProjectPackageVersions.LakonaGameLoadTesting;
+    public string LakonaGameWeb => global::GeneratedProjectPackageVersions.LakonaGameWeb;
     public string LakonaGameServer => global::GeneratedProjectPackageVersions.LakonaGameServer;
     public string LakonaGameClusteringPostgres => global::GeneratedProjectPackageVersions.LakonaGameClusteringPostgres;
     public string LakonaGameClusteringRedis => global::GeneratedProjectPackageVersions.LakonaGameClusteringRedis;
@@ -24,4 +25,5 @@ internal sealed class PackageCatalog
     public string LakonaRpcSerializerJson => global::GeneratedProjectPackageVersions.LakonaRpcSerializerJson;
     public string LakonaRpcSerializerMemoryPack => global::GeneratedProjectPackageVersions.LakonaRpcSerializerMemoryPack;
     public string SystemTextJson => "8.0.6";
+    public string WebSystemTextJson => "10.0.2";
 }

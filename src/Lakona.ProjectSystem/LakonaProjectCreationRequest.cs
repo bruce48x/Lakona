@@ -5,7 +5,8 @@ public enum LakonaClientEngine
     Unity,
     Tuanjie,
     Godot,
-    Console
+    Console,
+    Web
 }
 
 public enum LakonaClientEngineVersion

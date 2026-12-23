@@ -5,8 +5,22 @@ namespace Lakona.Tool.Cli.Options;
 
 internal sealed class NewProjectPrompter(global::ToolText text, global::ICliTerminal terminal)
 {
+    private static NewProjectOptions ApplyWebDefaults(NewProjectOptions options)
+    {
+        if (options.ClientEngine != LakonaClientEngine.Web) return options;
+        if (options.HasExplicit(NewProjectOptionPresence.Transport) && options.Transport != LakonaTransport.WebSocket)
+            throw new global::CliUsageException("Web requires --transport websocket.");
+        return options with
+        {
+            Transport = LakonaTransport.WebSocket,
+            Serializer = options.HasExplicit(NewProjectOptionPresence.Serializer) ? options.Serializer : LakonaSerializer.Json,
+            Presence = options.Presence | NewProjectOptionPresence.Transport | NewProjectOptionPresence.Serializer
+        };
+    }
+
     public NewProjectOptions Complete(NewProjectOptions options)
     {
+        options = ApplyWebDefaults(options);
         if (!RequiresPrompt(options))
         {
             return options;
@@ -34,7 +48,7 @@ internal sealed class NewProjectPrompter(global::ToolText text, global::ICliTerm
             {
                 ClientEngine = PromptChoice(
                     text.ClientEnginePrompt,
-                    [LakonaClientEngine.Unity, LakonaClientEngine.Tuanjie, LakonaClientEngine.Godot, LakonaClientEngine.Console],
+                    [LakonaClientEngine.Unity, LakonaClientEngine.Tuanjie, LakonaClientEngine.Godot, LakonaClientEngine.Console, LakonaClientEngine.Web],
                     LakonaClientEngine.Unity),
                 Presence = options.Presence | NewProjectOptionPresence.ClientEngine
             };
@@ -62,6 +76,7 @@ internal sealed class NewProjectPrompter(global::ToolText text, global::ICliTerm
             options.ClientEngineVersion,
             text);
 
+        options = ApplyWebDefaults(options);
         if (!options.HasExplicit(NewProjectOptionPresence.Transport))
         {
             options = options with

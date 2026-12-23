@@ -241,7 +241,7 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
                 "```powershell\n" +
                 "git lfs install\n" +
                 "```",
-            ClientEngine.Console => dotNetNotes,
+            ClientEngine.Console or ClientEngine.Web => dotNetNotes,
             _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, null)
         };
     }
@@ -251,6 +251,7 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
         ClientEngine.Unity => $"Unity {ClientEngineVersionText(spec)} client using UI Toolkit",
         ClientEngine.Tuanjie => "Tuanjie client using UI Toolkit",
         ClientEngine.Godot => "Godot C# client",
+        ClientEngine.Web => "plain HTML and JavaScript client",
         ClientEngine.Console => ".NET console client for smoke/load flows",
         _ => throw new ArgumentOutOfRangeException(nameof(spec.ClientEngine), spec.ClientEngine, null)
     };
@@ -278,6 +279,7 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
             "Open `Client/project.godot` in Godot .NET, build the C# project and press F5. " +
             "Enter a callsign and select **PLAY**. Move with WASD. " +
             "Open a second client with a different name to test multiplayer.",
+        ClientEngine.Web => "Open http://127.0.0.1:20081/ in two tabs. Choose different callsigns and move with WASD or the arrow keys.",
         ClientEngine.Console =>
             "Run the multiplayer smoke check in a second terminal. It checks that a peer can leave, " +
             "the remaining player keeps getting updates and another player can join.\n\n" +
@@ -294,6 +296,9 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
         ClientEngine.Godot =>
             "The Game scene and theme are file-backed. Control custom drawing renders gameplay " +
             "without textures, and the project uses SDK-style package references.",
+        ClientEngine.Web =>
+            "Edit Client/index.html, style.css and main.js and refresh the browser. Change contracts in Shared and restart with `lakona-tool run` to regenerate lakona.js and lakona.d.ts. " +
+            "JavaScript represents 64-bit integers as decimal strings with either JSON or MemoryPack. Deploy Client/ as static files and configure the WebSocket URL in main.js. No npm setup is needed.",
         ClientEngine.Console =>
             "The console client is intended for smoke/load flows and generates no game-engine assets.",
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, null)
@@ -305,6 +310,7 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
             "Unity draws the map, players, monsters, bullets, directions, and health bars from engine primitives. No external art files are included.",
         ClientEngine.Godot =>
             "Godot draws the map, players, monsters, bullets, directions, and health bars from engine primitives. No external art files are included.",
+        ClientEngine.Web => "The browser draws the arena with Canvas 2D.",
         ClientEngine.Console =>
             "The headless console client submits movement input and prints smoke/load results without game-engine assets.",
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, null)

@@ -34,7 +34,7 @@ public static class LakonaProjectCreationRules
         LakonaClientEngine.Unity => UnityVersions,
         LakonaClientEngine.Tuanjie => TuanjieVersions,
         LakonaClientEngine.Godot => GodotVersions,
-        LakonaClientEngine.Console => NoVersions,
+        LakonaClientEngine.Console or LakonaClientEngine.Web => NoVersions,
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, null)
     };
 
@@ -44,7 +44,7 @@ public static class LakonaProjectCreationRules
         LakonaClientEngine.Unity => LakonaClientEngineVersion.Unity2022,
         LakonaClientEngine.Tuanjie => LakonaClientEngineVersion.Tuanjie167,
         LakonaClientEngine.Godot => LakonaClientEngineVersion.Godot46,
-        LakonaClientEngine.Console => null,
+        LakonaClientEngine.Console or LakonaClientEngine.Web => null,
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, null)
     };
 }

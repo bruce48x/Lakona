@@ -9,7 +9,8 @@ internal sealed class GitRenderer : IPlanContributor
     {
         var isUnity = spec.ClientEngine is ClientEngine.Unity or ClientEngine.Tuanjie;
         var isGodot = spec.ClientEngine is ClientEngine.Godot;
-        builder.AddFile(".gitignore", RenderGitIgnore(isUnity, isGodot));
+        builder.AddFile(".gitignore", RenderGitIgnore(isUnity, isGodot) +
+            (spec.ClientEngine == ClientEngine.Web ? "\n/Client/lakona.js\n/Client/lakona.d.ts\n" : ""));
         builder.AddFile(".gitattributes", RenderGitAttributes(spec.ClientEngine));
     }
 
@@ -96,7 +97,7 @@ internal sealed class GitRenderer : IPlanContributor
         {
             ClientEngine.Unity or ClientEngine.Tuanjie => common + Environment.NewLine + RenderUnityAttributes(),
             ClientEngine.Godot => common + Environment.NewLine + RenderGodotAttributes(),
-            ClientEngine.Console => common,
+            ClientEngine.Console or ClientEngine.Web => common,
             _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, null)
         };
     }

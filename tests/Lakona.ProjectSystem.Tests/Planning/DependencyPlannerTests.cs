@@ -7,6 +7,20 @@ namespace Lakona.ProjectSystem.Tests.Planning;
 public sealed class DependencyPlannerTests
 {
     [Fact]
+    public void OnlyWebAddsJsonAttributesToSharedAndTheWebGeneratorToServerApp()
+    {
+        foreach (var engine in Enum.GetValues<ClientEngine>())
+        {
+            var spec = Spec(engine, TransportKind.WebSocket, SerializerKind.Json);
+            var shared = DependencyPlanner.Create(ProjectTarget.Shared, spec).PackageReferences;
+            var app = DependencyPlanner.Create(ProjectTarget.ServerApp, spec).PackageReferences;
+            Assert.DoesNotContain(shared, package => package.Id == "Lakona.Game.Web");
+            Assert.Equal(engine == ClientEngine.Web, shared.Any(package => package.Id == "System.Text.Json"));
+            Assert.Equal(engine == ClientEngine.Web, app.Any(package => package.Id == "Lakona.Game.Web" && package.PrivateAssets == "all"));
+        }
+    }
+
+    [Fact]
     public void UnityRpcSamplesOnlyBringTheSelectedSerializerAndTransport()
     {
         var roots = DependencyPlanner.UnityRoots([TransportKind.WebSocket], SerializerKind.Json, false, new PackageCatalog());

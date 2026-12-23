@@ -48,6 +48,7 @@ internal static class ClientEngineVersionPolicy
         ClientEngine.Tuanjie => LakonaClientEngine.Tuanjie,
         ClientEngine.Godot => LakonaClientEngine.Godot,
         ClientEngine.Console => LakonaClientEngine.Console,
+        ClientEngine.Web => LakonaClientEngine.Web,
         _ => throw new ArgumentOutOfRangeException(nameof(value), value, null)
     };
 

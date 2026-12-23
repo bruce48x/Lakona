@@ -115,6 +115,8 @@ Project inspection derives facts from existing project content, including:
 - Unity or Tuanjie `ProjectVersion.txt`
 - Godot `project.godot`
 - the Console client project shape
+- a Web client with `Client/index.html` after checking all engine and .NET
+  markers. A renamed Web root also requires `main.js`.
 
 New projects use `Shared/`, `Server/`, and `Client/` as their project roots.
 Inspection prioritizes those names, then scans only the repository's immediate
@@ -626,8 +628,11 @@ testing, clean-VM coverage, Authenticode trust, or absence of security prompts.
 The creation form shows the project name, output location, client and engine
 version, transport, serializer, and cluster Membership provider on one page.
 The NuGetForUnity source appears for Unity and Tuanjie and is hidden for Godot
-and Console. For Console, the engine version field is disabled and shows an
-explanation.
+and for Console and Web. Console and Web disable the engine version field.
+Selecting [Web](web-client.md) fixes the transport to WebSocket and defaults
+to JSON. MemoryPack is also available.
+Leaving Web restores the previous transport and serializer. Web projects
+open their client directory with the selected code editor.
 
 Hub keeps the most recently entered project name and output location in its
 user-settings draft. New forms default to Unity 2022, KCP, MemoryPack,

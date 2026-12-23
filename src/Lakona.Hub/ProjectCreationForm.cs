@@ -15,6 +15,7 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
     public static readonly ProjectCreationChoice Unity = new("unity", "Unity");
     public static readonly ProjectCreationChoice Tuanjie = new("tuanjie", "Tuanjie");
     public static readonly ProjectCreationChoice Godot = new("godot", "Godot");
+    public static readonly ProjectCreationChoice Web = new("web", "Web");
     public static readonly ProjectCreationChoice Console = new("console", "Console");
 
     private readonly HubLocalization localization;
@@ -263,6 +264,7 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
                 "tuanjie" => LakonaClientEngine.Tuanjie,
                 "godot" => LakonaClientEngine.Godot,
                 "console" => LakonaClientEngine.Console,
+                "web" => LakonaClientEngine.Web,
                 _ => throw new InvalidOperationException($"Unsupported client: {SelectedClient.Id}")
             },
             SelectedClientVersion?.Id switch
@@ -357,7 +359,8 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
             new ProjectCreationChoice(Unity.Id, "Unity"),
             new ProjectCreationChoice(Tuanjie.Id, Text.Tuanjie),
             new ProjectCreationChoice(Godot.Id, "Godot"),
-            new ProjectCreationChoice(Console.Id, "Console")
+            new ProjectCreationChoice(Console.Id, "Console"),
+            Web
         ];
         TransportOptions = [new("websocket", "WebSocket"), new("tcp", "TCP"), new("kcp", "KCP")];
         SerializerOptions = [new("json", "JSON"), new("memorypack", "MemoryPack")];
@@ -396,6 +399,7 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
 
     private void RefreshClientOptions(string? preferredVersionId = null)
     {
+        RefreshWebOptions();
         ClientVersionOptions.Clear();
         foreach (var version in VersionsFor(SelectedClient.Id))
         {
@@ -412,12 +416,39 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
         NotifyDerivedProperties();
     }
 
+    private (string Transport, string Serializer)? previousProfile;
+
+    private void RefreshWebOptions()
+    {
+        if (SelectedClient.Id == Web.Id)
+        {
+            var enteringWeb = previousProfile is null;
+            previousProfile ??= (SelectedTransport.Id, SelectedSerializer.Id);
+            TransportOptions = [Find(TransportOptions, "websocket")];
+            SelectedTransport = TransportOptions[0];
+            if (enteringWeb) SelectedSerializer = Find(SerializerOptions, "json");
+        }
+        else if (previousProfile is { } saved)
+        {
+            previousProfile = null;
+            TransportOptions = [new("websocket", "WebSocket"), new("tcp", "TCP"), new("kcp", "KCP")];
+            SerializerOptions = [new("json", "JSON"), new("memorypack", "MemoryPack")];
+            SelectedTransport = Find(TransportOptions, saved.Transport);
+            SelectedSerializer = Find(SerializerOptions, saved.Serializer);
+        }
+        else return;
+        OnPropertyChanged(nameof(TransportOptions));
+        OnPropertyChanged(nameof(SerializerOptions));
+        OnPropertyChanged(nameof(SelectedTransport));
+        OnPropertyChanged(nameof(SelectedSerializer));
+    }
+
     private ProjectCreationChoice[] VersionsFor(string clientId) => clientId switch
     {
         "unity" => [new("2022", "Unity 2022 LTS"), new("6.0", "Unity 6.0"), new("6.3", "Unity 6.3")],
         "tuanjie" => [new("1.6.7", Text.TuanjieVersion)],
         "godot" => [new("4.6", "Godot 4.6")],
-        "console" => [],
+        "console" or "web" => [],
         _ => throw new InvalidOperationException($"Unsupported client: {clientId}")
     };
 

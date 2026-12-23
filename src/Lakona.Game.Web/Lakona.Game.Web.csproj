@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <NoWarn>$(NoWarn);RS2008;NU5128</NoWarn>
+    <PackageId>Lakona.Game.Web</PackageId>
+    <Version>0.3.0</Version>
+    <Description>Browser ES module and TypeScript declarations generated from Lakona Shared contracts.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <ContractSources>..\Lakona.Rpc.Analyzers\SourceGeneration</ContractSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageInputProject Include="..\Lakona.Rpc.Analyzers\Lakona.Rpc.Analyzers.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="3.8.0" PrivateAssets="all" />
+    <Compile Include="$(ContractSources)\ServerAppRpcContracts.cs" />
+    <Compile Include="$(ContractSources)\LakonaRpcSourceGenerator.Models.cs" />
+    <Compile Include="$(ContractSources)\LakonaRpcSourceGenerator.Naming.cs" />
+    <Compile Include="$(ContractSources)\LakonaRpcSourceGenerator.SymbolReader.cs" />
+    <EmbeddedResource Include="Runtime.js;MemoryPack.js;Sessions.js;Client.js;Runtime.d.ts;WebAssets.cs.txt" WithCulture="false" LogicalName="Lakona.Game.Web.%(Filename)%(Extension)" />
+    <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Update="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

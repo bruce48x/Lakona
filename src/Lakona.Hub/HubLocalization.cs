@@ -178,7 +178,7 @@ public sealed class HubText
     public string Browse => L("浏览…", "瀏覽…", "Browse…");
     public string OutputLocationHint => L("项目会创建在该目录下的新文件夹中", "專案將建立在此目錄下的新資料夾中", "The project is created in a new folder under this location");
     public string ClientType => L("客户端类型", "用戶端類型", "Client type");
-    public string ClientTypeHint => L("可选择 Unity、团结引擎、Godot 或 Console", "可選擇 Unity、團結引擎、Godot 或 Console", "Choose Unity, Tuanjie, Godot, or Console");
+    public string ClientTypeHint => L("可选择 Unity、团结引擎、Godot、Console 或 Web", "可選擇 Unity、團結引擎、Godot、Console 或 Web", "Choose Unity, Tuanjie, Godot, Console, or Web");
     public string ClientVersion => L("客户端版本", "用戶端版本", "Client version");
     public string ProjectConfiguration => L("项目配置", "專案設定", "Project configuration");
     public string Transport => L("传输协议", "傳輸協定", "Transport");
@@ -278,7 +278,7 @@ public sealed class HubText
     public string SelectPackageOutputFolder => L("选择打包产物的保存位置", "選擇打包產物的儲存位置", "Select a location for package artifacts");
     public string ClientVersionHint(bool hasVersion) => hasVersion
         ? L("选择客户端使用的编辑器版本", "選擇用戶端使用的編輯器版本", "Choose the editor version used by the client")
-        : L("Console 客户端不需要引擎版本", "Console 用戶端不需要引擎版本", "Console clients do not require an engine version");
+        : L("此客户端不需要引擎版本", "此用戶端不需要引擎版本", "This client does not require an engine version");
     public string TargetPathMissing => L("请填写项目名称和保存位置", "請填寫專案名稱和儲存位置", "Enter a project name and output location");
     public string InvalidProjectPath => L("项目路径无效", "專案路徑無效", "The project path is invalid");
     public string ProjectNameRequired => L("请输入项目名称", "請輸入專案名稱", "Enter a project name");

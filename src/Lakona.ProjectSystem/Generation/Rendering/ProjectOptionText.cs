@@ -10,6 +10,7 @@ internal static class ProjectOptionText
         ClientEngine.Tuanjie => "tuanjie",
         ClientEngine.Godot => "godot",
         ClientEngine.Console => "console",
+        ClientEngine.Web => "web",
         _ => throw new ArgumentOutOfRangeException(nameof(value), value, null)
     };
 
