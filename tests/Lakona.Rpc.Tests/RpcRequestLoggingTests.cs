@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using Lakona.Rpc.Client;
 using Lakona.Rpc.Core;
@@ -153,9 +154,9 @@ public sealed class RpcRequestLoggingTests
                 Assert.Equal(typeof(StageStartReply), failure.ResponseType);
                 Assert.Equal(requestId, failure.RequestId);
             }
-            Assert.True(logs.Contains(entry => entry.Level == LogLevel.Error &&
+            Assert.Contains(logs.Entries, entry => entry.Level == LogLevel.Error &&
                 ReferenceEquals(entry.Exception, original) &&
-                entry.Message.Contains($"StageService.StageStart requestId={requestId}", StringComparison.Ordinal)));
+                entry.Message.Contains($"StageService.StageStart requestId={requestId}", StringComparison.Ordinal));
         }
         finally
         {
@@ -257,20 +258,15 @@ public sealed class RpcRequestLoggingTests
 
         using var response = await ReceiveResponseAsync(clientTransport);
 
+        await server.StopAsync();
+        await clientTransport.DisposeAsync();
+
         Assert.Equal(RpcStatus.NotFound, response.Status);
-        await WaitForLogEntryAsync(loggerProvider, entry =>
-            entry.Category == "Lakona.Rpc.Server.Request" &&
-            entry.Level == LogLevel.Warning &&
-            entry.Message.Contains("RPC request completed", StringComparison.Ordinal) &&
-            entry.Message.Contains("status=NotFound", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(loggerProvider.Entries, entry =>
             entry.Category == "Lakona.Rpc.Server.Request" &&
             entry.Level == LogLevel.Warning &&
             entry.Message.Contains("RPC request completed", StringComparison.Ordinal) &&
             entry.Message.Contains("status=NotFound", StringComparison.OrdinalIgnoreCase));
-
-        await server.StopAsync();
-        await clientTransport.DisposeAsync();
     }
 
     [Fact]
@@ -307,6 +303,9 @@ public sealed class RpcRequestLoggingTests
         await clientTransport.SendFrameAsync(request.Memory);
         using var response = await ReceiveResponseAsync(clientTransport);
 
+        await server.StopAsync();
+        await clientTransport.DisposeAsync();
+
         Assert.Equal(RpcStatus.BadRequest, response.Status);
         Assert.False(invoked);
         Assert.Contains(loggerProvider.Entries, entry =>
@@ -315,25 +314,6 @@ public sealed class RpcRequestLoggingTests
         Assert.DoesNotContain(loggerProvider.Entries, entry =>
             entry.Message.Contains("SENSITIVE_SENTINEL", StringComparison.Ordinal)
             || entry.Exception?.ToString().Contains("SENSITIVE_SENTINEL", StringComparison.Ordinal) == true);
-
-        await clientTransport.DisposeAsync();
-    }
-
-    private static async Task WaitForLogEntryAsync(
-        CategoryRecordingLoggerProvider loggerProvider,
-        Func<CategoryRecordingLoggerProvider.LogEntry, bool> predicate)
-    {
-        var timeout = TimeSpan.FromSeconds(5);
-        var startedAt = TimeProvider.System.GetTimestamp();
-        while (!loggerProvider.Contains(predicate))
-        {
-            if (TimeProvider.System.GetElapsedTime(startedAt) >= timeout)
-            {
-                return;
-            }
-
-            await Task.Delay(10);
-        }
     }
 
     [Fact]
@@ -361,13 +341,18 @@ public sealed class RpcRequestLoggingTests
             clientTransport,
             clientSerializer,
             loggerFactory: loggerFactory);
-        client.RegisterNotificationHandler(new RpcNotificationMethod<string>(2, 2, "ChatCallback.OnMessage"), _ => default);
+        var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.RegisterNotificationHandler(new RpcNotificationMethod<string>(2, 2, "ChatCallback.OnMessage"), _ =>
+        {
+            notified.TrySetResult();
+            return default;
+        });
 
         await server.StartAsync();
         await client.StartAsync();
         await server.SendNotificationAsync(2, 2, "push");
 
-        await Task.Delay(100);
+        await notified.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Contains(loggerProvider.Entries, entry =>
             entry.Category == "Lakona.Rpc.Server.Request" &&
@@ -438,8 +423,8 @@ public sealed class RpcRequestLoggingTests
         await allReceived.Task.WaitAsync(ct);
         await backlogLogged.Task.WaitAsync(ct);
         Assert.Empty(handled);
-        Assert.True(loggerProvider.Contains(entry => entry.Category == "Lakona.Rpc.Client.Request"
-            && entry.Message.Contains("no notification was dropped", StringComparison.Ordinal)));
+        Assert.Contains(loggerProvider.Entries, entry => entry.Category == "Lakona.Rpc.Client.Request"
+            && entry.Message.Contains("no notification was dropped", StringComparison.Ordinal));
         Assert.Equal(0, Volatile.Read(ref disconnected));
 
         for (var index = 0; index < notificationCount; index++)
@@ -564,15 +549,7 @@ public sealed class RpcRequestLoggingTests
 
     private sealed class CategoryRecordingLoggerProvider(Action<CategoryRecordingLoggerProvider.LogEntry>? onEntry = null) : ILoggerProvider
     {
-        public List<LogEntry> Entries { get; } = [];
-
-        public bool Contains(Func<LogEntry, bool> predicate)
-        {
-            lock (Entries)
-            {
-                return Entries.Any(predicate);
-            }
-        }
+        public ConcurrentQueue<LogEntry> Entries { get; } = new();
 
         public ILogger CreateLogger(string categoryName)
         {
@@ -585,7 +562,7 @@ public sealed class RpcRequestLoggingTests
 
         public sealed record LogEntry(string Category, LogLevel Level, string Message, Exception? Exception, object? Payload);
 
-        private sealed class CategoryRecordingLogger(string category, List<LogEntry> entries, Action<LogEntry>? onEntry) : ILogger
+        private sealed class CategoryRecordingLogger(string category, ConcurrentQueue<LogEntry> entries, Action<LogEntry>? onEntry) : ILogger
         {
             public IDisposable BeginScope<TState>(TState state) where TState : notnull => NullScope.Instance;
 
@@ -598,14 +575,10 @@ public sealed class RpcRequestLoggingTests
                 Exception? exception,
                 Func<TState, Exception?, string> formatter)
             {
-                LogEntry entry;
-                lock (entries)
-                {
-                    var fields = state as IEnumerable<KeyValuePair<string, object?>>;
-                    var payload = fields?.FirstOrDefault(field => field.Key == "Payload").Value;
-                    entry = new LogEntry(category, logLevel, formatter(state, exception), exception, payload);
-                    entries.Add(entry);
-                }
+                var fields = state as IEnumerable<KeyValuePair<string, object?>>;
+                var payload = fields?.FirstOrDefault(field => field.Key == "Payload").Value;
+                var entry = new LogEntry(category, logLevel, formatter(state, exception), exception, payload);
+                entries.Enqueue(entry);
                 onEntry?.Invoke(entry);
             }
         }

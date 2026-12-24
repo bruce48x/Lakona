@@ -117,6 +117,10 @@ public class RpcSessionTests
 
         using var resp = await ReceiveResponseAsync(clientTransport);
 
+        // The response can reach the client before the server logs completion.
+        await server.StopAsync();
+        await clientTransport.DisposeAsync();
+
         Assert.Equal(RpcStatus.InternalError, resp.Status);
         Assert.Equal("RPC server failed to process the request.", resp.ErrorMessage);
         Assert.DoesNotContain("test error", resp.ErrorMessage);
@@ -126,9 +130,6 @@ public class RpcSessionTests
             entry.Exception is InvalidOperationException ioe &&
             ioe.Message == "test error" &&
             entry.Message.Contains("requestId=1", StringComparison.OrdinalIgnoreCase));
-
-        await server.StopAsync();
-        await clientTransport.DisposeAsync();
     }
 
     [Fact]
@@ -166,15 +167,19 @@ public class RpcSessionTests
 
         using var resp = await ReceiveResponseAsync(clientTransport);
 
+        await server.StopAsync();
+        await clientTransport.DisposeAsync();
+
         Assert.Equal(RpcStatus.InternalError, resp.Status);
         var entry = Assert.Single(logger.Entries, entry => entry.LogLevel == LogLevel.Error);
         Assert.Contains("Game.Contracts.ILoginService.LoginAsync", entry.Message, StringComparison.Ordinal);
         Assert.Contains("serviceId=1 methodId=1", entry.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("gateway-session", entry.Message, StringComparison.Ordinal);
         Assert.IsType<InvalidOperationException>(entry.Exception);
-
-        await server.StopAsync();
-        await clientTransport.DisposeAsync();
+        Assert.Contains(logger.Entries, completed =>
+            completed.LogLevel == LogLevel.Warning &&
+            completed.Message.Contains("RPC request completed Game.Contracts.ILoginService.LoginAsync", StringComparison.Ordinal) &&
+            completed.Message.Contains("status=InternalError", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1733,7 +1738,7 @@ public class RpcSessionTests
 
     private sealed class TestLogger : ILogger
     {
-        public List<LogEntry> Entries { get; } = [];
+        public ConcurrentQueue<LogEntry> Entries { get; } = new();
 
         public IDisposable BeginScope<TState>(TState state) where TState : notnull
         {
@@ -1752,7 +1757,7 @@ public class RpcSessionTests
             Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            Entries.Add(new LogEntry(logLevel, formatter(state, exception), exception));
+            Entries.Enqueue(new LogEntry(logLevel, formatter(state, exception), exception));
         }
 
         public sealed record LogEntry(LogLevel LogLevel, string Message, Exception? Exception);
