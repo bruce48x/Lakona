@@ -8,8 +8,25 @@
 
   <ItemGroup>
     <Compile Include="../Support/ActorTimerTestSupport.cs" Link="Testing/ActorTimerTestSupport.cs" />
+    <Compile Remove="Hosting/HotfixContractCandidate.cs" />
+    <HotfixContractCase Include="Empty;WrongCall;Unowned;PrivateLifecycle;MissingMarker;BadHook;Cycle" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
+
+  <!-- UseHotfixAssembly needs a real file. Let the build own its lifetime because
+       Windows can keep the DLL mapped after the test requests unload. -->
+  <Target Name="BuildHotfixContractCandidates" AfterTargets="CopyFilesToOutputDirectory"
+          Inputs="$(MSBuildProjectFullPath);Hosting/HotfixContractCandidate.cs;$(TargetPath);@(ReferencePath)"
+          Outputs="$(TargetDir)HotfixContracts/%(HotfixContractCase.Identity).dll">
+    <MakeDir Directories="$(TargetDir)HotfixContracts" />
+    <Csc Sources="Hosting/HotfixContractCandidate.cs" References="@(ReferencePath);$(TargetPath)"
+         DefineConstants="%(HotfixContractCase.Identity)" TargetType="Library"
+         NoStandardLib="true" NoConfig="true" Deterministic="true" UseSharedCompilation="$(UseSharedCompilation)"
+         OutputAssembly="$(TargetDir)HotfixContracts/%(HotfixContractCase.Identity).dll" />
+    <ItemGroup>
+      <FileWrites Include="$(TargetDir)HotfixContracts/%(HotfixContractCase.Identity).dll" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
