@@ -115,14 +115,28 @@ Project inspection derives facts from existing project content, including:
 - Unity or Tuanjie `ProjectVersion.txt`
 - Godot `project.godot`
 - the Console client project shape
-- a Web client with `Client/index.html` after checking all engine and .NET
-  markers. A renamed Web root also requires `main.js`.
+- a Web client with `Client/index.html`. Renamed Web peers are recognized
+  from the Lakona connection module, declarations or browser entry point.
+  The single-client fallback also accepts `index.html` with `main.js`.
 
 New projects use `Shared/`, `Server/`, and `Client/` as their project roots.
 Inspection prioritizes those names, then scans only the repository's immediate
 subdirectories for the same Shared, Server, and supported-client structure.
 This read-only fallback supports renamed roots without assuming a fixed root
 name.
+
+A project keeps one row. With one client the Open button launches it
+directly. With several clients the same button lists their directories
+and matched editors. Web and Console follow the server editor selection.
+Each engine client resolves its own editor version. Hub remembers the
+last opened client name in user settings to order the menu.
+
+Choose **More → Add client** to create a sibling directory. Check the
+destination, select an engine and review the proposed changes before
+confirming. Adding a local server listener is opt-in. Canceling before
+publication leaves the project intact. Hub uses the same
+[client addition rules](default-experience.md#add-a-client-to-an-existing-project)
+as the Tool and refreshes the project after adding the directory.
 
 Inspection must not evaluate MSBuild, load project assemblies, restore
 packages, or execute project code.
@@ -633,6 +647,12 @@ Selecting [Web](web-client.md) fixes the transport to WebSocket and the
 serializer to JSON.
 Leaving Web restores the previous transport and serializer. Web projects
 open their client directory with the selected code editor.
+
+Creating or adding a Web client uses the selected .NET SDK to generate
+`lakona.js` and `lakona.d.ts` before publishing the directory. Projects
+with Web clients offer **More → Regenerate Web SDK** for all Web clients
+or a selected folder. See [Web SDK generation](web-client.md#regenerate-the-web-sdk).
+Inspection and opening an editor never trigger generation.
 
 Hub keeps the most recently entered project name and output location in its
 user-settings draft. New forms default to Unity 2022, KCP, MemoryPack,

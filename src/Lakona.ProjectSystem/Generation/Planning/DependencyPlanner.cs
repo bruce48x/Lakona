@@ -9,6 +9,7 @@ internal enum ProjectTarget
     ServerApp,
     UnityClient,
     GodotClient,
+    MinimalClient,
     ConsoleClient
 }
 
@@ -24,7 +25,7 @@ internal static class DependencyPlanner
             ProjectTarget.Shared => CreateSharedPlan(spec, catalog),
             ProjectTarget.ServerApp => CreateServerAppPlan(spec, catalog),
             ProjectTarget.UnityClient => CreateUnityClientPlan(spec, catalog),
-            ProjectTarget.GodotClient => CreateGodotClientPlan(spec, catalog),
+            ProjectTarget.GodotClient or ProjectTarget.MinimalClient => CreateManagedClientPlan(spec, catalog),
             ProjectTarget.ConsoleClient => CreateConsoleClientPlan(spec, catalog),
             _ => throw new ArgumentOutOfRangeException(nameof(target), target, null)
         };
@@ -111,7 +112,7 @@ internal static class DependencyPlanner
         return spec.UnityPackages.Select(item => Unity(item.Id, item.Version, manual.Contains(item.Id))).ToArray();
     }
 
-    private static IReadOnlyList<PackageReferenceSpec> CreateGodotClientPlan(LakonaProjectSpec spec, DomainPackageCatalog catalog)
+    private static IReadOnlyList<PackageReferenceSpec> CreateManagedClientPlan(LakonaProjectSpec spec, DomainPackageCatalog catalog)
     {
         var references = new List<PackageReferenceSpec>
         {

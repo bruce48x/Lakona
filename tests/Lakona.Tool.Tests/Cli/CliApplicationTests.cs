@@ -19,6 +19,44 @@ public sealed class CliApplicationTests
     }
 
     [Fact]
+    public async Task ClientCommand_RequiresBothArgumentsAndPreviewsWithoutWriting()
+    {
+        var terminal = new FakeTerminal();
+        var text = ToolText.ForCulture(CultureInfo.InvariantCulture);
+        var app = new CliApplication(text, terminal);
+        Assert.Equal(1, await app.RunAsync(["client", "add", "--client-engine", "unity"]));
+        Assert.Equal(1, await app.RunAsync(["client", "add", "--name", "Player"]));
+        Assert.Equal(1, await app.RunAsync(["client", "add", "--name", "Player", "--client-engine", "unity", "--output", "."]));
+        Assert.Contains("lakona-tool client list", text.HelpText("test"));
+        Assert.Contains("lakona-tool client generate", text.HelpText("test"));
+        Assert.Equal(1, await app.RunAsync(["client", "generate", "--name"]));
+        Assert.Equal(1, await app.RunAsync(["client", "generate", "--output", "Client"]));
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            foreach (var path in new[] { "Client/index.html", "Shared/Shared.csproj", "Server/Server.slnx",
+                         "Server/App/Server.App.csproj", "Server/Hotfix/Server.Hotfix.csproj" })
+            {
+                var file = Path.Combine(root.FullName, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, "<Project/>");
+            }
+            var command = new Lakona.Tool.Cli.Commands.ClientCommand(text, terminal);
+            Assert.Equal(0, await command.RunAsync(["list"], root.FullName, TestContext.Current.CancellationToken));
+            Assert.Contains(terminal.Output, line => line.Contains("Web"));
+            Assert.Equal(0, await command.RunAsync(["add", "--client-engine", "unity", "--name", "UnityProject", "--dry-run"], root.FullName, TestContext.Current.CancellationToken));
+            Assert.Contains(terminal.Output, line => line.Contains("UnityProject") && line.Contains("Shared.asmdef"));
+            Assert.False(Directory.Exists(Path.Combine(root.FullName, "UnityProject")));
+            Assert.False(File.Exists(Path.Combine(root.FullName, "Shared", "package.json")));
+            Assert.Equal(0, await command.RunAsync(["add", "--client-engine", "console", "--name", "Probe"], root.FullName, TestContext.Current.CancellationToken));
+            Assert.True(File.Exists(Path.Combine(root.FullName, "Probe", "Client.csproj")));
+            Assert.Equal(1, await command.RunAsync(["generate", "--name", "Probe"], root.FullName, TestContext.Current.CancellationToken));
+            Assert.Contains(terminal.Errors, error => error.Contains("Probe"));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task RunAsync_Version_PrintsToolVersion()
     {
         var terminal = new FakeTerminal();

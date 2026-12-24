@@ -104,7 +104,7 @@ internal static class ConsoleClientCodeTemplates
         static ConsoleClientSettings ParseClientSettings(string[] args, bool allowLoadOptions)
         {
             var host = "127.0.0.1";
-            var port = 20000;
+            var port = {{spec.ServerPort}};
             {{(webSocket ? """var path = "/ws";""" : string.Empty)}}
             for (var index = 0; index < args.Length; index++)
             {
@@ -236,7 +236,7 @@ internal static class ConsoleClientCodeTemplates
         static void PrintUsage()
         {
             Console.Error.WriteLine("Usage:");
-            Console.Error.WriteLine("  dotnet run -- smoke [--host 127.0.0.1] [--port 20000]{{(webSocket ? " [--path /ws]" : string.Empty)}}");
+            Console.Error.WriteLine("  dotnet run -- smoke [--host 127.0.0.1] [--port {{spec.ServerPort}}]{{(webSocket ? " [--path /ws]" : string.Empty)}}");
             Console.Error.WriteLine("  dotnet run -- load --users 100 --duration 5m [--ramp-up 30s] [--input-rate 10]");
         }
 

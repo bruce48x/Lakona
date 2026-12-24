@@ -27,12 +27,12 @@
       </StackPanel>
     </DataTemplate>
     <DataTemplate x:Key="ProjectClientActionTemplate" x:DataType="local:ProjectListItem">
-      <Button Classes="project-action secondary row-action" Content="{Binding OpenText}" Click="OpenClient_Click" IsEnabled="{Binding CanOpenClient}" ToolTip.Tip="{Binding ClientOpenToolTip}" />
+      <Button Classes="project-action secondary row-action" Content="{Binding ClientActionText}" Click="OpenClient_Click" IsEnabled="{Binding CanOpenClient}" ToolTip.Tip="{Binding ClientOpenToolTip}" />
     </DataTemplate>
     <DataTemplate x:Key="ProjectMoreActionsTemplate" x:DataType="local:ProjectListItem">
       <Button Classes="project-action project-more" ToolTip.Tip="{Binding MoreActionsText}" Click="ProjectMore_Click">
         <icons:FluentIcon Icon="MoreHorizontal" IconVariant="Regular" IconSize="Size20" />
-        <Button.ContextMenu><ContextMenu><MenuItem Header="{Binding OpenProjectFolderText}" Click="OpenProjectFolder_Click" /><Separator /><MenuItem Header="{Binding RemoveFromListText}" Click="RemoveProjectFromList_Click" /></ContextMenu></Button.ContextMenu>
+        <Button.ContextMenu><ContextMenu><MenuItem Header="{Binding AddClientText}" Click="AddClient_Click" /><MenuItem Header="{Binding GenerateWebSdkText}" IsVisible="{Binding HasWebClients}" Click="GenerateWebSdk_Click" /><MenuItem Header="{Binding OpenProjectFolderText}" Click="OpenProjectFolder_Click" /><Separator /><MenuItem Header="{Binding RemoveFromListText}" Click="RemoveProjectFromList_Click" /></ContextMenu></Button.ContextMenu>
       </Button>
     </DataTemplate>
   </Window.Resources>

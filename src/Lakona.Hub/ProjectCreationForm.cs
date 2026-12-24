@@ -158,6 +158,7 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
         LakonaProjectCreationStage.Preparing => 10,
         LakonaProjectCreationStage.RestoringClientDependencies => 25,
         LakonaProjectCreationStage.WritingProject => 65,
+        LakonaProjectCreationStage.GeneratingWebSdk => 75,
         LakonaProjectCreationStage.InitializingGit => 85,
         LakonaProjectCreationStage.Completed => 100,
         _ => 0
@@ -168,6 +169,7 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
         LakonaProjectCreationStage.Preparing => Text.ProjectCreationPreparing,
         LakonaProjectCreationStage.RestoringClientDependencies => Text.ProjectCreationRestoringDependencies,
         LakonaProjectCreationStage.WritingProject => Text.ProjectCreationWritingFiles,
+        LakonaProjectCreationStage.GeneratingWebSdk => Text.GeneratingWebSdk,
         LakonaProjectCreationStage.InitializingGit => Text.ProjectCreationInitializingGit,
         LakonaProjectCreationStage.Completed => Text.ProjectCreationCompleting,
         _ => Text.ProjectCreationPreparing

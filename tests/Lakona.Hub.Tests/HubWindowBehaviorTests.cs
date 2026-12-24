@@ -6,6 +6,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Lakona.Hub.Applications;
 using Lakona.Hub.Sdk;
 using Lakona.Hub.Updates;
@@ -28,6 +29,7 @@ public sealed class HubWindowBehaviorTests
         {
             // Avalonia is initialized once, on this test thread; the collection cannot run in parallel.
             AppBuilder.Configure<App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+            AssertAddClient(directory);
             var localization = new HubLocalization(HubLanguage.English);
             var store = new HubUserSettingsStore(Path.Combine(directory, "settings.json"));
             var window = new MainWindow(localization, new HubUpdateService(), new HubSdkManager(),
@@ -63,6 +65,70 @@ public sealed class HubWindowBehaviorTests
             finally { window.Close(); }
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void AssertAddClient(string directory)
+    {
+        var root = Path.Combine(directory, "Multi");
+        foreach (var relative in new[] { "Client/index.html", "Shared/Shared.csproj", "Server/Server.slnx",
+                     "Server/App/Server.App.csproj", "Server/Hotfix/Server.Hotfix.csproj" })
+        {
+            var file = Path.Combine(root, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "<Project/>");
+        }
+        var language = new HubLocalization(HubLanguage.English);
+        var store = new HubUserSettingsStore(Path.Combine(directory, "multi-settings.json"));
+        var settings = store.Load(HubLanguage.English) with { Projects = [new HubProjectSettings(root, null)] };
+        var window = new MainWindow(language, new HubUpdateService(), new HubSdkManager(),
+            new InstalledApplicationCatalog(), new ManualApplicationStore(Path.Combine(directory, "multi-apps.json")),
+            store, settings, enableStartupDetection: false);
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Single(Assert.Single(window.Projects).Clients);
+            var more = window.GetVisualDescendants().OfType<Button>()
+                .First(b => b.Classes.Contains("project-more") && b.IsEffectivelyVisible);
+            more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            var generate = Assert.Single(more.ContextMenu!.Items.OfType<MenuItem>(), item => Equals(item.Header, language.Text.GenerateWebSdk));
+            Assert.True(generate.IsVisible);
+            generate.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            var preview = Assert.Single(window.OwnedWindows);
+            Assert.Contains(preview.GetLogicalDescendants().OfType<SelectableTextBlock>(), block => block.Text?.Contains("Client/lakona.js") == true);
+            preview.Close();
+            Dispatcher.UIThread.RunJobs();
+            more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            var add = Assert.Single(more.ContextMenu!.Items.OfType<MenuItem>(), item => Equals(item.Header, language.Text.AddClient));
+            add.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            var dialog = Assert.Single(window.OwnedWindows);
+            var controls = dialog.GetLogicalDescendants().ToArray();
+            var engine = controls.OfType<ComboBox>().First(box => box.Items.Contains(ProjectCreationForm.Console));
+            engine.SelectedItem = ProjectCreationForm.Console;
+            Dispatcher.UIThread.RunJobs();
+            var submit = Assert.Single(controls.OfType<Button>(), b => Equals(b.Content, language.Text.PreviewClient));
+            submit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(language.Text.AddClient, submit.Content);
+            var target = Path.Combine(root, "ConsoleProject");
+            Assert.False(Directory.Exists(target));
+            submit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (dialog.IsVisible && DateTime.UtcNow < deadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert.False(dialog.IsVisible);
+            Assert.True(File.Exists(Path.Combine(target, "Client.csproj")));
+            Assert.Equal(2, Assert.Single(window.Projects).Clients.Count);
+            Assert.Equal("<Project/>", File.ReadAllText(Path.Combine(root, "Client", "index.html")));
+        }
+        finally { window.Close(); }
     }
 
     private static void AssertCreationFailure(MainWindow window, string directory)

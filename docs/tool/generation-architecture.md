@@ -261,6 +261,31 @@ catalog, manifest renderer, archive staging and verification. Their
 packages and invokes NuGetForUnity.Cli before opening the editor. Only these
 samples ignore the restored cache. Their dependency manifests remain tracked.
 
+## Additional client generation
+
+`client list` and Hub share `LakonaProjectInspector`. Its plural result
+lists immediate client roots. The original singular properties remain
+available to single-client consumers. Inspection runs without MSBuild,
+editor startup or project-owned scripts.
+
+Both front ends pass a `LakonaClientAddRequest` to `LakonaClientAdder`.
+Planning checks the target name and current files, resolves a compatible
+listener, and reports shared additions and optional server changes.
+See [listener selection](default-experience.md#select-a-listener).
+Existing clients and the repository root's Git files are outside the
+write set. Changes to other projects require explicit endpoint opt-in,
+except for missing Unity package metadata in Shared.
+
+Execution reuses the client renderers, package planner, editor restore
+and transactional writer in a temporary sibling directory. Its internal
+`Client/` path is renamed to the requested project name at publication.
+A project lock serializes publication. The writer checks the preview
+inputs again before changing files. A failed publication rolls back
+completed changes in reverse order. Multi-file publication is not atomic.
+If interrupted, review `.client-add-*/recover.txt` and the listed backups
+against the working tree before retrying. No permanent project metadata
+or Git initialization is involved.
+
 ## Core Data Flow
 
 ### Parse Options
@@ -570,8 +595,16 @@ must not reference the hotfix project as a normal compile dependency.
 WebClientRenderer supplies public HTML, CSS and module source plus the local
 preview helper. ServerAppRenderer selects the Web-only startup hooks and
 registers the WebSocket endpoint with the `web-json-v1` profile.
-The optional Web package embeds the client in Server.App
-at compile time. Local startup and explicit export materialize it as described
+For Web creation and addition, `LakonaWebSdkGenerator` builds a temporary
+.NET exporter with a direct Shared reference before publishing the staged
+client. The exporter uses the host's literal Lakona.Game.Web package version
+when declared, otherwise the package catalog version. It excludes the
+C# RPC analyzer only from its own compilation. The exporter can run even
+if Server.App has no browser support. The explicit regeneration command
+builds once and stages the selected outputs through `ClientFileTransaction`.
+
+The optional Web package still embeds the client in Server.App at compile
+time. Local startup and explicit export materialize it as described
 in the [Web client guide](web-client.md). Web uses the common server Git
 attributes and ignores generated JavaScript and declarations.
 

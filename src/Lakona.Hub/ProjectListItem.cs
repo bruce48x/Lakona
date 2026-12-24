@@ -33,6 +33,7 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
         Path = inspection.RootPath;
         ServerPath = inspection.ServerPath ?? System.IO.Path.Combine(Path, "Server");
         ClientPath = inspection.ClientPath ?? System.IO.Path.Combine(Path, "Client");
+        Clients = inspection.Clients;
         ClientKind = inspection.Client;
         ClientVersion = inspection.ClientVersion;
         BuildTag = inspection.BuildTag ?? "";
@@ -59,7 +60,18 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
 
     public string BuildTag { get; }
 
-    public string Client => FormatClient(ClientKind, ClientVersion);
+    public IReadOnlyList<LakonaProjectClientInfo> Clients { get; }
+    internal string? LastClientName { get; set; }
+    private IReadOnlyList<LocalApplicationInstallation> installations = [];
+
+    public string Client => Clients.Count > 1
+        ? string.Join(" / ", Clients.Select(c => ClientName(c.Engine)))
+        : FormatClient(ClientKind, ClientVersion);
+    public string ClientActionText => Clients.Count > 1 ? Text.Open + " ▾" : Text.Open;
+    public string AddClientText => Text.AddClient;
+    public string GenerateWebSdkText => Text.GenerateWebSdk;
+    public bool HasWebClients => Clients.Any(c => c.Engine == LakonaProjectClient.Web);
+    internal string Describe(LakonaProjectClientInfo client) => $"{client.Name} · {FormatClient(client.Engine, client.Version)}";
 
     public string LakonaVersion => inspectedLakonaVersion ?? Text.NotDetected;
 
@@ -124,7 +136,7 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
 
     public bool CanOpenServer => serverEditor is not null;
 
-    public bool CanOpenClient => ClientApplication is not null;
+    public bool CanOpenClient => Clients.Count > 1 || ClientApplication is not null;
 
     public string OpenText => Text.Open;
 
@@ -142,7 +154,7 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
         ? Text.NoServerIde
         : Text.OpenServerWith(serverEditor.DisplayName);
 
-    public string ClientOpenToolTip => ClientApplication is null
+    public string ClientOpenToolTip => Clients.Count > 1 ? string.Join(Environment.NewLine, Clients.Select(Describe)) : ClientApplication is null
         ? ClientKind is LakonaProjectClient.Console or LakonaProjectClient.Web
             ? Text.NoServerIde
             : Text.NoClientEditor(ClientName(ClientKind))
@@ -171,14 +183,15 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
         IReadOnlyList<LocalApplicationInstallation> applications,
         LocalApplicationInstallation? selectedServerEditor)
     {
+        installations = applications;
         UpdateServerEditor(selectedServerEditor);
+        ClientApplication = ResolveApplication(ClientKind, ClientVersion);
+    }
 
-        if (ClientKind is LakonaProjectClient.Console or LakonaProjectClient.Web)
-        {
-            return;
-        }
-
-        var clientApplicationKind = ClientKind switch
+    internal LocalApplicationInstallation? ResolveApplication(LakonaProjectClient kind, string? version)
+    {
+        if (kind is LakonaProjectClient.Console or LakonaProjectClient.Web) return serverEditor;
+        var clientApplicationKind = kind switch
         {
             LakonaProjectClient.Unity => LocalApplicationKind.Unity,
             LakonaProjectClient.Tuanjie => LocalApplicationKind.Tuanjie,
@@ -187,8 +200,8 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
         };
         var clientCandidates = clientApplicationKind is null
             ? []
-            : applications.Where(application => application.Kind == clientApplicationKind).ToArray();
-        ClientApplication = BestVersionMatch(clientCandidates, ClientVersion);
+            : installations.Where(application => application.Kind == clientApplicationKind).ToArray();
+        return BestVersionMatch(clientCandidates, version);
     }
 
     public void UpdateServerEditor(LocalApplicationInstallation? selectedServerEditor)
@@ -270,6 +283,9 @@ public sealed class ProjectListItem : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(StatusText));
         OnPropertyChanged(nameof(LastOpened));
         OnPropertyChanged(nameof(OpenText));
+        OnPropertyChanged(nameof(ClientActionText));
+        OnPropertyChanged(nameof(AddClientText));
+        OnPropertyChanged(nameof(GenerateWebSdkText));
         OnPropertyChanged(nameof(PackageText));
         OnPropertyChanged(nameof(MoreActionsText));
         OnPropertyChanged(nameof(OpenProjectFolderText));

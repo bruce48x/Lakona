@@ -16,9 +16,71 @@ These capabilities are part of the default application model. The tool should re
 
 `lakona-tool new --name Arena --client-engine web` selects WebSocket and JSON
 without additional prompts. The [Web client](web-client.md) runs the same
-arena in an HTML page with no engine installation. A normal local run
+arena in an HTML page with no engine installation. Creating or adding a
+Web client exports the SDK immediately. Run [`lakona-tool client generate`](web-client.md#regenerate-the-web-sdk)
+after cloning or editing Shared. A normal local run
 materializes the generated module and declarations and serves the page on
 http://127.0.0.1:20081/.
+
+## Add a client to an existing project
+
+Run these commands from the directory containing Shared and Server.
+
+```bash
+lakona-tool client list
+lakona-tool client add --client-engine unity --name UnityProject --dry-run
+lakona-tool client add --client-engine unity --name UnityProject
+```
+
+The last command creates `UnityProject/` next to `Client/`. Choose one
+unused folder name. The original project, Git history, root ignore rules
+and existing clients stay in place. No migration or project registry is
+required. The list includes client names, paths, engines, versions and
+available diagnostics.
+
+Choose `unity`, `tuanjie`, `godot`, `console` or `web`. Engine version and
+NuGetForUnity source use the same options as `new`. Unity and Tuanjie need
+an installed editor for dependency restoration and may need new
+`Shared/package.json` and `Shared/Shared.asmdef` files. Preview shows these
+files without writing, downloading packages or starting the editor.
+
+The default `--template minimal` demonstrates connection and disposal.
+Use `--template arena` only with the unmodified starter contracts and
+local starter address. Both templates share the existing contracts.
+Game logic and UI changes need to be ported separately.
+
+### Select a listener
+
+The preview reads `Lakona:Endpoints` from App's `appsettings.json`.
+Use `--port` to choose among compatible listeners, `--host` to override
+the client address, and `--transport` or `--serializer` to narrow the
+selection. Check service filters, reliable push, environment overrides,
+port availability and container mappings before connecting.
+
+Web uses WebSocket with `web-json-v1`. A native client needs ordinary
+JSON or MemoryPack. With no matching listener the default command creates
+a client with a pending connection and leaves the server untouched.
+To extend a standard Web starter, use the following **instead of** the
+last command above. Review with `--dry-run` first if desired.
+
+```bash
+lakona-tool client add --client-engine unity --name UnityProject --add-endpoint
+lakona-tool run
+```
+
+This keeps the browser on port 20000 and normally adds TCP with JSON on
+127.0.0.1 port 20001. Stop any running server before restarting it.
+Additional native clients can reuse this listener. Each transport can
+have only one listener. If a native server already uses WebSocket with
+another profile, plan the server change manually before adding Web.
+
+Automatic server edits require a recognized single-listener starter
+with compatible packages and startup code. The tool copies the existing
+service filters and connection policy. For custom hosts, register the
+desired [transport and serializer](../configuration.md), update the
+listener configuration and review package references yourself.
+Existing package versions are preserved. Log in again when changing
+serializer profiles.
 
 ## Default Application Model
 

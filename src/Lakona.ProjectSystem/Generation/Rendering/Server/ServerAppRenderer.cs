@@ -94,16 +94,17 @@ internal sealed class ServerAppRenderer : IPlanContributor
         """;
     }
 
-    private static string RenderProgram(LakonaProjectSpec spec)
+    internal static string RenderProgram(LakonaProjectSpec spec, LakonaProjectSpec? additional = null)
     {
-        var transportUsing = spec.Transport switch
+        var secondSerializer = additional != null && SerializerName(additional) != SerializerName(spec);
+        static string TransportUsing(LakonaProjectSpec spec) => spec.Transport switch
         {
             TransportKind.Tcp => "using Lakona.Rpc.Transport.Tcp;",
             TransportKind.WebSocket => "using Lakona.Rpc.Transport.WebSocket;",
             TransportKind.Kcp => "using Lakona.Rpc.Transport.Kcp;",
             _ => throw new ArgumentOutOfRangeException(nameof(spec), spec.Transport, null)
         };
-        var serializerUsing = spec.Serializer switch
+        static string SerializerUsing(LakonaProjectSpec spec) => spec.Serializer switch
         {
             SerializerKind.Json => "using Lakona.Rpc.Serializer.Json;",
             SerializerKind.MemoryPack => "using Lakona.Rpc.Serializer.MemoryPack;",
@@ -128,7 +129,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
                 ".AddServices(static (services, configuration) => services.AddLakonaMySqlClustering(configuration))",
             _ => throw new ArgumentOutOfRangeException(nameof(spec), spec.MembershipProvider, null)
         };
-        var transportRegistration = spec.Transport switch
+        static string TransportRegistration(LakonaProjectSpec spec) => spec.Transport switch
         {
             TransportKind.Tcp => """
                 .RegisterEndpointTransport("tcp", static endpoint =>
@@ -148,8 +149,7 @@ internal sealed class ServerAppRenderer : IPlanContributor
             """,
             _ => throw new ArgumentOutOfRangeException(nameof(spec), spec.Transport, null)
         };
-        var serializerName = SerializerName(spec);
-        var endpointSerializer = spec.Serializer switch
+        static string Serializer(LakonaProjectSpec spec) => spec.Serializer switch
         {
             SerializerKind.Json when spec.ClientEngine == ClientEngine.Web =>
                 "new JsonRpcSerializer(Lakona.Game.Web.WebAssets.JsonOptions())",
@@ -157,20 +157,37 @@ internal sealed class ServerAppRenderer : IPlanContributor
             SerializerKind.MemoryPack => "new MemoryPackRpcSerializer()",
             _ => throw new ArgumentOutOfRangeException(nameof(spec), spec.Serializer, null)
         };
+        static string Registration(LakonaProjectSpec target) =>
+            $"    .RegisterEndpointSerializer(\"{SerializerName(target)}\", static () => {Serializer(target)})";
+        var transportUsing = TransportUsing(spec);
+        var serializerUsing = SerializerUsing(spec);
+        var transportRegistration = TransportRegistration(spec);
+        var serializerRegistration = Registration(spec);
+        if (additional != null && additional.Transport != spec.Transport)
+        {
+            transportUsing += "\n" + TransportUsing(additional);
+            transportRegistration += "\n" + TransportRegistration(additional);
+        }
+        if (secondSerializer)
+        {
+            if (additional!.Serializer != spec.Serializer) serializerUsing += "\n" + SerializerUsing(additional);
+            serializerRegistration += "\n" + Registration(additional);
+        }
+        var web = spec.ClientEngine == ClientEngine.Web || additional?.ClientEngine == ClientEngine.Web;
         return $$"""
         using Lakona.Game.Server.Hosting;
         {{(membershipUsing is null ? "" : membershipUsing + "\n")}}{{serializerUsing}}
         {{transportUsing}}
         using Microsoft.Extensions.Logging;
 
-        {{(spec.ClientEngine == ClientEngine.Web ? WebClientRenderer.PreviewStartup : "")}}return await LakonaGameServer.RunAsync(args, static server => server
+        {{(web ? WebClientRenderer.PreviewStartup : "")}}return await LakonaGameServer.RunAsync(args, static server => server
             {{(membershipRegistration is null ? "" : membershipRegistration + "\n    ")}}.ConfigureLogging(static logging => logging.AddSimpleConsole(options =>
             {
                 options.SingleLine = true;
                 options.TimestampFormat = "HH:mm:ss ";
             }))
         {{transportRegistration}}
-            .RegisterEndpointSerializer("{{serializerName}}", static () => {{endpointSerializer}}));
+        {{serializerRegistration}});
         """;
     }
 

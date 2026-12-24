@@ -19,7 +19,8 @@ public enum LakonaProjectCreationStage
     RestoringClientDependencies,
     WritingProject,
     InitializingGit,
-    Completed
+    Completed,
+    GeneratingWebSdk
 }
 
 public sealed record LakonaProjectCreationProgress(LakonaProjectCreationStage Stage);

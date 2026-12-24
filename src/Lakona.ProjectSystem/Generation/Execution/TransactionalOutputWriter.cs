@@ -12,7 +12,8 @@ internal sealed class TransactionalOutputWriter
     public Task WriteAsync(GenerationPlan plan, CancellationToken cancellationToken) =>
         WriteAsync(plan, restoredUnityPackagesPath: null, cancellationToken);
 
-    public async Task WriteAsync(GenerationPlan plan, string? restoredUnityPackagesPath, CancellationToken cancellationToken)
+    public async Task WriteAsync(GenerationPlan plan, string? restoredUnityPackagesPath, CancellationToken cancellationToken,
+        Func<string, CancellationToken, Task>? beforePublish = null)
     {
         var targetRoot = Path.GetFullPath(plan.RootPath);
         var targetExisted = Directory.Exists(targetRoot);
@@ -60,6 +61,9 @@ internal sealed class TransactionalOutputWriter
                     ResolveStagingPath(stagingRootFullPath, "Client/Assets/Packages"),
                     cancellationToken);
             }
+
+            if (beforePublish != null)
+                await beforePublish(stagingRootFullPath, cancellationToken).ConfigureAwait(false);
 
             try
             {

@@ -163,6 +163,104 @@ public sealed class LakonaProjectInspectorTests
         Assert.False(result.IsRecognized);
     }
 
+    [Fact]
+    public async Task AddClient_ReusesEndpointAndRenamedSharedWithoutChangingCurrentFiles()
+    {
+        using var project = TestProject.Create();
+        project.Write("Player/Client.csproj", "<Project/>");
+        project.Write("docs/index.html", "<html/>");
+        project.Write("docs/main.js", "");
+        project.Write("Server/App/appsettings.json", """
+            {"Lakona":{"Endpoints":[{"Transport":"tcp","Serializer":"memorypack","Port":31500,"Host":"localhost"}]}}
+            """);
+        Directory.Move(Path.Combine(project.RootPath, "Shared"), Path.Combine(project.RootPath, "Contracts"));
+        var before = project.Snapshot();
+        var adder = new LakonaClientAdder();
+        var plan = adder.Plan(new(project.RootPath, "GodotProject", LakonaClientEngine.Godot));
+        Assert.Empty(plan.ChangesOutsideClient);
+        Assert.Equal(before, project.Snapshot());
+        await adder.AddAsync(plan, TestContext.Current.CancellationToken);
+        var result = new LakonaProjectInspector().Inspect(project.RootPath);
+        Assert.Equal(2, result.Clients.Count);
+        Assert.Contains(result.Clients, c => c.Engine == LakonaProjectClient.Console && c.Name == "Player");
+        Assert.Contains(result.Clients, c => c.Engine == LakonaProjectClient.Godot && c.Path == plan.ClientPath);
+        Assert.Equal(Path.Combine(project.RootPath, "GodotProject"), plan.ClientPath);
+        Assert.Contains(@"..\Contracts\Shared.csproj", File.ReadAllText(Path.Combine(plan.ClientPath, "Client.csproj")));
+        var connection = File.ReadAllText(Path.Combine(plan.ClientPath, "LakonaConnection.cs"));
+        Assert.Contains("new TcpTransport(\"localhost\", 31500)", connection);
+        Assert.Contains("new MemoryPackRpcSerializer()", connection);
+        Assert.DoesNotContain("Login", connection);
+        Assert.All(before, file => Assert.Contains(file, project.Snapshot()));
+        Assert.Throws<IOException>(() => adder.Plan(new(project.RootPath, "godotproject", LakonaClientEngine.Console)));
+    }
+
+    [Fact]
+    public async Task AddClient_WebToNativeRequiresExplicitServerChangeAndReusesNewRegistration()
+    {
+        using var project = TestProject.Create();
+        project.Write("Client/index.html", "");
+        project.Write("Client/main.js", "new LakonaGameClient()");
+        project.Write("Server/App/appsettings.json", """
+            {"Lakona":{"Endpoints":[{"Transport":"websocket","Serializer":"web-json-v1","Port":20000,
+                "RpcServices":["OnlyGame"],"ExcludeRpcServices":["Admin"],"Path":"/ws","ReliablePush":true}]}}
+            """);
+        var spec = new global::Lakona.ProjectSystem.Generation.Domain.ProjectSpecFactory().Create(new("Web", null, LakonaClientEngine.Web,
+            Transport: LakonaTransport.WebSocket, Serializer: LakonaSerializer.Json));
+        var host = new global::Lakona.ProjectSystem.Generation.Planning.GenerationPlanBuilder(project.RootPath);
+        new global::Lakona.ProjectSystem.Generation.Rendering.Server.ServerAppRenderer().AddFiles(spec, host);
+        foreach (var file in host.Build().Files.Where(f => f.RelativePath.EndsWith(".csproj") || f.RelativePath.EndsWith("Program.cs")))
+            project.Write(file.RelativePath, file.Content);
+        var adder = new LakonaClientAdder();
+        var request = new LakonaClientAddRequest(project.RootPath, "UnityProject", LakonaClientEngine.Unity);
+        var snapshot = project.Snapshot();
+        var preview = adder.Plan(request);
+        Assert.Equal(2, preview.ChangesOutsideClient.Count);
+        Assert.Contains("Pending", preview.Notice);
+        Assert.Equal(snapshot, project.Snapshot());
+        var add = adder.Plan(request with { Engine = LakonaClientEngine.Console, Name = "Probe", AddEndpoint = true });
+        await adder.AddAsync(add, TestContext.Current.CancellationToken);
+        var app = Path.Combine(project.RootPath, "Server", "App");
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(app, "appsettings.json")))!;
+        var listeners = json["Lakona"]!["Endpoints"]!.AsArray();
+        Assert.Equal(2, listeners.Count);
+        Assert.Equal("web-json-v1", (string?)listeners[0]!["Serializer"]);
+        Assert.Equal("tcp", (string?)listeners[1]!["Transport"]);
+        Assert.Equal("OnlyGame", (string?)listeners[1]!["RpcServices"]![0]);
+        Assert.Equal("Admin", (string?)listeners[1]!["ExcludeRpcServices"]![0]);
+        Assert.True((bool)listeners[1]!["ReliablePush"]!);
+        Assert.Contains("RegisterEndpointTransport(\"tcp\"", File.ReadAllText(Path.Combine(app, "Program.cs")));
+        var reuse = adder.Plan(request with { AddEndpoint = true });
+        Assert.DoesNotContain(reuse.ChangesOutsideClient, p => p.StartsWith("Server"));
+        Assert.Contains("20001", reuse.Connection);
+        Assert.Null(reuse.Notice);
+        var inspection = new LakonaProjectInspector().Inspect(project.RootPath);
+        Assert.Equal(LakonaProjectClient.Web, inspection.Client);
+        Assert.Equal(2, inspection.Clients.Count);
+    }
+
+    [Fact]
+    public async Task AddClient_RefusesStalePlansCustomHostsAndEscapePaths()
+    {
+        using var project = TestProject.Create();
+        project.Write("Client/Client.csproj", "<Project />");
+        project.Write("Server/App/appsettings.json", """
+            {"Lakona":{"Endpoints":[{"Transport":"tcp","Serializer":"json","Port":20000}]}}
+            """);
+        project.Write("Server/App/Program.cs", "CustomHost.Run();");
+        var adder = new LakonaClientAdder();
+        var request = new LakonaClientAddRequest(project.RootPath, "Page", LakonaClientEngine.Web);
+        foreach (var name in new[] { "../x", "folder/a", @"folder\b", "Shared", "A.", "con" })
+            Assert.Throws<ArgumentException>(() => adder.Plan(request with { Name = name }));
+        Assert.Throws<InvalidOperationException>(() => adder.Plan(request with { AddEndpoint = true }));
+        Assert.Throws<InvalidOperationException>(() => adder.Plan(request with { Arena = true }));
+        var plan = adder.Plan(request);
+        project.Write("Shared/Shared.csproj", "<Project><!--changed--></Project>");
+        var snapshot = project.Snapshot();
+        await Assert.ThrowsAsync<IOException>(() => adder.AddAsync(plan, TestContext.Current.CancellationToken));
+        Assert.Equal(snapshot, project.Snapshot());
+        Assert.Empty(Directory.GetDirectories(project.RootPath, ".client-add-*"));
+    }
+
     private sealed class TestProject : IDisposable
     {
         private TestProject(string rootPath)

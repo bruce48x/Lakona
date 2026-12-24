@@ -97,7 +97,7 @@ internal static class GodotClientCodeTemplates
             });
 
             [Export] private string _serverHost = "127.0.0.1";
-            [Export] private int _serverPort = 20000;
+            [Export] private int _serverPort = {{spec.ServerPort}};
             {{pathField}}
 
             private LineEdit _nameField = null!;

@@ -20,7 +20,7 @@ internal sealed class GodotClientRenderer : IClientRenderer
         AddClientCodeFiles(spec, builder);
     }
 
-    private static string RenderClientProject(LakonaProjectSpec spec)
+    internal static string RenderClientProject(LakonaProjectSpec spec)
     {
         var packageReferences = PackageReferenceRenderer.RenderSdkPackageReferences(
             DependencyPlanner.Create(ProjectTarget.GodotClient, spec).PackageReferences);
@@ -39,7 +39,7 @@ internal sealed class GodotClientRenderer : IClientRenderer
           </PropertyGroup>
 
           <ItemGroup>
-            <ProjectReference Include="..\Shared\Shared.csproj" />
+            <ProjectReference Include="..\{{System.Security.SecurityElement.Escape(spec.SharedDirectory)}}\Shared.csproj" />
           </ItemGroup>
 
           <ItemGroup>
@@ -49,7 +49,7 @@ internal sealed class GodotClientRenderer : IClientRenderer
         """;
     }
 
-    private static string RenderProjectGodot(LakonaProjectSpec spec)
+    internal static string RenderProjectGodot(LakonaProjectSpec spec)
     {
         return $$"""
         ; Engine configuration file.

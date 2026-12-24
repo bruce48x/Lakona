@@ -428,7 +428,7 @@ internal static class UnityClientAssetTemplates
         """;
     }
 
-    public static string RenderGameScene(TransportKind transport)
+    public static string RenderGameScene(TransportKind transport, int port = 20000)
     {
         var path = transport == TransportKind.WebSocket ? "_serverPath: /ws" : string.Empty;
         return RenderSceneHeader() + $$"""
@@ -463,7 +463,7 @@ internal static class UnityClientAssetTemplates
           m_Name:
           m_EditorClassIdentifier:
           _serverHost: 127.0.0.1
-          _serverPort: 20000
+          _serverPort: {{port}}
           {{path}}
           _inputActions: {fileID: -944628639613478452, guid: {{InputActionsGuid}}, type: 3}
         --- !u!114 &217437975
@@ -595,7 +595,7 @@ internal static class UnityClientAssetTemplates
         """;
     }
 
-    private static string RenderSceneHeader()
+    internal static string RenderSceneHeader()
     {
         return """
         %YAML 1.1

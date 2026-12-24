@@ -14,7 +14,7 @@ internal sealed class GitRenderer : IPlanContributor
         builder.AddFile(".gitattributes", RenderGitAttributes(spec.ClientEngine));
     }
 
-    private static string RenderGitIgnore(bool isUnity, bool isGodot)
+    internal static string RenderGitIgnore(bool isUnity, bool isGodot)
     {
         var lines = new List<string>
         {
@@ -46,7 +46,7 @@ internal sealed class GitRenderer : IPlanContributor
         return string.Join(Environment.NewLine, lines);
     }
 
-    private static string RenderGitAttributes(ClientEngine engine)
+    internal static string RenderGitAttributes(ClientEngine engine)
     {
         var common = """
         # Normalize text consistently across Windows, macOS, and Linux.

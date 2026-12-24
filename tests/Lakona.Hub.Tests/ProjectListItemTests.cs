@@ -143,6 +143,30 @@ public sealed class ProjectListItemTests
         Assert.Same(matching, item.ClientApplication);
     }
 
+    [Fact]
+    public void MultiClient_ResolvesEachEditorIndependentlyEvenWhenPrimaryHasNoEditor()
+    {
+        var unity = new LocalApplicationInstallation(LocalApplicationKind.Unity, "Unity", "unity", "6000.3.28f1");
+        var code = Application(LocalApplicationKind.VisualStudioCode, "Code");
+        var inspection = new LakonaProjectInspection(Path.GetTempPath(), "Demo", LakonaProjectStatus.Ready,
+            LakonaProjectClient.Web, null, null, [])
+        {
+            Clients =
+            [
+                new("Client", LakonaProjectClient.Web, null, []),
+                new("UnityProject", LakonaProjectClient.Unity, "6000.3.28f1", [])
+            ]
+        };
+        using var item = ProjectListItem.FromInspection(inspection, [unity]);
+        Assert.True(item.CanOpenClient);
+        Assert.Null(item.ClientApplication);
+        Assert.Same(unity, item.ResolveApplication(LakonaProjectClient.Unity, "6000.3.28f1"));
+        item.UpdateServerEditor(code);
+        Assert.Same(code, item.ResolveApplication(LakonaProjectClient.Web, null));
+        Assert.Contains("UnityProject", item.ClientOpenToolTip);
+        Assert.Contains("Web", item.Client);
+    }
+
     private static LocalApplicationInstallation Application(LocalApplicationKind kind, string name) =>
         new(kind, name, Path.Combine(Path.GetTempPath(), name + ".exe"));
 

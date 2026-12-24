@@ -126,7 +126,7 @@ internal static class UnityClientCodeTemplates
                 #endif
 
                 [SerializeField] private string _serverHost = "127.0.0.1";
-                [SerializeField] private int _serverPort = 20000;
+                [SerializeField] private int _serverPort = {{spec.ServerPort}};
                 {{pathField}}
                 [SerializeField] private InputActionAsset _inputActions = null!;
 

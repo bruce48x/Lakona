@@ -153,12 +153,19 @@ internal sealed class UnityClientRenderer : IClientRenderer
 
     public void AddFiles(LakonaProjectSpec spec, GenerationPlanBuilder builder)
     {
+        AddProjectFiles(spec, builder);
+        AddClientCodeFiles(spec, builder);
+        AddUnityAssetFiles(spec, builder);
+    }
+
+    internal static void AddProjectFiles(LakonaProjectSpec spec, GenerationPlanBuilder builder)
+    {
         if (spec.NuGetForUnitySource == NuGetForUnitySource.Embedded)
         {
             builder.AddArchive(NuGetForUnityAssetResourceName, "Client/Packages");
         }
 
-        builder.AddFile("Client/Packages/manifest.json", RenderManifest(spec));
+        builder.AddFile("Client/Packages/manifest.json", RenderManifest(spec, System.Text.Json.JsonEncodedText.Encode(spec.SharedDirectory).ToString()));
         builder.AddFile("Client/ProjectSettings/ProjectVersion.txt", RenderProjectVersion(spec));
         builder.AddFile("Client/ProjectSettings/ProjectSettings.asset", UnityClientAssetTemplates.RenderPlayerSettings(spec.Name));
         builder.AddFile("Client/Assets/packages.config", RenderPackagesConfig(spec));
@@ -167,17 +174,15 @@ internal sealed class UnityClientRenderer : IClientRenderer
             UnityClientAssetTemplates.RenderNuGetConfigMeta("3931f63b8d084da4b9cd0317438171d6"));
         builder.AddFile("Client/Assets/NuGet.config.meta",
             UnityClientAssetTemplates.RenderNuGetConfigMeta("0ae7813668204764ea44e0bfc4835ff4"));
-        AddClientCodeFiles(spec, builder);
-        AddUnityAssetFiles(spec, builder);
     }
 
-    private static string RenderManifest(LakonaProjectSpec spec)
+    private static string RenderManifest(LakonaProjectSpec spec, string shared)
     {
         return $$"""
         {
           "dependencies": {
         {{RenderNuGetForUnityDependencyLine(spec)}}
-            "{{spec.Layout.UnityPackageId}}.shared": "file:../../Shared",
+            "{{spec.SharedPackageName ?? (spec.Layout.UnityPackageId + ".shared")}}": "file:../../{{shared}}",
         {{RenderClientEngineDependencyLines(spec)}}
           }{{RenderScopedRegistriesBlock(spec)}}
         }
@@ -379,6 +384,11 @@ internal sealed class UnityClientRenderer : IClientRenderer
         builder.AddFile("Client/Assets/Scripts/Game/GameController.cs", UnityClientCodeTemplates.RenderGameController(spec));
         builder.AddFile("Client/Assets/Scripts/Game/GameController.cs.meta", UnityClientAssetTemplates.RenderMonoScriptMeta(UnityClientAssetTemplates.GameControllerGuid));
 
+        AddEditorFiles(builder);
+    }
+
+    internal static void AddEditorFiles(GenerationPlanBuilder builder)
+    {
         builder.AddFile("Client/Assets/Editor/DefaultSceneLoader.cs", UnityClientCodeTemplates.RenderDefaultSceneLoader());
         builder.AddFile("Client/Assets/Editor/DefaultSceneLoader.cs.meta", UnityClientAssetTemplates.RenderMonoScriptMeta(UnityClientAssetTemplates.DefaultSceneLoaderGuid));
         builder.AddFile("Client/Assets/Editor/LakonaGameNuGetPackageImportGuard.cs", UnityClientCodeTemplates.RenderNuGetPackageImportGuard());
@@ -400,7 +410,7 @@ internal sealed class UnityClientRenderer : IClientRenderer
         builder.AddFile("Client/Assets/UI Toolkit/UnityThemes/UnityDefaultRuntimeTheme.tss", UnityClientAssetTemplates.RenderDefaultRuntimeTheme());
         builder.AddFile("Client/Assets/UI Toolkit/UnityThemes/UnityDefaultRuntimeTheme.tss.meta", UnityClientAssetTemplates.RenderTssMeta(UnityClientAssetTemplates.RuntimeThemeGuid));
 
-        builder.AddFile("Client/Assets/Scenes/Game.unity", UnityClientAssetTemplates.RenderGameScene(spec.Transport));
+        builder.AddFile("Client/Assets/Scenes/Game.unity", UnityClientAssetTemplates.RenderGameScene(spec.Transport, spec.ServerPort));
         builder.AddFile("Client/Assets/Scenes/Game.unity.meta", UnityClientAssetTemplates.RenderSceneMeta(UnityClientAssetTemplates.GameSceneGuid));
         builder.AddFile("Client/ProjectSettings/EditorBuildSettings.asset", UnityClientAssetTemplates.RenderGameEditorBuildSettings());
     }

@@ -7,13 +7,15 @@ namespace Lakona.Hub;
 internal sealed record HubProjectSettings(
     string Path,
     DateTimeOffset? LastOpenedAtUtc,
-    DateTimeOffset? AddedAtUtc = null);
+    DateTimeOffset? AddedAtUtc = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LastClientName = null);
 
 internal sealed record StoredHubProjectSettings(
     string Path,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SelectedServerEditorPath,
     DateTimeOffset? LastOpenedAtUtc,
-    DateTimeOffset? AddedAtUtc = null);
+    DateTimeOffset? AddedAtUtc = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LastClientName = null);
 
 internal sealed record HubDetectedApplicationSettings(
     string Kind,
@@ -149,7 +151,7 @@ internal sealed class HubUserSettingsStore
                     project.Path,
                     null,
                     project.LastOpenedAtUtc,
-                    project.AddedAtUtc))
+                    project.AddedAtUtc, project.LastClientName))
                 .ToList(),
             settings.SelectedServerEditorPath,
             ParseApplications(settings.DetectedApplications).ToList(),
@@ -193,7 +195,7 @@ internal sealed class HubUserSettingsStore
         ParseProjects(projects?.Select(project => new HubProjectSettings(
             project.Path,
             project.LastOpenedAtUtc,
-            project.AddedAtUtc)));
+            project.AddedAtUtc, project.LastClientName)));
 
     private static IReadOnlyList<HubDetectedApplicationSettings> ParseApplications(
         IEnumerable<HubDetectedApplicationSettings>? applications) =>

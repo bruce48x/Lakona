@@ -19,6 +19,9 @@ internal sealed record LakonaProjectSpec(
         ? ["--keepalive-interval=00:00:02", "--keepalive-timeout=00:00:05"]
         : [];
 
+    internal int ServerPort { get; init; } = 20000;
+    internal string SharedDirectory { get; init; } = "Shared";
+    internal string? SharedPackageName { get; init; }
     public string? DotNetExecutablePath { get; init; }
     public IReadOnlyList<UnityPackage>? UnityPackages { get; init; }
 }

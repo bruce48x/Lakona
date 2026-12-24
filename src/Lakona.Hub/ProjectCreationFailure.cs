@@ -88,6 +88,7 @@ internal sealed record ProjectCreationFailure(string Summary, string Diagnostics
         {
             LakonaProjectCreationStage.RestoringClientDependencies => text.CreationRestoreFailed,
             LakonaProjectCreationStage.WritingProject => text.CreationWriteFailed,
+            LakonaProjectCreationStage.GeneratingWebSdk => text.WebSdkFailed,
             _ => text.CreationUnknownFailure
         };
     }

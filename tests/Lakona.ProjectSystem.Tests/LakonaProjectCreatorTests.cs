@@ -15,6 +15,7 @@ public sealed class LakonaProjectCreatorTests
         try
         {
             var creator = new LakonaProjectCreator(new GitUnavailableRunner());
+            UseLocalWebGenerator(outputRoot);
             var web = new LakonaProjectCreationRequest("Browser", outputRoot, LakonaClientEngine.Web,
                 Transport: LakonaTransport.WebSocket, Serializer: LakonaSerializer.Json);
             Assert.Throws<ArgumentException>(() => new ProjectSpecFactory().Create(
@@ -22,8 +23,11 @@ public sealed class LakonaProjectCreatorTests
             var project = await creator.CreateAsync(web, TestContext.Current.CancellationToken);
             Assert.Equal(LakonaProjectClient.Web, new LakonaProjectInspector().Inspect(project.RootPath).Client);
             var client = Path.Combine(project.RootPath, "Client");
-            Assert.Equal(["index.html", "main.js", "style.css"], Directory.GetFiles(client).Select(path => Path.GetFileName(path)!).Order().ToArray());
+            Assert.Equal(["index.html", "lakona.d.ts", "lakona.js", "main.js", "style.css"], Directory.GetFiles(client).Select(path => Path.GetFileName(path)!).Order().ToArray());
             var server = Path.Combine("Server", "App", "Server.App.csproj");
+            Assert.Contains("LoginAsync", File.ReadAllText(Path.Combine(client, "lakona.js")));
+            Assert.Contains("LoginAsync", File.ReadAllText(Path.Combine(client, "lakona.d.ts")));
+            Assert.False(Directory.Exists(Path.Combine(project.RootPath, "_artifacts")));
             Assert.Contains("Lakona.Game.Web", File.ReadAllText(Path.Combine(project.RootPath, server)));
             Assert.DoesNotContain("Lakona.Game.Web", File.ReadAllText(Path.Combine(project.RootPath, "Shared", "Shared.csproj")));
             var console = await creator.CreateAsync(web with { ProjectName = "Headless", ClientEngine = LakonaClientEngine.Console },
@@ -202,6 +206,108 @@ public sealed class LakonaProjectCreatorTests
         {
             Directory.Delete(outputRoot, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task WebSdk_MissingDotNetDoesNotPublishOrPatchProjects()
+    {
+        var root = CreateTempRoot();
+        var ct = TestContext.Current.CancellationToken;
+        try
+        {
+            var missing = Path.Combine(root, "missing-dotnet");
+            var creator = new LakonaProjectCreator(new GitUnavailableRunner());
+            var web = new LakonaProjectCreationRequest("Browser", root, LakonaClientEngine.Web,
+                Transport: LakonaTransport.WebSocket, Serializer: LakonaSerializer.Json) { DotNetExecutablePath = missing };
+            await Assert.ThrowsAsync<LakonaProjectCreationException>(() => creator.CreateAsync(web, ct));
+            Assert.Empty(Directory.GetFileSystemEntries(root));
+            var console = await creator.CreateAsync(new LakonaProjectCreationRequest("Native", root, LakonaClientEngine.Console)
+                { DotNetExecutablePath = missing }, ct);
+            var app = Path.Combine(console.RootPath, "Server", "App");
+            var program = File.ReadAllText(Path.Combine(app, "Program.cs"));
+            var adder = new LakonaClientAdder();
+            var plan = adder.Plan(new(console.RootPath, "Browser", LakonaClientEngine.Web, AddEndpoint: true, DotNetPath: missing));
+            Assert.NotEmpty(plan.ChangesOutsideClient);
+            await Assert.ThrowsAsync<LakonaProjectCreationException>(() => adder.AddAsync(plan, ct));
+            Assert.False(Directory.Exists(plan.ClientPath));
+            Assert.Equal(program, File.ReadAllText(Path.Combine(app, "Program.cs")));
+            Assert.False(File.Exists(Path.Combine(app, "WebPreview.cs")));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task WebSdk_AddAndGenerateUseSharedWithoutStartingOrChangingANativeHost()
+    {
+        var root = CreateTempRoot();
+        var ct = TestContext.Current.CancellationToken;
+        try
+        {
+            UseLocalWebGenerator(root);
+            var creator = new LakonaProjectCreator(new GitUnavailableRunner());
+            var project = await creator.CreateAsync(new("Game", root, LakonaClientEngine.Console), ct);
+            var app = Path.Combine(project.RootPath, "Server", "App");
+            var serverProject = Path.Combine(app, "Server.App.csproj");
+            var original = File.ReadAllText(serverProject);
+            File.WriteAllText(Path.Combine(app, "Program.cs"), "#error Do not build the server");
+            var generator = new LakonaWebSdkGenerator();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => generator.GenerateAsync(project.RootPath, cancellationToken: ct));
+            var adder = new LakonaClientAdder();
+            var plan = adder.Plan(new(project.RootPath, "Browser", LakonaClientEngine.Web));
+            Assert.Empty(plan.ChangesOutsideClient);
+            Assert.False(Directory.Exists(plan.ClientPath));
+            await adder.AddAsync(plan, ct);
+
+            var js = Path.Combine(plan.ClientPath, "lakona.js");
+            var types = Path.Combine(plan.ClientPath, "lakona.d.ts");
+            var main = Path.Combine(plan.ClientPath, "main.js");
+            File.WriteAllText(main, "// custom");
+            Assert.Contains("LoginAsync", File.ReadAllText(js));
+            Assert.Contains("LoginAsync", File.ReadAllText(types));
+            Assert.Equal(original, File.ReadAllText(serverProject));
+            var other = Directory.CreateDirectory(Path.Combine(project.RootPath, "Other")).FullName;
+            File.WriteAllText(Path.Combine(other, "index.html"), "");
+            File.WriteAllText(Path.Combine(other, "lakona-connection.js"), "");
+            var protocol = Path.Combine(project.RootPath, "Shared", "Contracts", "Game", "GameProtocols.cs");
+            File.WriteAllText(protocol, File.ReadAllText(protocol).Replace(" LoginAsync(", " JoinAsync("));
+            await generator.GenerateAsync(project.RootPath, "Browser", cancellationToken: ct);
+            Assert.Contains("JoinAsync", File.ReadAllText(js));
+            Assert.Contains("JoinAsync", File.ReadAllText(types));
+            Assert.False(File.Exists(Path.Combine(other, "lakona.js")));
+            File.Delete(types);
+            Assert.Equal(2, (await generator.GenerateAsync(project.RootPath, cancellationToken: ct)).Count);
+            Assert.Equal(File.ReadAllText(types), File.ReadAllText(Path.Combine(other, "lakona.d.ts")));
+            Assert.Equal(File.ReadAllText(js), File.ReadAllText(Path.Combine(other, "lakona.js")));
+            Assert.Equal("// custom", File.ReadAllText(main));
+            Assert.False(File.Exists(Path.Combine(project.RootPath, "Client", "lakona.js")));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => generator.GenerateAsync(project.RootPath, "Client", cancellationToken: ct));
+            File.WriteAllText(protocol, "#error Broken contract");
+            var before = File.ReadAllText(js);
+            await Assert.ThrowsAsync<LakonaProjectCreationException>(() => generator.GenerateAsync(project.RootPath, cancellationToken: ct));
+            Assert.Equal(before, File.ReadAllText(js));
+            Assert.Empty(Directory.EnumerateDirectories(project.RootPath, ".web-sdk-*"));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    // Exercise the real compiler and generator without depending on publication
+    // of the versions from this checkout or on a network connection.
+    private static void UseLocalWebGenerator(string root)
+    {
+        var bin = System.Security.SecurityElement.Escape(AppContext.BaseDirectory);
+        File.WriteAllText(Path.Combine(root, "NuGet.Config"), "<configuration><packageSources><clear/></packageSources></configuration>");
+        File.WriteAllText(Path.Combine(root, "Directory.Build.targets"), $$"""
+            <Project>
+              <ItemGroup>
+                <PackageReference Remove="@(PackageReference)" />
+                <Reference Include="Lakona.Rpc.Core" HintPath="{{bin}}Lakona.Rpc.Core.dll" />
+                <Reference Include="MemoryPack.Core" HintPath="{{bin}}MemoryPack.Core.dll" />
+                <CompilerVisibleProperty Include="LakonaProjectRole" />
+                <AssemblyMetadata Include="LakonaProjectRole" Value="$(LakonaProjectRole)" />
+                <Analyzer Include="{{bin}}Lakona.Game.Web.dll" Condition="'$(LakonaProjectRole)' == 'ServerApp'" />
+              </ItemGroup>
+            </Project>
+            """);
     }
 
     private static string CreateTempRoot()

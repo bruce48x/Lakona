@@ -7,7 +7,8 @@ internal sealed class GenerationExecutor(TransactionalOutputWriter writer)
     public Task ExecuteAsync(GenerationPlan plan, CancellationToken cancellationToken) =>
         ExecuteAsync(plan, restoredUnityPackagesPath: null, cancellationToken);
 
-    public async Task ExecuteAsync(GenerationPlan plan, string? restoredUnityPackagesPath, CancellationToken cancellationToken)
+    public async Task ExecuteAsync(GenerationPlan plan, string? restoredUnityPackagesPath, CancellationToken cancellationToken,
+        Func<string, CancellationToken, Task>? beforePublish = null)
     {
         var validatedPlan = PlanValidator.Validate(plan);
         var errors = validatedPlan.Diagnostics
@@ -21,6 +22,6 @@ internal sealed class GenerationExecutor(TransactionalOutputWriter writer)
             throw new InvalidOperationException(message);
         }
 
-        await writer.WriteAsync(validatedPlan, restoredUnityPackagesPath, cancellationToken).ConfigureAwait(false);
+        await writer.WriteAsync(validatedPlan, restoredUnityPackagesPath, cancellationToken, beforePublish).ConfigureAwait(false);
     }
 }

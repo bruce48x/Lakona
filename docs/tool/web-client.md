@@ -19,6 +19,12 @@ cd Arena
 lakona-tool run
 ```
 
+Creation produces `Client/lakona.js` and `Client/lakona.d.ts` before the
+first server run. Adding a Web client also exports both files into the
+new folder. Both operations need a .NET 10 SDK and access to the packages
+required by Shared and Lakona.Game.Web. A local NuGet cache can satisfy
+these dependencies.
+
 The Web starter uses WebSocket and JSON. To use another payload format,
 supply a custom serializer and configure the matching server endpoint.
 
@@ -28,11 +34,44 @@ directory on loopback. Keep secrets and server files outside that directory.
 The game connects to ws://127.0.0.1:20000/ws by default. Serve the files
 over HTTP so the browser can load ES modules.
 
+## Keep a Web prototype alongside a native client
+
+Follow [Add a client](default-experience.md#add-a-client-to-an-existing-project)
+to keep the browser project and add a sibling Unity, Tuanjie, Godot or
+Console client against the same Shared contracts. The Web wire profile
+has different numeric and enum representations from ordinary C# JSON.
+
+In the other direction, `client add --client-engine web --name Browser
+--add-endpoint` can extend a single-listener TCP or KCP starter. It adds
+the Web generator, listener and development preview with `Browser/` as
+its static root. If the server already supports Web, serve additional
+pages with a separate HTTP server. The original preview keeps serving
+its original directory. SDK generation also works without a Web listener.
+A compatible listener is required to connect.
+
+## Regenerate the Web SDK
+
+From the project root, regenerate all Web clients or choose one by folder name.
+
+```sh
+lakona-tool client generate
+lakona-tool client generate --name Browser
+```
+
+In Hub, choose **More → Regenerate Web SDK** and select all Web clients
+or one folder. The generator builds Shared and a temporary exporter once
+for the selected clients. It does not build or start Server.App. It
+updates only `lakona.js` and `lakona.d.ts` in the selected Web folders.
+Keep handwritten code in separate files. A failed compilation leaves
+existing SDK files intact. Use the command after cloning a project,
+because the generated files are ignored by Git.
+
 ## Change a contract
 
 Edit the C# service, notification and DTO definitions in Shared. Implement
-new service methods in Server/Hotfix. Restart with `lakona-tool run` and
-refresh the page. The App compilation embeds the current client. Local App
+new service methods in Server/Hotfix. Use `lakona-tool client generate`
+for immediate editor completion. Restart with `lakona-tool run` to apply
+contract changes on the server and refresh the page. The App compilation embeds the current client. Local App
 startup writes `Client/lakona.js` and `Client/lakona.d.ts` next to the
 handwritten page. Both are ignored by Git. Editing HTML, CSS or main.js
 only requires a refresh. A Hotfix-only rule change uses the normal Hotfix

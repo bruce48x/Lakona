@@ -77,7 +77,11 @@ public sealed class LakonaProjectInspector
             diagnostics,
             layout.ServerDirectory,
             layout.ClientDirectory,
-            buildTag);
+            buildTag) with
+        {
+            SharedPath = layout.SharedDirectory,
+            Clients = EnumerateClients(layout, ClientDirectories(rootPath))
+        };
     }
 
     private static (LakonaProjectClient Client, string? Version) InspectClient(
@@ -205,12 +209,52 @@ public sealed class LakonaProjectInspector
         }
     }
 
+    private static bool IsWebClient(string path)
+    {
+        if (!File.Exists(Path.Combine(path, "index.html"))) return false;
+        if (Path.GetFileName(path).Equals("Client", StringComparison.OrdinalIgnoreCase) ||
+            File.Exists(Path.Combine(path, "lakona-connection.js")) ||
+            File.Exists(Path.Combine(path, "lakona.d.ts"))) return true;
+        var script = Path.Combine(path, "main.js");
+        try
+        {
+            return File.Exists(script) && ReadClientMetadata(script).Contains("LakonaGameClient", StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
+    }
+
+    private static string[] ClientDirectories(string root)
+    {
+        try
+        {
+            return Directory.EnumerateDirectories(root)
+                .Where(path => !Path.GetFileName(path).StartsWith('.') &&
+                    !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) &&
+                    (ClientMarkers.Any(marker => File.Exists(Resolve(path, marker))) || IsWebClient(path)))
+                .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    private static IReadOnlyList<LakonaProjectClientInfo> EnumerateClients(ProjectLayout layout, string[] additions)
+    {
+        var clients = new List<LakonaProjectClientInfo>();
+        foreach (var path in additions.Prepend(layout.ClientDirectory).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
+        {
+            if (path == null || path == layout.ServerDirectory || path == layout.SharedDirectory) continue;
+            var diagnostics = new List<LakonaProjectDiagnostic>();
+            var (engine, version) = InspectClient(path, diagnostics);
+            clients.Add(new(path, engine, version, diagnostics));
+        }
+        return clients;
+    }
+
     private static ProjectLayout ResolveLayout(string rootPath) => new(
         FindTopLevelDirectory(rootPath, "Shared", directory => File.Exists(Path.Combine(directory, "Shared.csproj"))),
         FindTopLevelDirectory(rootPath, "Server", directory => ServerMarkers.Any(marker => File.Exists(Resolve(directory, marker)))),
-        // A documentation site can also contain index.html. Preserve all existing
-        // engine matches, including renamed client roots, before looking for Web.
-        FindTopLevelDirectory(rootPath, "Client", directory => ClientMarkers.Any(marker => File.Exists(Resolve(directory, marker)))) ??
+        // Keep the legacy fallback for renamed Web roots, but don't list unrelated sites as peers.
+        FindTopLevelDirectory(rootPath, "Client", directory =>
+            ClientMarkers.Any(marker => File.Exists(Resolve(directory, marker))) || IsWebClient(directory)) ??
         FindTopLevelDirectory(rootPath, "Client", directory =>
             File.Exists(Path.Combine(directory, "index.html")) &&
             (Path.GetFileName(directory).Equals("Client", StringComparison.OrdinalIgnoreCase) ||

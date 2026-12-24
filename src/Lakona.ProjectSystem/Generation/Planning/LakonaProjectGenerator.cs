@@ -40,7 +40,19 @@ internal sealed class LakonaProjectGenerator(
             ? null
             : await unityDependencyRestorer.RestoreAsync(plan, inputs, cancellationToken).ConfigureAwait(false);
         progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.WritingProject));
-        await executor.ExecuteAsync(plan, restoredDependencies?.RootPath, cancellationToken).ConfigureAwait(false);
+        await executor.ExecuteAsync(plan, restoredDependencies?.RootPath, cancellationToken,
+            spec.ClientEngine == ClientEngine.Web ? GenerateWebSdkAsync : null).ConfigureAwait(false);
+
+        async Task GenerateWebSdkAsync(string stage, CancellationToken token)
+        {
+            progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.GeneratingWebSdk));
+            var artifacts = Path.Combine(stage, "_artifacts");
+            var existing = Directory.Exists(artifacts);
+            await LakonaWebSdkGenerator.ExportAsync(stage, Path.Combine(stage, "Shared"), Path.Combine(stage, "Server"),
+                Path.Combine(stage, "Client"), spec.DotNetExecutablePath, token).ConfigureAwait(false);
+            // Shared build paths contain the staging directory. Publish only the template and SDK.
+            if (!existing && Directory.Exists(artifacts)) Directory.Delete(artifacts, recursive: true);
+        }
 
         progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.InitializingGit));
         var gitResult = await gitInitializer.InitializeAsync(plan.RootPath, cancellationToken)

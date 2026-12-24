@@ -21,10 +21,10 @@ internal sealed class ConsoleClientRenderer : IClientRenderer
         builder.AddFile("Client/LoadScenarios/GameLoadScenarioOptions.cs", ConsoleClientCodeTemplates.RenderGameLoadScenarioOptions());
     }
 
-    private static string RenderClientProject(LakonaProjectSpec spec)
+    internal static string RenderClientProject(LakonaProjectSpec spec, bool minimal = false)
     {
         var packageReferences = PackageReferenceRenderer.RenderSdkPackageReferences(
-            DependencyPlanner.Create(ProjectTarget.ConsoleClient, spec).PackageReferences);
+            DependencyPlanner.Create(minimal ? ProjectTarget.MinimalClient : ProjectTarget.ConsoleClient, spec).PackageReferences);
 
         return $$"""
         <Project Sdk="Microsoft.NET.Sdk">
@@ -39,7 +39,7 @@ internal sealed class ConsoleClientRenderer : IClientRenderer
           </PropertyGroup>
 
           <ItemGroup>
-            <ProjectReference Include="..\Shared\Shared.csproj" />
+            <ProjectReference Include="..\{{System.Security.SecurityElement.Escape(spec.SharedDirectory)}}\Shared.csproj" />
           </ItemGroup>
 
           <ItemGroup>

@@ -58,7 +58,7 @@ internal sealed class SharedProjectRenderer : IPlanContributor
         """;
     }
 
-    private static string RenderAsmdef(LakonaProjectSpec spec)
+    internal static string RenderAsmdef(LakonaProjectSpec spec)
     {
         _ = spec;
         const string references = """
@@ -87,7 +87,7 @@ internal sealed class SharedProjectRenderer : IPlanContributor
         """;
     }
 
-    private static string RenderPackageJson(LakonaProjectSpec spec)
+    internal static string RenderPackageJson(LakonaProjectSpec spec)
     {
         return $$"""
         {

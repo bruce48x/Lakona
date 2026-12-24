@@ -81,6 +81,12 @@ internal sealed class ToolText
                   --membership-provider: memory|postgres|redis|mysql（默认 memory）
                   --output <目录>（默认当前目录）、--nugetforunity-source embedded|openupm（默认 openupm）、--deploy-profile none|compose（默认 none）
 
+              lakona-tool client list
+              lakona-tool client generate [--name <WebClient>]
+              lakona-tool client add --client-engine <unity|tuanjie|godot|console|web> --name <UnityProject>
+                  [--client-engine-version <version>] [--nugetforunity-source <openupm|embedded>]
+                  [--template <minimal|arena>] [--transport <tcp|websocket|kcp>] [--serializer <json|memorypack>]
+                  [--host <host>] [--port <port>] [--add-endpoint] [--dry-run]
               lakona-tool run
                   从生成项目的根目录构建并启动服务端，按 Ctrl+C 停止。
 
@@ -137,6 +143,12 @@ internal sealed class ToolText
                   --membership-provider: memory|postgres|redis|mysql（預設 memory）
                   --output <目錄>（預設目前目錄）、--nugetforunity-source embedded|openupm（預設 openupm）、--deploy-profile none|compose（預設 none）
 
+              lakona-tool client list
+              lakona-tool client generate [--name <WebClient>]
+              lakona-tool client add --client-engine <unity|tuanjie|godot|console|web> --name <UnityProject>
+                  [--client-engine-version <version>] [--nugetforunity-source <openupm|embedded>]
+                  [--template <minimal|arena>] [--transport <tcp|websocket|kcp>] [--serializer <json|memorypack>]
+                  [--host <host>] [--port <port>] [--add-endpoint] [--dry-run]
               lakona-tool run
                   從產生專案的根目錄建置並啟動伺服器，按 Ctrl+C 停止。
 
@@ -193,6 +205,12 @@ internal sealed class ToolText
                   --membership-provider: memory|postgres|redis|mysql (default memory)
                   --output <directory> (default current directory), --nugetforunity-source embedded|openupm (default openupm), --deploy-profile none|compose (default none)
 
+              lakona-tool client list
+              lakona-tool client generate [--name <WebClient>]
+              lakona-tool client add --client-engine <unity|tuanjie|godot|console|web> --name <UnityProject>
+                  [--client-engine-version <version>] [--nugetforunity-source <openupm|embedded>]
+                  [--template <minimal|arena>] [--transport <tcp|websocket|kcp>] [--serializer <json|memorypack>]
+                  [--host <host>] [--port <port>] [--add-endpoint] [--dry-run]
               lakona-tool run
                   Build and start the server from the generated project root. Press Ctrl+C to stop.
 

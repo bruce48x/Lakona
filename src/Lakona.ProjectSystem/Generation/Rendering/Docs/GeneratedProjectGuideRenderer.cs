@@ -297,7 +297,7 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
             "The Game scene and theme are file-backed. Control custom drawing renders gameplay " +
             "without textures, and the project uses SDK-style package references.",
         ClientEngine.Web =>
-            "Edit Client/index.html, style.css and main.js and refresh the browser. Change contracts in Shared and restart with `lakona-tool run` to regenerate lakona.js and lakona.d.ts. " +
+            "Edit Client/index.html, style.css and main.js and refresh the browser. Creating a Web client generates lakona.js and lakona.d.ts. After changing Shared, run `lakona-tool client generate` without starting the server, or restart with `lakona-tool run`. " +
             "WebSocket uses the web-json-v1 profile with 64-bit integers represented as decimal strings. Deploy Client/ as static files and configure the WebSocket URL in main.js. No npm setup is needed.",
         ClientEngine.Console =>
             "The console client is intended for smoke/load flows and generates no game-engine assets.",

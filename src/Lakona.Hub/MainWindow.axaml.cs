@@ -448,7 +448,30 @@ public sealed partial class MainWindow : Window
     private void OpenClient_Click(object? sender, RoutedEventArgs e)
     {
         var project = ProjectFromSender(sender);
-        if (project?.ClientApplication is not { } application)
+        if (project == null) return;
+        if (project.Clients.Count > 1 && sender is Control anchor)
+        {
+            var menu = new ContextMenu();
+            foreach (var client in project.Clients.OrderByDescending(c => c.Name == project.LastClientName))
+            {
+                var editor = project.ResolveApplication(client.Engine, client.Version);
+                var action = new MenuItem
+                {
+                    Header = project.Describe(client) + "   ·   " + (editor?.DisplayName ?? Localization.Text.NoMatchingClientEditor),
+                    IsEnabled = editor != null
+                };
+                action.Click += (_, _) => OpenClient(project, client, editor);
+                menu.Items.Add(action);
+            }
+            menu.Open(anchor);
+            return;
+        }
+        OpenClient(project, null, project.ClientApplication);
+    }
+
+    private void OpenClient(ProjectListItem project, LakonaProjectClientInfo? client, LocalApplicationInstallation? application)
+    {
+        if (application == null)
         {
             ShowFeedback(Localization.Text.NoMatchingClientEditor);
             return;
@@ -457,9 +480,10 @@ public sealed partial class MainWindow : Window
         try
         {
             applicationLauncher.Launch(ApplicationLaunchPlanner.OpenClientDirectory(
-                project.ClientPath,
-                project.ClientKind,
+                client?.Path ?? project.ClientPath,
+                client?.Engine ?? project.ClientKind,
                 application));
+            if (client != null) project.LastClientName = client.Name;
             project.MarkOpened();
             ShowFeedback(Localization.Text.OpeningClient(application.DisplayName, project.Name));
         }
@@ -1037,6 +1061,7 @@ public sealed partial class MainWindow : Window
                 ServerEditorSelection.SelectedEditor,
                 project.LastOpenedAtUtc,
                 project.AddedAtUtc);
+            item.LastClientName = project.LastClientName;
             projectBrowser.AddRestored(item);
         }
         RefreshProjectView();
@@ -1049,7 +1074,7 @@ public sealed partial class MainWindow : Window
         Projects.Select(project => new HubProjectSettings(
             project.Path,
             project.LastOpenedAtUtc,
-            project.AddedAtUtc)).ToArray(),
+            project.AddedAtUtc, project.LastClientName)).ToArray(),
         EnvironmentWorkflow.CaptureDetectedApplications(),
         CreationForm.CaptureDraft(),
         navigationState.CurrentPage.ToString(),
