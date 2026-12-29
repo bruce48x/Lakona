@@ -131,7 +131,14 @@ internal sealed partial class SystemApplicationProbeSource : IApplicationProbeSo
         AddEnvironmentHome(candidates, LocalApplicationKind.Rider, "RIDER_HOME", "bin", "rider64.exe");
         AddEnvironmentHome(candidates, LocalApplicationKind.Unity, "UNITY_HOME", "Editor", "Unity.exe");
         AddEnvironmentHome(candidates, LocalApplicationKind.Tuanjie, "TUANJIE_HOME", "Editor", "Tuanjie.exe");
-        AddEnvironmentHome(candidates, LocalApplicationKind.Godot, "GODOT_HOME", "Godot.exe");
+        if (OperatingSystem.IsWindows())
+        {
+            AddWindowsUserGodotInstallations(candidates, localAppData, Environment.GetEnvironmentVariable("GODOT_HOME"));
+        }
+        else
+        {
+            AddEnvironmentHome(candidates, LocalApplicationKind.Godot, "GODOT_HOME", "Godot.exe");
+        }
 
         if (OperatingSystem.IsMacOS())
         {
@@ -152,6 +159,34 @@ internal sealed partial class SystemApplicationProbeSource : IApplicationProbeSo
                 "Contents",
                 "MacOS",
                 "Tuanjie");
+        }
+    }
+
+    internal static void AddWindowsUserGodotInstallations(
+        ICollection<(LocalApplicationKind, string)> candidates,
+        string localAppData,
+        string? godotHome)
+    {
+        if (!string.IsNullOrWhiteSpace(godotHome))
+        {
+            AddFiles(candidates, LocalApplicationKind.Godot, godotHome, "Godot*.exe", recursive: false);
+        }
+
+        if (!Directory.Exists(localAppData))
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var root in Directory.EnumerateDirectories(localAppData, "Godot*"))
+            {
+                AddFiles(candidates, LocalApplicationKind.Godot, root, "Godot*.exe", recursive: false);
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // Other discovery sources remain available when LocalAppData is inaccessible.
         }
     }
 
@@ -581,6 +616,14 @@ internal sealed partial class SystemApplicationProbeSource : IApplicationProbeSo
                          pattern,
                          recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly))
             {
+                const string consoleSuffix = "_console.exe";
+                if (kind == LocalApplicationKind.Godot &&
+                    path.EndsWith(consoleSuffix, StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(path[..^consoleSuffix.Length] + ".exe"))
+                {
+                    continue;
+                }
+
                 candidates.Add((kind, path));
             }
         }

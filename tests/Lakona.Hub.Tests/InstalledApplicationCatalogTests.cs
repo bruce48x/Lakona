@@ -229,6 +229,30 @@ public sealed class InstalledApplicationCatalogTests
     }
 
     [Fact]
+    public void WindowsGodotDiscovery_FindsPortableEditorAndHomeWithoutListingConsoleTwice()
+    {
+        using var files = TestExecutables.Create();
+        const string name = "Godot_v4.6.2-stable_mono_win64";
+        var portable = Directory.CreateDirectory(files[name]).FullName;
+        var home = Directory.CreateDirectory(files["custom"]).FullName;
+        var editor = Path.Combine(portable, name + ".exe");
+        var versioned = Path.Combine(home, "Godot_v4.5-stable_win64.exe");
+        var standard = Path.Combine(home, "Godot.exe");
+        TestApplicationExecutable.Create(editor);
+        TestApplicationExecutable.Create(Path.Combine(portable, name + "_console.exe"));
+        TestApplicationExecutable.Create(versioned);
+        TestApplicationExecutable.Create(standard);
+
+        var candidates = new List<(LocalApplicationKind Kind, string Path)>();
+        SystemApplicationProbeSource.AddWindowsUserGodotInstallations(candidates, files[""], null);
+        Assert.Equal((LocalApplicationKind.Godot, editor), Assert.Single(candidates));
+
+        candidates.Clear();
+        SystemApplicationProbeSource.AddWindowsUserGodotInstallations(candidates, files["missing"], home);
+        Assert.Equal([standard, versioned], candidates.Select(candidate => candidate.Path).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void FindVersionedEditorFiles_RecognizesMacUnityEditorBundles()
     {
         var testRoot = Path.Combine(Path.GetTempPath(), "Lakona.Hub.Tests", Guid.NewGuid().ToString("N"));

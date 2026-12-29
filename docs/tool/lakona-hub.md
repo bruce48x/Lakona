@@ -274,8 +274,11 @@ packaging failure logs so diagnostics remain bounded.
 Hub discovers Rider, Visual Studio, VS Code, Unity Hub, every available Unity
 Editor installation, Tuanjie Hub, every available Tuanjie Editor installation,
 and Godot from their standard installation locations, the user's `PATH`, and
-Windows application registration. Portable Godot folders at the root of a
-fixed drive are also recognized. Settings shows every detected installation
+Windows application registration. Hub also recognizes portable `Godot*` folders
+at the root of a fixed drive. On Windows it checks for `Godot*.exe` directly
+inside each `%LOCALAPPDATA%\Godot*` folder and inside `GODOT_HOME`, including
+versioned Mono builds. File scans skip a `_console.exe` launcher when the
+matching editor is present. Settings shows every detected installation
 rather than collapsing all versions of one editor into one row. Tuanjie entries
 are omitted from the default empty list and appear only when detected or
 manually added. Tuanjie installation folder names expose their upstream Unity
