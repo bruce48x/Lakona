@@ -182,6 +182,24 @@ public sealed class HotfixActivationRetryTests
         await fixture.AssertStateAsync("v2", "v1", "v2");
     }
 
+    [Theory]
+    [InlineData("READY")]
+    [InlineData("hotfix.json")]
+    [InlineData("checksums.sha256")]
+    [InlineData("missing.pdb")]
+    public async Task VersionSourceChecksWholeInstallationBeforeBinding(string name)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var path = fixture.Store.VersionDirectory("v1");
+        if (name == "missing.pdb")
+            await File.AppendAllTextAsync(Path.Combine(path, "checksums.sha256"), new string('0', 64) + " missing.pdb\n", Token);
+        else File.Delete(Path.Combine(path, name));
+        var source = new VersionPointerHotfixAssemblySource(fixture.Root, "current.txt", "Server.Hotfix.dll");
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => source.ResolveAsync(Token).AsTask());
+        Assert.False((await fixture.Runtime.ReloadAsync(Token)).Succeeded);
+        Assert.Equal("v1", fixture.Runtime.Current.Version);
+    }
+
     [Fact]
     public async Task CancellationAfterPublicationKeepsNewVersionAndRetryKeepsRollback()
     {

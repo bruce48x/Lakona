@@ -128,8 +128,7 @@ public sealed class HotfixAdminController
         HotfixPackageManifest manifest;
         try
         {
-            manifest = await _store.ReadManifestAsync(version, cancellationToken).ConfigureAwait(false);
-            await _store.ValidateChecksumsAsync(version, cancellationToken).ConfigureAwait(false);
+            manifest = await _store.ReadVerifiedManifestAsync(version, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or JsonException or IOException or UnauthorizedAccessException)
         {

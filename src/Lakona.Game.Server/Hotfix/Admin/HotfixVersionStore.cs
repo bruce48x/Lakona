@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Lakona.Game.Server.Hotfix.Loading;
 using System.Text.Json;
 
 namespace Lakona.Game.Server.HotfixAdmin;
@@ -63,10 +64,17 @@ public sealed class HotfixVersionStore
         return manifest ?? throw new InvalidOperationException($"Hotfix version '{version}' has an invalid manifest.");
     }
 
-    public async Task ValidateChecksumsAsync(string version, CancellationToken cancellationToken = default)
+    public async Task ValidateChecksumsAsync(string version, CancellationToken cancellationToken = default) =>
+        _ = await ReadVerifiedManifestAsync(version, cancellationToken).ConfigureAwait(false);
+
+    internal async Task<HotfixPackageManifest> ReadVerifiedManifestAsync(string version, CancellationToken cancellationToken)
     {
-        ValidateVersionName(version);
         var manifest = await ReadManifestAsync(version, cancellationToken).ConfigureAwait(false);
+        if (!StringComparer.Ordinal.Equals(manifest.Version, version) ||
+            string.IsNullOrWhiteSpace(manifest.BuildTag) || string.IsNullOrWhiteSpace(manifest.Assembly) ||
+            !manifest.Assembly.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Hotfix manifest does not identify version '{version}' and its assembly.");
+        PathValidation.RequireSafeFileName(manifest.Assembly, nameof(manifest.Assembly));
         var directory = VersionDirectory(version);
         var checksumPath = Path.Combine(directory, "checksums.sha256");
         if (!File.Exists(checksumPath))
@@ -93,6 +101,7 @@ public sealed class HotfixVersionStore
                 throw new InvalidOperationException($"Checksum mismatch for '{item.RelativePath}'.");
             }
         }
+        return manifest;
     }
 
     public string VersionDirectory(string version)

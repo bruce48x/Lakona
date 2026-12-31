@@ -510,6 +510,7 @@ public sealed class LakonaGameServerTests
             Directory.CreateDirectory(versionDirectory);
             File.WriteAllText(Path.Combine(hotfixRoot, "current.txt"), version);
             WriteEmptyHotfixAssembly(Path.Combine(versionDirectory, "Server.Hotfix.dll"));
+            CompleteInstallation(versionDirectory, "Server.Hotfix.dll", "TestBuild1");
             Assert.False(File.Exists(Path.Combine(hotfixRoot, "Server.Hotfix.dll")));
 
             using var host = await BuildStartupHostAsync(
@@ -826,6 +827,7 @@ public sealed class LakonaGameServerTests
             var assemblyPath = Path.Combine(versionRoot, "Server.Hotfix.dll");
             await File.WriteAllTextAsync(Path.Combine(hotfixRoot, "current.txt"), "v2", TestContext.Current.CancellationToken);
             await File.WriteAllTextAsync(assemblyPath, "dll", TestContext.Current.CancellationToken);
+            CompleteInstallation(versionRoot, "Server.Hotfix.dll", "test");
 
             var services = new ServiceCollection().AddTestEndpointRuntimes();
             ConfigureDefaultHotfix(services, root, "Off");
@@ -1363,6 +1365,15 @@ public sealed class LakonaGameServerTests
         var hotfixPath = Path.Combine(AppContext.BaseDirectory, "hotfix", "Server.Hotfix.dll");
         Directory.CreateDirectory(Path.GetDirectoryName(hotfixPath)!);
         WriteEmptyHotfixAssembly(hotfixPath);
+    }
+
+    private static void CompleteInstallation(string root, string assembly, string tag)
+    {
+        var manifest = new HotfixPackageManifest(Path.GetFileName(root), DateTimeOffset.UtcNow, assembly, "net10.0", tag, "test");
+        File.WriteAllText(Path.Combine(root, "hotfix.json"), JsonSerializer.Serialize(manifest, HotfixAdminJson.Options));
+        File.WriteAllLines(Path.Combine(root, "checksums.sha256"), new[] { assembly, "hotfix.json" }.Select(file =>
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(root, file)))) + " " + file));
+        File.WriteAllText(Path.Combine(root, "READY"), "");
     }
 
     private static void WriteEmptyHotfixAssembly(string path)
