@@ -87,6 +87,15 @@ runner's synchronization context.
 | Hotfix | Dispatch, reload, unload, watching, accessors, fallback |
 | Unity samples | EditMode or PlayMode coverage for runtime behavior and shape |
 
+## RPC sample listeners
+
+After `scripts/rpc/check-generated-code.ps1` builds the four sample servers,
+run `pwsh -NoProfile -File scripts/rpc/test-sample-listeners.ps1` with the
+same `-Configuration`. The test uses the actual sample launcher with
+`-SkipBuild`. It runs the three Unity sample servers on loopback without
+starting the Unity editor, checks duplicate binds and verifies the original
+servers survive. It only stops processes started by this test.
+
 ## Extracted server package
 
 Run `python scripts/game/ci/server_package.py --feed artifacts/nuget` after

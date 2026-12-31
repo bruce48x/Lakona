@@ -50,6 +50,7 @@ public sealed class RpcSampleScriptTests
         var result = FixtureProcess.Run(command, TestContext.Current.CancellationToken);
 
         Assert.True(result.ExitCode == serverExit, result.StandardError + result.StandardOutput);
+        Assert.DoesNotContain("port is in use", result.StandardOutput, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("stop requested", result.StandardOutput);
         Assert.DoesNotContain("enumerated", result.StandardOutput);
         Assert.Equal(!skipBuild, result.StandardOutput.Contains("invoked build ", StringComparison.Ordinal));

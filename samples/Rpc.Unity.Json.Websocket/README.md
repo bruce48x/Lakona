@@ -29,6 +29,8 @@ Run the server:
 pwsh -NoProfile -File .\scripts\rpc\sample.ps1 -Sample Rpc.Unity.Json.Websocket -Run
 ```
 
+The server listens on port `20000` by default. Append `-Port 23456` to run another instance and set the client to the same port. Stop each server with Ctrl+C in the terminal that started it.
+
 The sample server enables connection keepalive by default and also accepts:
 
 ```powershell

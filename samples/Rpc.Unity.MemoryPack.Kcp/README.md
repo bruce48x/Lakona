@@ -29,6 +29,8 @@ Run the server:
 pwsh -NoProfile -File .\scripts\rpc\sample.ps1 -Sample Rpc.Unity.MemoryPack.Kcp -Run
 ```
 
+The server listens on port `20000` by default. Append `-Port 23456` to run another instance and set the client to the same port. Stop each server with Ctrl+C in the terminal that started it.
+
 Open `samples/Rpc.Unity.MemoryPack.Kcp/Client`, load `Assets/Scenes/ConnectionTest.unity`, and press Play.
 
 The Unity client opens one KCP connection, logs in, then calls `IncrStep()` at a fixed interval. The server creates one `PlayerService` per accepted connection, so each client connection keeps its own counter.

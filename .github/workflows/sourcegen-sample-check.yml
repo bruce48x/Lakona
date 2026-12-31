@@ -26,6 +26,7 @@ on:
       - "tests/Lakona.ProjectSystem.Tests/Integration/ProjectSystemArchitectureScanTests.cs"
       - "scripts/rpc/sample.ps1"
       - "scripts/rpc/check-generated-code.ps1"
+      - "scripts/rpc/test-sample-listeners.ps1"
   pull_request:
     paths:
       - ".github/workflows/sourcegen-sample-check.yml"
@@ -48,6 +49,7 @@ on:
       - "tests/Lakona.ProjectSystem.Tests/Integration/ProjectSystemArchitectureScanTests.cs"
       - "scripts/rpc/sample.ps1"
       - "scripts/rpc/check-generated-code.ps1"
+      - "scripts/rpc/test-sample-listeners.ps1"
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -115,6 +117,9 @@ jobs:
 
       - name: Check source-generated samples
         run: pwsh -NoProfile -File scripts/rpc/check-generated-code.ps1 -Configuration Release
+
+      - name: Check concurrent RPC sample listeners
+        run: pwsh -NoProfile -File scripts/rpc/test-sample-listeners.ps1 -Configuration Release
 
   unity-samples:
     # The Unity license stays on the dedicated runner. Never run PR code there.

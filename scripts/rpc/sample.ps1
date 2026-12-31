@@ -9,6 +9,7 @@ param(
     [ValidateSet("quiet", "minimal", "normal", "detailed", "diagnostic")]
     [string]$Verbosity = "minimal",
 
+    [ValidateRange(1, 65535)]
     [int]$Port,
     [switch]$Run,
     [switch]$SkipBuild,
@@ -137,9 +138,5 @@ if ($Run) {
 
     Write-Host "==> dotnet $($runArgs -join ' ')" -ForegroundColor Cyan
     & dotnet @runArgs
-    $serverExit = $LASTEXITCODE
-    if ($serverExit -ne 0) {
-        Write-Warning "If the port is in use, stop the previous server in its terminal or select a different -Port."
-    }
-    exit $serverExit
+    exit $LASTEXITCODE
 }
