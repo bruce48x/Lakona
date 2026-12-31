@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using Lakona.Game.Server.Hotfix.Abstractions;
+using Lakona.Game.Server.Hotfix.BuildTag;
 
 namespace Lakona.Game.Server.Hotfix.Scanning;
 
@@ -13,6 +14,7 @@ internal sealed class HotfixApplicationContract
     private HotfixApplicationContract(Type marker)
     {
         this.marker = marker;
+        BuildTag = HotfixBuildTag.Get(marker.Assembly);
         var services = new Dictionary<Type, Type>();
         foreach (var requirement in Assembly.GetCustomAttributes<HotfixRequiredServiceAttribute>())
         {
@@ -29,6 +31,7 @@ internal sealed class HotfixApplicationContract
     }
 
     internal Assembly Assembly => marker.Assembly;
+    internal string BuildTag { get; }
     internal IReadOnlyDictionary<Type, Type> RequiredServices { get; }
     internal IReadOnlyList<string> HostAssemblyNames { get; }
 
@@ -50,6 +53,11 @@ internal sealed class HotfixApplicationContract
         if (actual != marker || hotfix == Assembly)
             throw new InvalidOperationException(
                 $"Hotfix '{hotfix.GetName().Name}' targets '{actual.Assembly.FullName}', expected ServerApp '{Assembly.FullName}'. Rebuild Hotfix against this App.");
+        var candidate = HotfixBuildTag.Get(hotfix);
+        if (BuildTag.Length == 0 || BuildTag != candidate)
+            throw new InvalidOperationException(
+                $"Hotfix LakonaBuildTag '{candidate}' does not match Server.App '{BuildTag}'. " +
+                "Import Lakona.Hotfix.targets and rebuild both projects with the same BuildTag.props.");
     }
 
     private static Type ReadMarker(Assembly assembly)

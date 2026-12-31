@@ -1,4 +1,8 @@
 <Project>
+  <ItemGroup>
+    <AssemblyMetadata Include="LakonaBuildTag" Value="$(LakonaBuildTag)" />
+  </ItemGroup>
+
   <!-- Use the host that this build actually resolved, including its RID and output root. -->
   <Target Name="PrepareLakonaHotfix" AfterTargets="Build"
           Condition="'$(SkipCopyHotfixOutput)' != 'true' and '$(DesignTimeBuild)' != 'true' and '$(_IsPublishing)' != 'true' and '$(IsPublishing)' != 'true'">

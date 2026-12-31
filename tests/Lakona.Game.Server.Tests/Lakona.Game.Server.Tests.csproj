@@ -9,7 +9,7 @@
   <ItemGroup>
     <Compile Include="../Support/ActorTimerTestSupport.cs" Link="Testing/ActorTimerTestSupport.cs" />
     <Compile Remove="Hosting/HotfixContractCandidate.cs" />
-    <HotfixContractCase Include="Empty;WrongCall;Unowned;PrivateLifecycle;MissingMarker;BadHook;Cycle" />
+    <HotfixContractCase Include="Empty;WrongCall;Unowned;PrivateLifecycle;MissingMarker;MissingTag;WrongTag;BadHook;Cycle" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 

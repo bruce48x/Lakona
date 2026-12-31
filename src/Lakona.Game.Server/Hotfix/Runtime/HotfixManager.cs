@@ -742,9 +742,9 @@ public sealed class HotfixManager
             result.ErrorMessage ?? string.Join(Environment.NewLine, result.Diagnostics));
     }
 
-    private static string GetBuildTag()
+    private string GetBuildTag()
     {
-        return HotfixBuildTag.Get(Assembly.GetEntryAssembly() ?? typeof(HotfixManager).Assembly);
+        return _application?.BuildTag ?? HotfixBuildTag.Get(Assembly.GetEntryAssembly() ?? typeof(HotfixManager).Assembly);
     }
 
     private async ValueTask<IReadOnlyList<Exception>> RetireCandidateAsync(HotfixRuntimeSnapshot runtime)

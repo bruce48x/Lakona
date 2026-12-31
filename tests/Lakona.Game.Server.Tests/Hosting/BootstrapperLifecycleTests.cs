@@ -369,6 +369,7 @@ public sealed class BootstrapperLifecycleTests
                 using Resource = Lakona.Game.Server.Tests.Hosting.BootstrapperLifecycleTests.RegisteredResource;
                 using SnapshotActor = Lakona.Game.Testing.Fixtures.App.BootstrapSnapshotActor;
                 using StartArgs = Lakona.Game.Testing.Fixtures.App.BootstrapStartArgs;
+                [assembly: System.Reflection.AssemblyMetadata("LakonaBuildTag", "TestBuild1")]
                 [assembly: HotfixApplication(typeof(Lakona.Game.Testing.Fixtures.App.Generated.HotfixApplicationMarker))]
                 [assembly: HotfixManifest(1, 5, typeof(SnapshotBehavior), typeof(ProbeComponent), typeof(Registration), typeof(Startup))]
                 [assembly: HotfixEntry(typeof(Startup), HotfixEntryKind.ConfigureServices, "Configure", typeof(IServiceCollection))]

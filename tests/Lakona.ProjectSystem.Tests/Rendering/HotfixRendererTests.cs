@@ -71,6 +71,7 @@ public sealed class HotfixRendererTests
         Assert.Contains("ReferenceCopyLocalPaths", targets);
         Assert.Contains("LakonaHotfixReload", targets);
         Assert.Contains("SkipCopyHotfixOutput", targets);
+        Assert.Contains("LakonaBuildTag", targets);
         Assert.DoesNotContain("App\\bin", targets);
         Assert.DoesNotContain("LakonaHotfixProject", project, StringComparison.Ordinal);
         Assert.DoesNotContain("LakonaHotfixGenerateStableRpcServices", project, StringComparison.Ordinal);

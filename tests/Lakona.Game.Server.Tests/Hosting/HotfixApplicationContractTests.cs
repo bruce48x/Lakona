@@ -20,6 +20,8 @@ public sealed class HotfixApplicationContractTests : IDisposable
     [InlineData(typeof(LakonaGameServerTests), "WrongCall", "must accept the ServerApp call type")]
     [InlineData(typeof(BootstrapSnapshotActor), "Unowned", "is not declared by ServerApp")]
     [InlineData(typeof(BootstrapSnapshotActor), "PrivateLifecycle", "must resolve from a shared AssemblyLoadContext")]
+    [InlineData(typeof(BootstrapSnapshotActor), "MissingTag", "LakonaBuildTag")]
+    [InlineData(typeof(BootstrapSnapshotActor), "WrongTag", "LakonaBuildTag")]
     [InlineData(typeof(BootstrapSnapshotActor), "MissingMarker", "missing [HotfixApplication]")]
     [InlineData(typeof(BootstrapSnapshotActor), "BadHook", "ValueTask(CancellationToken)")]
     [InlineData(typeof(BootstrapSnapshotActor), "Cycle", "Component dependency cycle")]

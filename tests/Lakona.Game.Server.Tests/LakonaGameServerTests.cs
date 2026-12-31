@@ -1372,6 +1372,7 @@ public sealed class LakonaGameServerTests
         var compilation = CSharpCompilation.Create("StartupHotfix" + Guid.NewGuid().ToString("N"),
             [CSharpSyntaxTree.ParseText("""
                 using Lakona.Game.Server.Hotfix.Abstractions;
+                [assembly: System.Reflection.AssemblyMetadata("LakonaBuildTag", "TestBuild1")]
                 [assembly: HotfixApplication(typeof(Lakona.Game.Testing.Fixtures.App.Generated.HotfixApplicationMarker))]
                 [assembly: HotfixManifest(1, 0)]
                 """)], references,

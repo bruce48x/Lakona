@@ -11,6 +11,12 @@ using ServiceContract = IUnowned;
 using ServiceContract = Lakona.Game.Server.Tests.LakonaGameServerTests.GeneratedRequiredServiceForTest;
 #endif
 
+#if WrongTag
+[assembly: System.Reflection.AssemblyMetadata("LakonaBuildTag", "Other")]
+#elif !MissingTag
+[assembly: System.Reflection.AssemblyMetadata("LakonaBuildTag", "TestBuild1")]
+#endif
+
 #if Empty || WrongCall
 [assembly: HotfixApplication(typeof(Lakona.Game.Server.Tests.LakonaGameServerTests))]
 #elif !MissingMarker
@@ -23,7 +29,7 @@ using ServiceContract = Lakona.Game.Server.Tests.LakonaGameServerTests.Generated
 #elif WrongCall || Unowned
 [assembly: HotfixManifest(1, 3, typeof(Startup), typeof(Resource), typeof(Service))]
 [assembly: HotfixEntry(typeof(Service), HotfixEntryKind.Rpc, "Run", typeof(IHotfixServiceCall<int>), RpcMethodId = 1)]
-#elif Empty || MissingMarker
+#elif Empty || MissingMarker || MissingTag || WrongTag
 [assembly: HotfixManifest(1, 2, typeof(Startup), typeof(Resource))]
 #elif BadHook
 [assembly: HotfixManifest(1, 3, typeof(Startup), typeof(Resource), typeof(BadHook))]
