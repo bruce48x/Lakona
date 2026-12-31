@@ -293,7 +293,7 @@ lower-level generated `RpcClient`.
 Generated projects should bind the management HTTP listener on loopback and
 enable health and Hotfix admin routes independently. The listener, route
 enablement, and loopback policy keys are defined in
-[Configuration](../configuration.md#validation).
+[Configuration](../configuration.md#management-http).
 
 The generated server exposes:
 

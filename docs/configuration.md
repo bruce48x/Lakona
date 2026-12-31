@@ -1,14 +1,27 @@
 # Configuration
 
-Lakona runtime configuration is bound from the `Lakona` root. The runtime model
-is node, endpoints, actor hosting, cluster infrastructure,
-heartbeat, hotfix, and observability.
+A server reads the `Lakona` section at startup. Start with the roles this
+process can host and the listeners it needs. Code in Server.App registers
+transports, serializers, and Membership providers. Configuration selects
+among those registrations for this deployment.
 
-Application HTTP and Management HTTP are both hosted by the root ASP.NET Core
-application. Application listeners are explicit and never alter the existing
-client RPC endpoint configuration.
+| What do you need to configure? | Keys under `Lakona` |
+| --- | --- |
+| Give the process an identity and select its work | [Node](#node-roles-and-actor-hosting) |
+| Expose client RPC services | [Endpoints](#endpoints) |
+| Route HTTP requests to Hotfix services | [Http:Listeners](#application-http) |
+| Probe readiness or run local admin operations | [Management:Http, Health, Management:Admin](#management-http) |
+| Detect a lost connection and allow recovery | [Heartbeat](#heartbeat), [Sessions](#session-resume) |
+| Limit queued sends or retain notifications for replay | [Notifications](#notifications), [ReliablePush](#replay-history) |
+| Join other processes and detect node failures | [Cluster](#cluster) |
+| Set timer capacity, reload policy, or diagnostic detail | [Timers](#timers), [Hotfix](#hotfix-development-reload), [Logging](#logging) |
 
 ## Root Shape
+
+This example runs one process with a WebSocket endpoint, two registered
+application services, and in-memory Membership. It opts into reliable
+delivery. The capacities shown are defaults. Choose the roles and service
+names declared by your own project.
 
 ```json
 {
@@ -59,8 +72,10 @@ client RPC endpoint configuration.
 
 ## Environment Variables
 
-.NET configuration supports arrays with numeric keys and JSON string values.
-Lakona accepts both forms for arrays:
+Use double underscores between segments of a .NET configuration key.
+You can set a string array with indexed entries or replace the whole
+array with a JSON string. These examples set the same two roles in an
+otherwise empty configuration.
 
 ```bash
 Lakona__Node__Roles__0=data
@@ -71,14 +86,53 @@ Lakona__Node__Roles__1=battle
 Lakona__Node__Roles='["data","battle"]'
 ```
 
-Use JSON string arrays in Docker Compose when compact values are easier to read:
+A JSON array scalar takes precedence over **all** indexed children.
+Use `[]` to clear the array. Remove the scalar before switching back
+to indexed entries. This also applies to RPC service selections.
+
+In Docker Compose, advertise an address the other nodes can reach.
+Here `data-1` is the service's resolvable name.
 
 ```yaml
 environment:
   Lakona__Node__Id: data-1
   Lakona__Node__Roles: '["data"]'
-  Lakona__Cluster__Endpoint: tcp://0.0.0.0:21001
+  Lakona__Cluster__Endpoint: tcp://data-1:21001
 ```
+
+## Node Roles and Actor Hosting
+
+`Lakona:Node:Id` must identify one logical process slot and must be unique among
+simultaneously running nodes. A restarted process gets a new process
+incarnation and a higher generation allocated by the shared table. That
+generation atomically replaces and fences the old row with the same stable id
+without relying on machine-clock order.
+
+`Lakona:Node:Roles` lists the roles this process can host, for example
+`gateway`, `data`, or `battle`. Lakona trims roles and converts them
+to lowercase. Each normalized name must be unique, start with an ASCII
+letter, and contain at most 64 ASCII letters, digits, or hyphens.
+
+Every stable Actor declares exactly one role in Server.App. This Actor
+can run locally only on a node whose role list includes `battle`.
+
+```csharp
+[NodeRole("battle")]
+public sealed class RoomActor : Actor<RoomId> { }
+```
+
+Lakona derives and publishes the Actor hosts. Declare placement and
+[Startup Actor](actor.md#startup-actors) groups in code. Use
+`RegisterStartup<TActor, TKey>()` for the default selector or
+`RegisterStartup<TActor, TKey>(selector)` for a custom policy. Each
+eligible node advertises its local replica after `[ActorStart]` succeeds.
+See [Startup Actor affinity](cluster.md#startup-actor-affinity).
+
+A [Hotfix component](hotfix/components.md) can declare one role or run
+on every node. The role filter applies to both `ComponentConfigureServices`
+before the root provider is built and component construction. A node
+without the `data` role therefore needs no resources used exclusively
+by a data component. Its State remains a stable data or resource holder.
 
 ## Endpoints
 
@@ -89,6 +143,24 @@ Every configured transport and serializer name must be registered by the host
 composition root. Generated projects register only the implementations selected
 at project creation, so changing a name also requires adding the corresponding
 package reference and startup registration.
+
+### Listener Address and Transport
+
+Use each transport at most once per process. Set a unique `Host` and
+`Port` pair for each listener. `AdvertisedHost` defaults to `Host` when
+blank. Set it when clients should connect to a different hostname.
+WebSocket requires a `Path` such as `/ws`. Leave `Path` empty for TCP
+and KCP.
+
+KCP protocol tuning is configured through the transport package's
+`KcpTransportOptions`, passed to `KcpTransport` on the client and
+`KcpConnectionAcceptor` in the server's `RegisterEndpointTransport` factory.
+The options are copied when the transport/listener is constructed. To load
+these settings from configuration, bind your own options section and pass
+it to the factory. `Lakona:Endpoints[]` does not bind KCP tuning options. See [KCP tuning](rpc/transport-contract.md#kcp) for defaults,
+accepted ranges and the distinction between protocol windows and send budgets.
+
+### Service Selection
 
 An endpoint with `"RpcServices": ["*"]` binds every application RPC service in
 the host's binder catalog, including services added in a later build. The
@@ -124,52 +196,9 @@ every other catalog service, including new services added in later builds.
 }
 ```
 
-KCP protocol tuning is configured through the transport package's
-`KcpTransportOptions`, passed to `KcpTransport` on the client and
-`KcpConnectionAcceptor` in the server's `RegisterEndpointTransport` factory.
-The options are copied when the transport/listener is constructed. They are not
-additional automatic fields of `Lakona:Endpoints[]`; applications that load
-them from configuration bind their own options section and pass that object
-to the factory. See [KCP tuning](rpc/transport-contract.md#kcp) for defaults,
-accepted ranges and the distinction between protocol windows and send budgets.
+### Connection Limits
 
-`Serializer` names a wire profile. Use `RegisterEndpointSerializer(name, factory)`
-in the application host on every node that may send notifications to sessions
-using that profile, including business nodes with an empty `Endpoints` array.
-The host creates one serializer per registration and shares it across concurrent
-calls. Profile lookup ignores case and surrounding whitespace. For example, a
-gateway and a worker can both register `inventory-json-v2` with a factory that
-supplies the same `JsonSerializerOptions` and application converters. The
-gateway selects `"Serializer": "inventory-json-v2"` on its client endpoint.
-
-Returning a serializer from the factory transfers its disposal ownership to that
-host. Do not return an instance whose disposal belongs to another container or
-host. Multiple profile names may return the same instance within one host; cleanup
-deduplicates by object reference, not value equality. The host records ownership
-as each factory returns, so a later factory failure or null result does not orphan
-earlier instances: failed host construction disposes them with the container.
-
-Dispose the host asynchronously when a serializer implements only
-`IAsyncDisposable`. Async disposal prefers `DisposeAsync` and falls back to
-`IDisposable.Dispose`; synchronous disposal uses `Dispose` and rejects async-only
-instances with an instruction to use async disposal. Cleanup attempts every owned
-instance even if one throws, then reports the collected errors. Repeated cleanup
-does not invoke an instance twice. `EndpointSerializerLifetimeTests` and the public
-host tests in `BootstrapperLifecycleTests` cover these ownership boundaries.
-
-Deploy all nodes from the same application build. A profile name must identify
-the same payload encoding, converter behavior and options across those nodes
-and the corresponding clients. Give a wire-incompatible configuration a new
-profile name. A node can resolve only its registered profiles.
-
-The endpoint's effect on Game Session recovery is defined in
-[Session Lifecycle](./session.md#reliable-push-and-resume).
-
-`ReliablePush` is an explicit endpoint opt-in. It defaults to `false`; only
-`"ReliablePush": true` retains a bounded history of callback commands for replay
-across RPC connections. Transport choice does not imply this policy.
-
-`ConnectionLimits` bounds the RPC Sessions owned by that endpoint:
+`ConnectionLimits` bounds the RPC Sessions owned by this endpoint.
 
 - `MaxActiveConnections` is the hard limit for all active RPC connections and
   defaults to `10000`. The RPC host rejects and closes a newly accepted
@@ -186,18 +215,51 @@ Completing the Game Handshake releases only the pending-handshake budget. The
 connection keeps its active-connection slot until its RPC Session ends. These
 limits are per endpoint, so control WebSocket and realtime KCP listeners can
 use different capacities. `HandshakeTimeout` is not a maximum lifetime for an
-established connection, and `MaxPendingAcceptedConnections` is a separate RPC
-acceptor queue bound rather than an active-connection limit.
+established connection, and `MaxPendingAcceptedConnections` bounds the RPC acceptor
+queue separately.
+
+### Serializer Profiles
+
+`Serializer` names a wire profile. Use `RegisterEndpointSerializer(name, factory)`
+in the application host on every node that may send notifications to sessions
+using that profile, including business nodes with an empty `Endpoints` array.
+The host creates one serializer per registration and shares it across concurrent
+calls. Profile lookup ignores case and surrounding whitespace. For example, a
+gateway and a worker can both register `inventory-json-v2` with a factory that
+supplies the same `JsonSerializerOptions` and application converters. The
+gateway selects `"Serializer": "inventory-json-v2"` on its client endpoint.
+
+Deploy all nodes from the same application build. A profile name must identify
+the same payload encoding, converter behavior and options across those nodes
+and the corresponding clients. Give a wire-incompatible configuration a new
+profile name. A node can resolve only its registered profiles.
+
+### Serializer Ownership and Disposal
+
+Returning a serializer from the factory transfers its disposal ownership to that
+host. Do not return an instance whose disposal belongs to another container or
+host. Multiple profile names may return the same instance within one host.
+Cleanup deduplicates by object reference. The host records ownership
+as each factory returns, so a later factory failure or null result does not orphan
+earlier instances. Failed host construction disposes them with the container.
+
+Dispose the host asynchronously when a serializer implements only
+`IAsyncDisposable`. Async disposal prefers `DisposeAsync` and falls back to
+`IDisposable.Dispose`. Synchronous disposal uses `Dispose` and rejects async-only
+instances with an instruction to use async disposal. Cleanup attempts every owned
+instance even if one throws, then reports the collected errors. Repeated cleanup
+does not invoke an instance twice. `EndpointSerializerLifetimeTests` and the public
+host tests in `BootstrapperLifecycleTests` cover these ownership boundaries.
 
 ## Application HTTP
 
-Application HTTP adds a separate `Lakona:Http:Listeners[]` collection without
-renaming or changing `Lakona:Endpoints[]`. Each listener owns an
-operator-facing id, bind address, request limits, and the generated HTTP service
-contracts exposed on that socket.
+The root ASP.NET Core application hosts business HTTP and management
+routes on separate listeners. Each `Lakona:Http:Listeners[]` entry has
+its own ID, bind address, request limits, and generated HTTP service
+contracts. HTTP listeners leave `Lakona:Endpoints[]` unchanged.
 
-For example, one process may expose an internal operations service and a public
-payment-notification service independently:
+For example, expose internal operations and public payment notifications
+on different sockets.
 
 ```json
 {
@@ -215,7 +277,7 @@ payment-notification service independently:
         {
           "Id": "payments",
           "Host": "0.0.0.0",
-          "Port": 21001,
+          "Port": 21002,
           "Services": [ "payment-webhooks" ],
           "MaximumBodyBytes": 262144,
           "RequestTimeoutSeconds": 15
@@ -229,17 +291,58 @@ payment-notification service independently:
 Application HTTP listeners are business ingress. They use the distributed-work
 admission gate and dispatch all product behavior through the current Hotfix
 generation. They never expose `/_lakona/**` or inherit Game Session semantics.
-The bind address and deployment network determine exposure; Lakona does not
+The bind address and deployment network determine exposure. Lakona does not
 attach a passive public/internal classification to a listener.
 The complete contract is documented in
 [Application HTTP](./http.md).
+
+## Management HTTP
+
+`Lakona:Management:Http` sets the shared management listener address
+(default `127.0.0.1:20080`). `Lakona:Health` and `Lakona:Management:Admin`
+enable routes independently. Both default to disabled with
+`RequireLoopback` set to `true`. This example enables both on loopback.
+
+```json
+{
+  "Lakona": {
+    "Management": {
+      "Http": {
+        "Host": "127.0.0.1",
+        "Port": 20080
+      },
+      "Admin": {
+        "Enabled": true,
+        "RequireLoopback": true
+      }
+    },
+    "Health": {
+      "Enabled": true,
+      "RequireLoopback": true
+    }
+  }
+}
+```
+
+Check readiness on the management port. See
+[Guardrails](guardrails.md#readiness-scope) for response codes and diagnostics.
+
+```bash
+curl http://127.0.0.1:20080/_lakona/health/ready
+```
+
+`Lakona:Health:ClusterDiagnosticsEnabled` defaults to `false`. When explicitly
+enabled it adds `GET /_lakona/health/cluster` to the existing health listener.
+It remains subject to `RequireLoopback`. Its `cluster`, `view`, and member
+`state` values are the local committed membership snapshot only. HTTP 200 does
+not prove current quorum, distributed admission, or application readiness.
 
 ## Heartbeat
 
 `Lakona:Heartbeat:Interval` (default `00:00:15`) and
 `Lakona:Heartbeat:Timeout` (default `00:00:45`) define the Game client heartbeat
 policy. Both must be positive, and Timeout must not be shorter than Interval.
-The server sends the policy in each handshake, including reconnects; Game
+The server sends the policy in each handshake, including reconnects. Game
 clients have no separate RPC KeepAlive configuration. The interval is the delay
 before the next heartbeat, and the timeout bounds the heartbeat call, including
 response dispatch on the client's synchronization context. See
@@ -265,6 +368,13 @@ exists, the generated client retries the same endpoint within this window using
 a framework-only opaque ticket. `ReliablePush` only selects whether callback
 commands produced during the interruption are retained and replayed.
 
+### Replay History
+
+Set `ReliablePush` on each endpoint that needs replay. It defaults to
+`false` on every transport. Only `"ReliablePush": true` enables bounded
+history across RPC connections. See
+[Reliable Push and Resume](session.md#reliable-push-and-resume).
+
 `Lakona:ReliablePush:MaxPendingPerSession` bounds the number of recent
 records retained per Game Session and defaults to 256.
 `MaxPendingBytesPerSession` defaults to 134217728 (128 MiB) and
@@ -279,34 +389,72 @@ delivery. A reconnect that needs an unavailable sequence receives
 `StateRefreshRequired`. The [producer queue](#notifications) has separate
 admission limits. Enlarging replay history does not relieve backpressure.
 
-## Hotfix Development Reload
+## Notifications
 
-`Lakona:Hotfix:DebugWatcher` controls the local-development watcher that
-rebuilds and reloads the current Hotfix output through `reload.signal`. Its
-runtime default is `Off`; generated local projects explicitly set it to `On`.
-Full server packages use `Off` in their staged configuration and reject an
-override that enables the watcher. Use the installation and activation flow in
-[Packaging and Deployment](./deployment.md#hotfix-installation-and-activation).
+Use `Lakona:Notifications` to bound work waiting for delivery. Each
+remote batch targets one gateway incarnation and one `GameSessionKey`.
+Local sends skip the remote batch window.
+
+| Setting | Default | Scope |
+| --- | ---: | --- |
+| `MaximumPendingPerSession` | `256` | Commands queued for one session |
+| `MaximumPendingPerProcess` | `65536` | Commands queued across all sessions |
+| `MaximumPendingBytesPerSession` | `134217728` (128 MiB) | Retained encoded bytes for one session |
+| `MaximumPendingBytesPerProcess` | `536870912` (512 MiB) | Retained encoded bytes across sessions |
+| `BatchWindowMilliseconds` | `10` | Maximum remote batching delay. Set to `0` for immediate flush. |
+| `MaximumBatchSize` | `256` | Commands per remote batch |
+| `MaximumBatchBytes` | `262144` | Approximate serialized size threshold for combining small notifications |
+
+A larger individual command flushes immediately in its own batch. The
+final encoded RPC envelope, including routing, serializer and RPC overhead,
+must fit within 64 MiB.
+
+Byte limits must be positive. The producer's encoded-command queue and the remote
+batch dispatcher each enforce these budgets for their own retained work, including
+in-flight batches. They count payload/metadata buffers with a conservative routing
+and record allowance. The totals approximate memory usage. Typed DTOs
+waiting for serialization remain governed by the existing command-count limits.
+Exhaustion returns `Backpressure` at that admission boundary. An already accepted
+typed notification can fail later during encoding or remote admission. Caller
+cancellation does not withdraw an admitted remote batch or release its bytes early.
+Dispatcher shutdown cancels and joins in-flight work and fails unsent batches.
+Batching never coalesces or overwrites accepted business notifications.
 
 ## Cluster
 
-`Lakona:Cluster` declares node-to-node infrastructure:
+### Node-to-Node RPC
 
-- `Endpoint`: local advertised TCP endpoint used by other game-server nodes.
-- `SendTimeoutMilliseconds`: positive finite deadline for node-to-node RPC;
-  default `3000`.
-- `Membership`: shared-membership provider and failure-detection settings.
+Set `Lakona:Cluster:Endpoint` to a TCP URI with a host that other
+nodes can reach and a port distinct from every client RPC endpoint.
+The default `tcp://127.0.0.1:21001` is suitable for local development.
+`SendTimeoutMilliseconds` is the positive, finite node-to-node RPC
+deadline in milliseconds (default `3000`).
 
-`Lakona:Node:Id` must identify one logical process slot and must be unique among
-simultaneously running nodes. A restarted process gets a new process
-incarnation and a higher generation allocated by the shared table. That
-generation atomically replaces and fences the old row with the same stable id
-without relying on machine-clock order.
+`Lakona.Game.Server` uses TCP and MemoryPack for node-to-node RPC. Nodes
+complete [protocol negotiation](cluster.md#cluster-rpc-composition)
+before decoding RPC payloads. Incompatible package generations fail
+during connection setup.
 
-The default Membership provider is `Memory`, which is intentionally limited to
-one process. A PostgreSQL deployment references
+### Membership Storage
+
+`Lakona:Cluster:Membership` selects the provider and failure-detection
+settings. The default `Memory` provider supports only one process.
+Each Membership database, relational schema, or Redis key
+belongs to exactly one environment. Use separate storage for development,
+staging, blue/green deployments, regions, and distinct games. Lakona has
+no logical cluster ID that isolates rows in shared storage.
+
+The Membership Table holds only framework metadata. Keep application
+storage under the game's own configuration roots. Applications can
+deliberately share business data across environments independently of
+Membership storage. See [Membership providers](cluster.md#membership-providers)
+for installation, permissions, and operating requirements.
+
+#### PostgreSQL
+
+A PostgreSQL deployment references
 `Lakona.Game.Clustering.Postgres`, registers it in Server.App, and gives every
-node the same membership connection string:
+node the same membership connection string.
 
 ```csharp
 using Lakona.Game.Clustering.Postgres;
@@ -315,7 +463,7 @@ server.AddServices(static (services, configuration) =>
     services.AddLakonaPostgresClustering(configuration));
 ```
 
-The configuration then selects that registered Adapter:
+Select the registered Adapter in configuration.
 
 ```json
 {
@@ -336,17 +484,22 @@ The configuration then selects that registered Adapter:
 
 The connection string above is a runtime credential. It needs `USAGE` on the
 target PostgreSQL schema and `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the
-two Lakona Membership tables; it must not own the schema or have DDL rights.
+two Lakona Membership tables. It must not own the schema or have DDL rights.
 Before starting or upgrading a cluster, stop all nodes and execute the single
 `database/postgresql/membership.sql` shipped in
 `Lakona.Game.Clustering.Postgres` with a separate deployment account. The SQL
-installs or checks the current schema in one transaction. A node does not create or migrate tables and
-fails startup immediately when that step was missed. See
+installs or checks the current schema in one transaction. Nodes never create or migrate
+tables. Missing installation fails startup. See
 [PostgreSQL](cluster.md#postgresql) for the rollout order and
 example grants.
 
-To use Redis instead, reference `Lakona.Game.Clustering.Redis`, call
-`AddLakonaRedisClustering(configuration)` after `AddLakonaGameServer`, and set:
+#### Redis
+
+Reference `Lakona.Game.Clustering.Redis` and call
+`services.AddLakonaRedisClustering(configuration)` in the same
+`server.AddServices` hook. When composing services directly, register
+Redis after `AddLakonaGameServer`. The [Agar host](../samples/Game.Unity.Agar/Server/App/Program.cs)
+shows the registration. Select the Redis provider and supply the key.
 
 ```json
 {
@@ -368,8 +521,10 @@ To use Redis instead, reference `Lakona.Game.Clustering.Redis`, call
 ```
 
 The hash tag inside `{...}` is required for Redis Cluster. The key has no TTL
-and must run on non-evicting, durable, highly available Redis infrastructure;
-Membership metadata is control-plane state rather than an application cache.
+and must run on non-evicting, durable, highly available Redis infrastructure.
+Membership metadata controls cluster admission and ownership.
+
+#### MySQL
 
 For MySQL 8, reference `Lakona.Game.Clustering.MySql`, call
 `AddLakonaMySqlClustering(configuration)`, set `Provider` to `MySql`, and point
@@ -378,17 +533,19 @@ deployment account must apply the package's single
 `database/mysql/membership.sql` file. The game-server account receives data
 permissions on the two Membership tables, never DDL or database ownership.
 
-One Membership database, relational schema, or Redis key belongs to exactly one
-Lakona environment. Development, staging, blue/green deployments, regions, and
-separate games use separate storage instead of logical cluster or service ids
-inside Lakona. Application business storage may still be shared when the
-application deliberately designs for it; the Membership Table may not.
+### Membership Settings
 
-Membership settings and defaults:
+Use nonempty names for `Provider` and `ConnectionStringName`. All numeric
+settings in this table must be positive. The four intervals below must
+increase in this order or configuration binding fails.
+
+```text
+TableRefreshSeconds < IAmAliveSeconds < AllowedIAmAliveMissSeconds < DefunctEntryRetentionSeconds
+```
 
 | Setting | Default | Meaning |
 | --- | ---: | --- |
-| `Provider` | `Memory` | Registered Membership Adapter name; built-in `Memory` is for one local process. |
+| `Provider` | `Memory` | Registered Membership Adapter name. Built-in `Memory` is for one local process. |
 | `ConnectionStringName` | `LakonaClusterPostgres` | Name under `ConnectionStrings` passed to the selected Adapter. |
 | `Redis:Key` | `lakona:{membership}:table` | Redis Adapter hash key. It must contain a Redis Cluster hash tag. |
 | `TableRefreshSeconds` | `5` | Interval for reading a newer committed table view. |
@@ -398,99 +555,28 @@ Membership settings and defaults:
 | `DefunctEntryCleanupIntervalSeconds` | `3600` | Interval between bounded cleanup passes. |
 | `DefunctEntryCleanupBatchSize` | `1000` | Maximum Dead rows removed by one cleanup pass. |
 | `ProbeIntervalSeconds` | `10` | Interval between network-probe rounds. |
-| `ProbeTimeoutSeconds` | `2` | Direct-probe budget T; indirect RPC allows 2T and forwards T to the helper. |
+| `ProbeTimeoutSeconds` | `2` | Direct-probe budget T. Indirect RPC allows 2T and forwards T to the helper. |
 | `FailedProbesBeforeSuspect` | `3` | Failed rounds before committing a suspicion vote. |
 | `MonitoredNodes` | `3` | Successors each Active node monitors on the hash ring. |
 | `IndirectProbes` | `2` | Other nodes asked to verify a failed direct probe. |
 | `VotesForDeath` | `2` | Desired distinct votes before a member becomes Dead, capped for small clusters. |
 | `SuspectVoteLifetimeSeconds` | `180` | Age after which a suspicion vote no longer counts. |
 
-The cluster transport and serializer are framework-owned rather than
-configuration choices. `Lakona.Game.Server` always uses TCP and MemoryPack for
-node-to-node RPC. The URI scheme of `Lakona:Cluster:Endpoint` must therefore be
-`tcp`. Nodes complete the framework-owned
-[cluster protocol negotiation](./cluster.md#cluster-rpc-composition) before any
-RPC payload is decoded, so incompatible package generations fail as connections
-instead of corrupting cluster messages.
-
-Formation, membership, fencing, and routing behavior belong to
-[Cluster](./cluster.md#cluster-membership).
-
-The Membership Table stores framework metadata only. Application databases
-remain under application-owned configuration roots and do not have to share a
-connection with cluster membership.
-
-## Notifications
-
-`Lakona:Notifications` configures synchronous producer admission and remote
-gateway/session batching (each batch contains one exact gateway incarnation
-and one `GameSessionKey`):
-
-- `BatchWindowMilliseconds`: maximum remote batching wait; default `10`, and
-  `0` flushes immediately.
-- `MaximumBatchSize`: maximum commands in one remote batch; default `256`.
-- `MaximumBatchBytes`: approximate serialized byte threshold for combining small
-  notifications; default `262144`. A larger individual notification is immediately
-  sent as a singleton batch. Final encoded RPC envelopes remain limited to 64 MiB,
-  including routing, serializer and RPC overhead.
-- `MaximumPendingPerSession`: producer queue budget for one session; default
-  `256`.
-- `MaximumPendingPerProcess`: total producer queue budget; default `65536`.
-
-- `MaximumPendingBytesPerSession`: retained encoded notification budget per
-  session; default `134217728` (128 MiB).
-- `MaximumPendingBytesPerProcess`: retained encoded notification budget per
-  process; default `536870912` (512 MiB).
-
-Byte limits must be positive. The producer's encoded-command queue and the remote
-batch dispatcher each enforce these budgets for their own retained work, including
-in-flight batches. They count payload/metadata buffers with a conservative routing
-and record allowance; these are not exact managed-heap measurements. Typed DTOs
-waiting for serialization remain governed by the existing command-count limits.
-Exhaustion returns `Backpressure` at that admission boundary; an already accepted
-typed notification can fail later during encoding or remote admission. Caller
-cancellation does not withdraw an admitted remote batch or release its bytes early.
-Dispatcher shutdown cancels and joins in-flight work and fails unsent batches.
-Batching never coalesces or overwrites accepted business notifications.
-
-## Node Roles And Actor Hosting
-
-`Lakona:Node:Roles` describes what this process is for, such as `gateway`,
-`data`, or `battle`. Every stable Actor declares exactly one role in Server.App.
-Hotfix components may declare one role; without a role they run on every node.
-Component filtering precedes construction and also filters its optional
-ComponentConfigureServices before root Build, so non-data nodes need no
-data-resource configuration. State remains a stable data/resource holder.
-See [Hotfix Components](./hotfix/components.md).
-
-For an Actor:
-
-```csharp
-[NodeRole("battle")]
-public sealed class RoomActor : Actor<RoomId> { }
-```
-
-An Actor can run locally only when its role appears in this node's role list.
-Startup service groups remain code declarations through
-`RegisterStartup<TActor,TKey>(selector)`; each eligible node starts one local
-replica and advertises it only after `[ActorStart]` succeeds.
-
-Actor placement and Startup selection policy belong in code. Per-node
-configuration only declares the process roles. Concrete Actor-host descriptors
-are derived and published by Lakona.
+See [Cluster Membership](cluster.md#cluster-membership) for joining,
+failure detection, fencing, and routing.
 
 ## Timers
 
 `Lakona:Timers:MaxActiveTimers` is the process-wide budget for framework-owned
 Hotfix timers and defaults to `65536`. Creating another timer when the budget is
-full fails immediately; the framework does not queue, retry, or evict an
+full fails immediately. The framework does not queue, retry, or evict an
 existing business timer. Destroyed heap entries are compacted amortized after
 they materially outnumber live registrations, without a background cleanup
 loop.
 
 The budget covers Actor timers across all activations. Cancellation stops
 future delivery immediately, but an in-flight callback retains its capacity slot
-until it actually returns. Queue saturation delays admitted timers rather than
+until it actually returns. Queue saturation delays admitted timers without
 discarding them. See [timer semantics](actor.md#timers).
 
 The `Lakona.Game.Timer` meter reports `lakona.game.timer.active`,
@@ -498,71 +584,40 @@ The `Lakona.Game.Timer` meter reports `lakona.game.timer.active`,
 `lakona.game.timer.capacity.rejected` without Timer ids or other high-cardinality
 tags.
 
+## Hotfix Development Reload
+
+`Lakona:Hotfix:DebugWatcher` controls the local-development watcher that
+rebuilds and reloads the current Hotfix output through `reload.signal`. Its
+runtime default is `Off`. Generated local projects explicitly set it to `On`.
+Full server packages use `Off` in their staged configuration and reject an
+override that enables the watcher. Use the installation and activation flow in
+[Packaging and Deployment](./deployment.md#hotfix-installation-and-activation).
+
 ## Logging
 
-Lakona does not define a private observability configuration section.
-Provider ownership, runtime integration points, front-end and back-end setup,
-and replacement examples for Console, Serilog, NLog, and custom providers are
-defined by [Logging](./logging.md).
+`Lakona:Logging:Rpc:IncludePayload` and
+`Lakona:Logging:ClusterRpc:IncludePayload` independently enable payload
+logging for client and cluster RPC. Both default to `false`. See
+[Logging](logging.md) for provider selection, log levels, and payload
+handling. Use the OpenTelemetry SDK and standard `OTEL_*` settings for
+[Observability](observability.md#opentelemetry-setup).
 
 ## Validation
 
-Missing boolean, integer, and seconds settings use their documented defaults.
-Explicit malformed values (including empty strings and non-finite seconds)
-fail startup with the full configuration path instead of silently using a default.
-String arrays such as node roles and service selections accept either indexed
-children or a JSON array scalar. When both representations exist, the scalar
-replaces all indexed children; `[]` explicitly clears the array. Remove the
-scalar before switching back to indexed configuration.
+Missing boolean, integer, and seconds settings use their defaults.
+Explicit malformed values, including empty strings and non-finite
+seconds, fail startup with the full configuration path. Check
+[array precedence](#environment-variables) if an override appears to
+have no effect.
 
-The built-in configuration checks and readiness diagnostics are described in
-[Guardrails](./guardrails.md#readiness-scope). Actor hosting is derived from
-typed declarations and [node roles](#node-roles-and-actor-hosting); it is not a
-separate list of configured Actor hosts.
-The shared management HTTP listener is configured independently from the routes
-it serves:
+The runtime rejects legacy sections that declare Actor hosts, Startup
+Actors, or telemetry exporters. Use [roles and typed Actor declarations](#node-roles-and-actor-hosting)
+and the OpenTelemetry SDK.
 
-```json
-{
-  "Lakona": {
-    "Management": {
-      "Http": {
-        "Host": "127.0.0.1",
-        "Port": 20080
-      },
-      "Admin": {
-        "Enabled": true,
-        "RequireLoopback": true
-      }
-    },
-    "Health": {
-      "Enabled": true,
-      "RequireLoopback": true
-    }
-  }
-}
-```
-
-`Lakona:Management:Http` owns the shared listener address. `Lakona:Health` and
-`Lakona:Management:Admin` independently own route enablement and access
-policy. Request the ready endpoint from a live process:
-
-```bash
-curl http://127.0.0.1:20080/_lakona/health/ready
-```
-
-The framework emits `Lakona server started successfully. NodeId={NodeId}. LakonaBuildTag={LakonaBuildTag}.` only
-after Startup replicas and lifecycle callbacks complete, cluster registration
-succeeds, and every enabled RPC, cluster, and management listener has bound
-successfully. Health and admin routes share that listener rather than
-opening separate ports.
-
-`Lakona:Health:ClusterDiagnosticsEnabled` defaults to `false`. When explicitly
-enabled it adds `GET /_lakona/health/cluster` to the existing health listener;
-it remains subject to `RequireLoopback`. Its `cluster`, `view`, and member
-`state` values are the local committed membership snapshot only. HTTP 200 does
-not prove current quorum, distributed admission, or application readiness.
-
-The validation boundary should report configuration problems before runtime
-listeners are opened. The runtime readiness contract belongs to
-[Guardrails](./guardrails.md).
+Framework configuration checks run before listeners open. A successful
+bind alone does not establish readiness. Lakona emits
+`Lakona server started successfully. NodeId={NodeId}. LakonaBuildTag={LakonaBuildTag}.`
+after Startup replicas and lifecycle callbacks complete, cluster
+registration succeeds, and enabled listeners bind. Use the
+[management listener](#management-http) to check
+[readiness](guardrails.md#readiness-scope) throughout the process lifetime.
