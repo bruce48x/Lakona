@@ -664,19 +664,40 @@ public sealed partial class LakonaTimerSchedulerTests : IDisposable
         var cancellationToken = TestContext.Current.CancellationToken;
         var time = new ManualTimeProvider(DateTimeOffset.Parse("2026-09-14T00:00:00Z"));
         await using var fixture = SchedulerFixture.Create(time,
-            options: new LakonaTimerOptions { DispatchQueueCapacity = 1 });
-        TimerCallbackLog.BlockValue = "running";
-        fixture.Add("running", time.GetUtcNow().AddSeconds(-2));
-        var timer = fixture.Add("deferred", time.GetUtcNow().AddSeconds(-1),
-            periodic ? TimeSpan.FromSeconds(5) : null);
-        // Start fills the bounded queue before the reader starts, making saturation deterministic.
+            options: new LakonaTimerOptions { DispatchQueueCapacity = 1 },
+            runtimeAccessorFactory: snapshot => new BlockingRuntimeAccessor(snapshot));
+        var accessor = (BlockingRuntimeAccessor)fixture.RuntimeAccessor;
         await fixture.StartAsync(cancellationToken);
-        await fixture.Observer.WaitForQueueFullAsync(cancellationToken);
-        Assert.True(fixture.Contains(timer));
-        Assert.Empty(fixture.Observer.Skipped);
-        TimerCallbackLog.ReleaseBlocked();
+        TimerId timer;
+        try
+        {
+            // Hold the reader inside its first dispatch. The second item fills the
+            // only slot, so the third must wait regardless of worker start order.
+            fixture.Add("running", time.GetUtcNow());
+            await accessor.WaitForAcquireStartedAsync(cancellationToken);
+            fixture.Add("queued", time.GetUtcNow());
+            timer = fixture.Add("deferred", time.GetUtcNow().AddSeconds(1),
+                periodic ? TimeSpan.FromSeconds(5) : null);
+            time.Advance(TimeSpan.FromSeconds(1));
+            await fixture.Observer.WaitForQueueFullAsync(cancellationToken);
+            Assert.Equal(timer, Assert.Single(fixture.Observer.QueueFull).TimerId);
+            Assert.True(fixture.Contains(timer));
+            Assert.Empty(fixture.Observer.Skipped);
+            Assert.Empty(TimerCallbackLog.Values);
+        }
+        finally { accessor.ReleaseAcquire(); }
+
         await TimerCallbackLog.WaitForValueAsync("deferred", cancellationToken);
-        Assert.Equal(["running", "deferred"], TimerCallbackLog.Values);
+        Assert.Equal(["running", "queued", "deferred"], TimerCallbackLog.Values);
+        // The log records entry into the callback, before registration cleanup.
+        if (periodic)
+            await time.WaitForDeadlineAsync(time.GetUtcNow().AddSeconds(5), cancellationToken);
+        else
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            while (fixture.Contains(timer)) await Task.Delay(1, timeout.Token);
+        }
         Assert.Equal(periodic, fixture.Contains(timer));
         Assert.Empty(fixture.Observer.Failed);
     }
