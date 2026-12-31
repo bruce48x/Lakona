@@ -42,9 +42,9 @@ namespace Lakona.Game.Cluster
         }
 
         internal static void RecordMembershipLifecycle(string state) =>
-            MembershipLifecycleCounter.Add(
+            DiagnosticSink.Write(state, static value => MembershipLifecycleCounter.Add(
                 1,
-                new KeyValuePair<string, object?>("lakona.game.cluster.membership.state", state));
+                new KeyValuePair<string, object?>("lakona.game.cluster.membership.state", value)));
 
         internal static void RecordActorDirectoryTransition(
             string outcome,

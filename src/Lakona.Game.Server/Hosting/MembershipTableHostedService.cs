@@ -6,6 +6,7 @@ using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Health;
 using Lakona.Game.Server.Hotfix;
+using Lakona.Game.Server.Observability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -162,7 +163,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
                     if (identityLost.Task.IsCompletedSuccessfully)
                     {
                         var cause = await identityLost.Task.ConfigureAwait(false);
-                        logger.LogCritical(cause, "This node incarnation lost membership and will stop.");
+                        DiagnosticSink.Write(() => logger.LogCritical(cause, "This node incarnation lost membership and will stop."));
                         ClusterDiagnostics.RecordMembershipLifecycle("fenced");
                     }
                 }
@@ -275,24 +276,36 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
     private void OnSafetyWindowExpired()
     {
         CloseAdmission(ClusterShutdownReason.SafetyWindowExpired);
-        logger.LogCritical("Membership table contact exceeded the safety window; distributed-work admission is fenced.");
-        ClusterDiagnostics.RecordMembershipLifecycle("table_unavailable");
+        // Expiry is terminal and is reported once. Complete both safety actions
+        // before invoking either of the independent diagnostic providers.
         try { lifetime?.StopApplication(); }
-        finally { CancelMembershipOperations(); }
+        finally
+        {
+            CancelMembershipOperations();
+            DiagnosticSink.Write(() => logger.LogCritical(
+                "Membership table contact exceeded the safety window; distributed-work admission is fenced."));
+            ClusterDiagnostics.RecordMembershipLifecycle("table_unavailable");
+        }
     }
 
     private void CancelMembershipOperations()
     {
         try { safetyCancellation.Cancel(); }
         catch (ObjectDisposedException) { } // Concurrent host disposal already ended this lifetime.
-        catch (AggregateException exception) { logger.LogWarning(exception, "Membership cancellation callback failed."); }
+        catch (AggregateException exception)
+        {
+            DiagnosticSink.Write(() => logger.LogWarning(exception, "Membership cancellation callback failed."));
+        }
     }
 
     private void CancelPeerOperations()
     {
         try { peerCancellation.Cancel(); }
         catch (ObjectDisposedException) { }
-        catch (AggregateException exception) { logger.LogWarning(exception, "Membership peer cancellation callback failed."); }
+        catch (AggregateException exception)
+        {
+            DiagnosticSink.Write(() => logger.LogWarning(exception, "Membership peer cancellation callback failed."));
+        }
     }
 
     public override void Dispose()
