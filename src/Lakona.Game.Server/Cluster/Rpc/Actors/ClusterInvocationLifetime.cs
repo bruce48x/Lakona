@@ -5,9 +5,6 @@ namespace Lakona.Game.Server.Actors;
 /// </summary>
 internal sealed class ClusterInvocationLifetime : IDisposable
 {
-    private readonly TimeProvider timeProvider;
-    private readonly long startedAt;
-    private readonly TimeSpan initialTimeToLive;
     private readonly CancellationTokenSource cancellationSource;
     private readonly ITimer timer;
     private int timedOut;
@@ -24,9 +21,8 @@ internal sealed class ClusterInvocationLifetime : IDisposable
                 "Cluster invocation time-to-live must be positive.");
         }
 
-        this.timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        initialTimeToLive = timeToLive;
-        startedAt = timeProvider.GetTimestamp();
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        Deadline = new ActorAdmissionDeadline(timeProvider, timeToLive);
         cancellationSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timer = timeProvider.CreateTimer(
             static state => ((ClusterInvocationLifetime)state!).OnTimeout(),
@@ -37,15 +33,11 @@ internal sealed class ClusterInvocationLifetime : IDisposable
 
     public CancellationToken Token => cancellationSource.Token;
 
-    public TimeSpan Remaining
-    {
-        get
-        {
-            var elapsed = timeProvider.GetElapsedTime(startedAt);
-            var remaining = initialTimeToLive - elapsed;
-            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-        }
-    }
+    public ActorAdmissionDeadline Deadline { get; }
+
+    public TimeSpan Remaining => Deadline.Remaining;
+
+    public bool IsExpired => Volatile.Read(ref timedOut) != 0 || Remaining == TimeSpan.Zero;
 
     public static ClusterInvocationLifetime FromDeadline(
         DateTimeOffset deadline,

@@ -73,7 +73,10 @@ internal sealed class ActorMailbox
 
     internal void OpenAdmission() => Volatile.Write(ref _admissionOpen, 1);
 
-    internal ActorTellResult TryPost(ActorWorkItem work)
+    internal ActorTellResult TryPost(
+        ActorWorkItem work,
+        CancellationToken cancellationToken = default,
+        ActorAdmissionDeadline deadline = default)
     {
         if (IsStopping || !HasOpenedAdmission)
         {
@@ -84,7 +87,7 @@ internal sealed class ActorMailbox
         // Acceptance-only posts do not keep the sender waiting for this turn.
         // Preserve tracing separately, but start a new wait-dependency chain.
         ActorMailboxEntry entry = CreateEntry(work, response: null, Array.Empty<ActorId>());
-        if (TryWrite(entry, allowStopping: false))
+        if (TryWrite(entry, allowStopping: false, cancellationToken, deadline))
         {
             return ActorTellResult.Accepted;
         }
@@ -102,7 +105,8 @@ internal sealed class ActorMailbox
         TimeSpan queueTimeout,
         TimeSpan responseTimeout,
         CancellationToken cancellationToken,
-        bool allowStopping = false)
+        bool allowStopping = false,
+        ActorAdmissionDeadline deadline = default)
     {
         if (queueTimeout < TimeSpan.Zero)
         {
@@ -150,7 +154,8 @@ internal sealed class ActorMailbox
             caller,
             callChain,
             startedAt,
-            allowStopping).ConfigureAwait(false);
+            allowStopping,
+            deadline).ConfigureAwait(false);
 
         return await WaitForResponseAsync(
             work,
@@ -248,11 +253,12 @@ internal sealed class ActorMailbox
         ActorCallContext? caller,
         IReadOnlyList<ActorId> callChain,
         long startedAt,
-        bool allowStopping)
+        bool allowStopping,
+        ActorAdmissionDeadline deadline)
     {
         if (queueTimeout == TimeSpan.Zero)
         {
-            if (TryWrite(entry, allowStopping))
+            if (TryWrite(entry, allowStopping, cancellationToken, deadline))
             {
                 return;
             }
@@ -285,7 +291,7 @@ internal sealed class ActorMailbox
 
         try
         {
-            await WriteAsync(entry, linkedQueueCts.Token, allowStopping).ConfigureAwait(false);
+            await WriteAsync(entry, linkedQueueCts.Token, allowStopping, deadline).ConfigureAwait(false);
         }
         catch (InvalidOperationException)
         {
@@ -376,7 +382,8 @@ internal sealed class ActorMailbox
     private async ValueTask WriteAsync(
         ActorMailboxEntry entry,
         CancellationToken cancellationToken,
-        bool allowStopping)
+        bool allowStopping,
+        ActorAdmissionDeadline deadline = default)
     {
         if (!_availableSlots.Wait(0, cancellationToken))
         {
@@ -398,35 +405,41 @@ internal sealed class ActorMailbox
             }
         }
 
-        if (TryPublishReserved(entry, allowStopping)) return;
+        if (TryPublishReserved(entry, allowStopping, cancellationToken, deadline)) return;
         cancellationToken.ThrowIfCancellationRequested();
         throw new InvalidOperationException(IsStopping && !allowStopping
             ? "The actor mailbox is stopping."
             : "The actor mailbox is completed.");
     }
 
-    private bool TryWrite(ActorMailboxEntry entry, bool allowStopping) =>
-        _availableSlots.Wait(0) && TryPublishReserved(entry, allowStopping);
+    private bool TryWrite(
+        ActorMailboxEntry entry, bool allowStopping, CancellationToken cancellationToken, ActorAdmissionDeadline deadline) =>
+        _availableSlots.Wait(0, cancellationToken) && TryPublishReserved(entry, allowStopping, cancellationToken, deadline);
 
-    private bool TryPublishReserved(ActorMailboxEntry entry, bool allowStopping)
+    private bool TryPublishReserved(
+        ActorMailboxEntry entry, bool allowStopping, CancellationToken cancellationToken, ActorAdmissionDeadline deadline)
     {
-        // Serialize only a single mailbox's final admission check and write
-        // with BeginStopping. Neither a callback nor a capacity wait owns this lock.
-        lock (_stopGate)
+        // Only publication transfers the reserved slot to the reader. Expiry,
+        // cancellation and a concurrent stop all return it to the writer pool.
+        var published = false;
+        try
         {
-            if (IsStopping && !allowStopping)
+            lock (_stopGate)
             {
-                _availableSlots.Release();
-                return false;
+                if (IsStopping && !allowStopping) return false;
+                deadline.ThrowIfExpired(cancellationToken);
+                IncrementQueued();
+                published = _channel.Writer.TryWrite(entry);
+                if (!published)
+                {
+                    DecrementQueued();
+                    return false;
+                }
             }
-
-            IncrementQueued();
-            if (!_channel.Writer.TryWrite(entry))
-            {
-                DecrementQueued();
-                _availableSlots.Release();
-                return false;
-            }
+        }
+        finally
+        {
+            if (!published) _availableSlots.Release();
         }
 
         entry.Work.OnAccepted?.Invoke();

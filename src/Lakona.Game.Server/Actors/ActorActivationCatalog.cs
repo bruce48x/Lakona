@@ -347,7 +347,8 @@ internal sealed partial class ActorActivationCatalog :
         ActorActivationId activationId,
         Func<IActor, CancellationToken, ValueTask<object?>> message,
         CancellationToken cancellationToken,
-        Action? onAccepted)
+        Action? onAccepted,
+        ActorAdmissionDeadline deadline)
     {
         ArgumentNullException.ThrowIfNull(actorType);
         ArgumentNullException.ThrowIfNull(message);
@@ -364,7 +365,7 @@ internal sealed partial class ActorActivationCatalog :
                 return await callback(actor, ct).ConfigureAwait(false);
             },
             message,
-            cancellationToken, onAccepted).ConfigureAwait(false);
+            cancellationToken, onAccepted, deadline).ConfigureAwait(false);
     }
 
     ActorTellResult IActorActivationDispatcher.TryTellExact(
@@ -372,7 +373,9 @@ internal sealed partial class ActorActivationCatalog :
         ActorId id,
         ActorActivationId activationId,
         Func<IActor, CancellationToken, ValueTask> message,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? onAccepted,
+        ActorAdmissionDeadline deadline)
     {
         ArgumentNullException.ThrowIfNull(actorType);
         ArgumentNullException.ThrowIfNull(message);
@@ -388,7 +391,7 @@ internal sealed partial class ActorActivationCatalog :
                 return null;
             },
             message,
-            cancellationToken);
+            cancellationToken, onAccepted, deadline);
     }
 
     public async ValueTask TellAsync(
@@ -891,7 +894,8 @@ internal sealed partial class ActorActivationCatalog :
             Func<IActor, object, CancellationToken, ValueTask<object?>> callback,
             object state,
             CancellationToken cancellationToken,
-            Action? onAccepted = null)
+            Action? onAccepted = null,
+            ActorAdmissionDeadline deadline = default)
         {
             // The catalog rejects a missing target before entering the cell.
             // A rejection escaping this turn belongs to a downstream call.
@@ -900,7 +904,7 @@ internal sealed partial class ActorActivationCatalog :
                 if (CurrentTurn.Value is { IsActive: true } turn &&
                     ReferenceEquals(turn.Cell, this))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
+                    deadline.ThrowIfExpired(cancellationToken);
                     onAccepted?.Invoke();
                     return await callback(Actor, state, CancellationToken.None).ConfigureAwait(false);
                 }
@@ -910,7 +914,7 @@ internal sealed partial class ActorActivationCatalog :
                     work,
                     _runtimeOptions.CallTimeout,
                     _runtimeOptions.CallTimeout,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken, deadline: deadline).ConfigureAwait(false);
             }
             catch (ActorNotFoundException error) when (error.DefinitelyNotExecuted)
             {
@@ -986,11 +990,13 @@ internal sealed partial class ActorActivationCatalog :
         public ActorTellResult TryInvoke(
             Func<IActor, object, CancellationToken, ValueTask<object?>> callback,
             object state,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Action? onAccepted = null,
+            ActorAdmissionDeadline deadline = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ActorWorkItem work = new(callback, state, CancellationToken.None);
-            return _mailbox.TryPost(work);
+            ActorWorkItem work = new(callback, state, CancellationToken.None, onAccepted);
+            return _mailbox.TryPost(work, cancellationToken, deadline);
         }
 
         public async ValueTask StopAsync()

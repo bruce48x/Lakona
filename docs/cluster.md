@@ -90,7 +90,10 @@ cannot pass validation and then execute on replacement A8. A receiver behind
 the sender's view waits within the invocation's remaining TTL for its committed
 Membership snapshot to catch up, then repeats the exact node and activation
 validation. If the view does not arrive before the deadline, the request is
-cancelled without entering the Actor mailbox.
+cancelled without entering the Actor mailbox. The receiver checks its monotonic
+budget after decoding and again at mailbox publication, including after a wait
+for capacity. A tell that expires before acceptance returns `Expired` with
+`DefinitelyNotExecuted`. Expiry does not authorize an automatic routing retry.
 
 Caller cancellation stops the local wait without sending a remote cancellation
 message. After mailbox admission, queued and running Actor work continues even

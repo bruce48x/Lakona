@@ -1269,8 +1269,15 @@ public sealed partial class HotfixActorClusterHandlerTests
             ActorId actorId,
             ActorActivationId activationId,
             Func<IActor, CancellationToken, ValueTask> message,
-            CancellationToken cancellationToken = default) =>
-            TryTell(actorType, actorId, message, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Action? onAccepted = null,
+            ActorAdmissionDeadline deadline = default)
+        {
+            deadline.ThrowIfExpired(cancellationToken);
+            var result = TryTell(actorType, actorId, message, CancellationToken.None);
+            if (result == ActorTellResult.Accepted) onAccepted?.Invoke();
+            return result;
+        }
 
         public ValueTask<object?> AskExactAsync(
             Type actorType,
@@ -1278,8 +1285,12 @@ public sealed partial class HotfixActorClusterHandlerTests
             ActorActivationId activationId,
             Func<IActor, CancellationToken, ValueTask<object?>> message,
             CancellationToken cancellationToken = default,
-            Action? onAccepted = null) =>
-            AskAsync(actorType, actorId, message, cancellationToken, onAccepted);
+            Action? onAccepted = null,
+            ActorAdmissionDeadline deadline = default)
+        {
+            deadline.ThrowIfExpired(cancellationToken);
+            return AskAsync(actorType, actorId, message, cancellationToken, onAccepted);
+        }
 
         public Type? LastActorType { get; private set; }
 

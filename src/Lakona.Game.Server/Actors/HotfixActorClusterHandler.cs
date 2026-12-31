@@ -120,13 +120,21 @@ internal sealed class HotfixActorClusterHandler
 
         using (lifetime)
         {
-            await HandleActorRpcWithinLifetimeAsync(
-                    wireRequest,
-                    tell,
+            try
+            {
+                await HandleActorRpcWithinLifetimeAsync(
+                        wireRequest, tell, response, lifetime, admission)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (tell && !admission.WasAccepted
+                && !cancellationToken.IsCancellationRequested && lifetime.IsExpired)
+            {
+                ClusterActorWireCodec.WriteReply(
                     response,
-                    lifetime.Token,
-                    admission)
-                .ConfigureAwait(false);
+                    RemoteActorStatus.Expired,
+                    "Remote Actor tell expired before mailbox acceptance.",
+                    RemoteActorRetrySafety.DefinitelyNotExecuted);
+            }
         }
     }
 
@@ -134,9 +142,10 @@ internal sealed class HotfixActorClusterHandler
         ClusterActorWireRequest wireRequest,
         bool tell,
         IBufferWriter<byte> response,
-        CancellationToken cancellationToken,
+        ClusterInvocationLifetime lifetime,
         ActorWorkAdmission admission)
     {
+        var cancellationToken = lifetime.Token;
         var header = wireRequest.Header;
 
         var actorId = ActorId.From(header.ActorId);
@@ -226,12 +235,17 @@ internal sealed class HotfixActorClusterHandler
             ActorTellResult accepted;
             try
             {
+                lifetime.Deadline.ThrowIfExpired(cancellationToken);
                 accepted = _runtime.TryTellExact(
                     descriptor.ActorType,
                     actorId,
                     wireRequest.TargetProof.ActivationId,
                     CreateTellCallback(accessor, header.MethodId, request, admission),
-                    CancellationToken.None);
+                    cancellationToken, admission.Accept, lifetime.Deadline);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || lifetime.IsExpired)
+            {
+                throw;
             }
             catch
             {
@@ -243,8 +257,6 @@ internal sealed class HotfixActorClusterHandler
                 lease.Dispose();
             }
 
-            if (accepted == ActorTellResult.Accepted) admission.Accept();
-
             ClusterActorWireCodec.WriteReply(response, MapTellStatus(accepted));
             return;
         }
@@ -254,6 +266,7 @@ internal sealed class HotfixActorClusterHandler
             object? result;
             try
             {
+                lifetime.Deadline.ThrowIfExpired(cancellationToken);
                 result = await _runtime.AskExactAsync(
                         descriptor.ActorType,
                         actorId,
@@ -277,7 +290,7 @@ internal sealed class HotfixActorClusterHandler
                             finally { admission.Complete(); }
                         },
                         cancellationToken,
-                        admission.Accept)
+                        admission.Accept, lifetime.Deadline)
                     .ConfigureAwait(false);
             }
             catch (ActorCallException exception)
@@ -291,7 +304,8 @@ internal sealed class HotfixActorClusterHandler
                         : RemoteActorRetrySafety.Indeterminate);
                 return;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested
+                || (!admission.WasAccepted && lifetime.IsExpired))
             {
                 throw;
             }

@@ -6,6 +6,12 @@ internal sealed class ManualDeadlineTimeProvider : TimeProvider
 {
     private readonly TaskCompletionSource timerScheduled = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ManualTimer? timer;
+    private long timestamp;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => Interlocked.Read(ref timestamp);
+
+    public void AdvanceWithoutFiring(TimeSpan elapsed) => Interlocked.Add(ref timestamp, elapsed.Ticks);
 
     public Task TimerScheduled => timerScheduled.Task;
 

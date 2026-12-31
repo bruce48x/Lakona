@@ -7,7 +7,9 @@ internal interface IActorActivationDispatcher
         ActorId actorId,
         ActorActivationId activationId,
         Func<IActor, CancellationToken, ValueTask> message,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Action? onAccepted = null,
+        ActorAdmissionDeadline deadline = default);
 
     ValueTask<object?> AskExactAsync(
         Type actorType,
@@ -15,5 +17,6 @@ internal interface IActorActivationDispatcher
         ActorActivationId activationId,
         Func<IActor, CancellationToken, ValueTask<object?>> message,
         CancellationToken cancellationToken = default,
-        Action? onAccepted = null);
+        Action? onAccepted = null,
+        ActorAdmissionDeadline deadline = default);
 }
