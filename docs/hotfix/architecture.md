@@ -423,5 +423,9 @@ Initial activation starts the
 constructor dependency graph before consumers. Reload validates the fixed set,
 State binding and recorded order without rerunning hooks. Final shutdown waits
 for managed generation leases, runs latest-version Stop in recorded reverse
-order, then retires provider resources. Root State is disposed last. Components
-have no mailbox or background-task support; timer work stays in Actor + Behavior.
+order, then retires provider resources. Root State is disposed last.
+Concurrent manager shutdown and disposal calls wait for the same cleanup and
+share its result. The first caller supplies the component shutdown deadline.
+A later canceled caller still joins cleanup. Disposal after completion is
+idempotent, including after a reported failure. Components have no mailbox or
+background-task support. Timer work stays in Actor + Behavior.

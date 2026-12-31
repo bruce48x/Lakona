@@ -1,5 +1,6 @@
 using System.Reflection;
 using Lakona.Game.Server.Actors;
+using Lakona.Game.Server.Hosting;
 using Lakona.Game.Server.Hotfix.Abstractions;
 using Lakona.Game.Server.Hotfix.Dispatch;
 using Lakona.Game.Server.Hotfix.Loading;
@@ -68,6 +69,62 @@ public sealed class HotfixComponentLifecycleTests
         }
         finally { fixture.Dispose(); }
         Assert.Equal(1, resource.Disposals);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Concurrent_disposal_joins_the_host_stop_and_observes_the_same_outcome(bool fail)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new Fixture();
+        var state = fixture.Root.GetRequiredService<ComponentProbeState>();
+        await using var manager = fixture.Manager;
+        fixture.Write("one");
+        Assert.True((await manager.ReloadAsync(token)).Succeeded);
+        var first = ((IHotfixRuntimeAccessor)manager).Current;
+        using var lease = await Task.Run(() => first.AcquireLease(), token);
+        fixture.Write("two", failStop: fail);
+        Assert.True((await manager.ReloadAsync(token)).Succeeded);
+
+        await using var root = new ServiceCollection()
+            .AddSingleton<IHotfixManager>(_ => manager).BuildServiceProvider();
+        var host = new InitialHotfixLifecycleParticipant(root);
+        var stopping = host.StopAsync(token);
+        var releaseRoot = root.DisposeAsync().AsTask();
+        var releaseManager = manager.DisposeAsync().AsTask();
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        var lateStop = manager.StopAsync(canceled.Token).AsTask();
+        var waiters = new[] { stopping, releaseRoot, releaseManager, lateStop };
+        try
+        {
+            Assert.All(waiters, task => Assert.False(task.IsCompleted));
+            Assert.Same(releaseManager, lateStop);
+            Assert.Equal(["start:one"], state.Events);
+            Assert.Equal(0, state.Disposals);
+        }
+        finally { lease.Dispose(); }
+
+        AggregateException? expected = null;
+        foreach (var waiter in waiters)
+        {
+            var joined = waiter.WaitAsync(TimeSpan.FromSeconds(5), token);
+            if (!fail) await joined;
+            else
+            {
+                var error = await Assert.ThrowsAsync<AggregateException>(() => joined);
+                Assert.Contains("stop failed", error.ToString());
+                expected ??= error;
+                Assert.Same(expected, error);
+            }
+        }
+        await manager.DisposeAsync();
+        manager.Dispose();
+        Assert.Equal(["start:one", "stop:two"], state.Events);
+        Assert.Equal(0, state.Disposals);
+        await fixture.Root.DisposeAsync();
+        Assert.Equal(1, state.Disposals);
     }
 
     [Fact]

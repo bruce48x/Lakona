@@ -386,12 +386,40 @@ public sealed class HotfixCleanupTests
         }
     }
 
+    [Fact]
+    public async Task All_current_shutdown_waiters_observe_the_same_provider_failure_once()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var manager = new HotfixManager(new CurrentDirectoryHotfixAssemblySource(Path.GetTempPath(), "unused.dll"));
+        var provider = new DeferredProvider();
+        var result = await manager.PublishCandidateAsync(Runtime("active", provider), Snapshot("active"), token);
+        Assert.True(result.Succeeded);
+        var owner = manager.DisposeAsync().AsTask();
+        var follower = manager.StopAsync(token).AsTask();
+        try
+        {
+            Assert.False(owner.IsCompleted);
+            Assert.Same(owner, follower);
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => manager.ReloadAsync(token).AsTask());
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => manager.ValidateAsync(token).AsTask());
+        }
+        finally { provider.Release.TrySetResult(); }
+
+        var first = await Assert.ThrowsAsync<AggregateException>(() => owner.WaitAsync(TimeSpan.FromSeconds(5), token));
+        Assert.Contains("ASYNC_CLEANUP_FAILURE", first.ToString());
+        Assert.Same(first, await Assert.ThrowsAsync<AggregateException>(() => follower));
+        await manager.DisposeAsync();
+        Assert.Equal(1, provider.Disposals);
+    }
+
     private sealed class DeferredProvider : IServiceProvider, IAsyncDisposable
     {
+        public int Disposals;
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public object? GetService(Type serviceType) => null;
         public async ValueTask DisposeAsync()
         {
+            Disposals++;
             await Release.Task;
             throw new InvalidOperationException("ASYNC_CLEANUP_FAILURE");
         }

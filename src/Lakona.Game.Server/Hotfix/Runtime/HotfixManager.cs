@@ -32,7 +32,7 @@ public sealed partial class HotfixManager
     private readonly List<Task> _retirementTasks = [];
     private readonly HotfixComponentLifecycle _components = new();
     private int _stopping;
-    private int _disposeState;
+    private Task? _shutdown;
     private long _nextVersion;
     private HotfixPublicationState _publication = HotfixPublicationState.Empty;
 
@@ -116,12 +116,12 @@ public sealed partial class HotfixManager
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _shutdown) is not null, this);
 
         await _reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _shutdown) is not null, this);
             return await LoadCoreAsync(source, publish: false, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -159,7 +159,7 @@ public sealed partial class HotfixManager
     private void ThrowIfStopping()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _stopping) != 0, this);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _shutdown) is not null, this);
     }
 
     private async ValueTask<HotfixReloadResult> ReloadCoreAsync(string? expectedVersion, CancellationToken token)
@@ -382,13 +382,41 @@ public sealed partial class HotfixManager
 
     public ValueTask DisposeAsync() => StopAsync(CancellationToken.None);
 
-    internal async ValueTask StopAsync(CancellationToken cancellationToken)
+    internal ValueTask StopAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref _disposeState, 1) != 0)
-        {
-            return;
-        }
+        if (Volatile.Read(ref _shutdown) is { } stopping) return JoinShutdown(stopping);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (Interlocked.CompareExchange(ref _shutdown, completion.Task, null) is { } concurrent)
+            return JoinShutdown(concurrent);
 
+        // Publish the join point before invoking any callback. Only the first
+        // caller supplies the component stop budget; all owners await cleanup.
+        _ = CompleteShutdownAsync(completion, cancellationToken);
+        return new ValueTask(completion.Task);
+    }
+
+    private static ValueTask JoinShutdown(Task shutdown) =>
+        shutdown.IsCompleted ? ValueTask.CompletedTask : new ValueTask(shutdown);
+
+    private async Task CompleteShutdownAsync(TaskCompletionSource completion, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+            completion.SetResult();
+        }
+        catch (OperationCanceledException canceled) { completion.SetCanceled(canceled.CancellationToken); }
+        catch (Exception failure) { completion.SetException(failure); }
+        finally
+        {
+            // Do not retain generation exceptions through the manager. Concurrent
+            // waiters already own the original task. Later disposal is idempotent.
+            Volatile.Write(ref _shutdown, Task.CompletedTask);
+        }
+    }
+
+    private async Task StopCoreAsync(CancellationToken cancellationToken)
+    {
         await _reloadLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
