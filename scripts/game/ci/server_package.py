@@ -20,6 +20,10 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
+# A non-default value exposes a host or packager silently falling back to the template tag.
+BUILD_TAG = "PackageSmoke17"
+
+
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise RuntimeError(message)
@@ -112,6 +116,7 @@ def verify_version(folder: Path, version: str) -> None:
     require((folder / "READY").is_file(), f"Missing READY in {folder}")
     manifest = load(folder / "hotfix.json")
     require(manifest["version"] == version, "Installed version differs from its manifest")
+    require(manifest["buildTag"] == BUILD_TAG, f"Incorrect build tag in Hotfix version {version}")
     entries = {}
     for line in (folder / "checksums.sha256").read_text(encoding="utf-8-sig").splitlines():
         digest, name = line.split(maxsplit=1)
@@ -176,6 +181,7 @@ def boot(root: Path, project: Path, env: dict, label: str, version: str,
         code, body = get(admin, "hotfix/status")
         require(code == 200, f"Status endpoint returned {code}")
         status = {key.lower(): value for key, value in json.loads(body).items()}
+        require(status["buildtag"] == BUILD_TAG, f"Running host reports an unexpected tag: {status}")
         require(status["debugwatcher"].lower() == "off", "Development watcher enabled in full package")
         require(status["currentpointerversion"] == status["loadedversion"] == version,
                 f"Expected installed version {version}, got {status}")
@@ -247,6 +253,12 @@ def main() -> None:
     project = work / "Arena"
     run([tool, "new", "--name", project.name, "--output", work, "--client-engine", "console",
          "--transport", "tcp", "--serializer", "memorypack"], work, env, work / "scaffold.log")
+    props = project / "Server/BuildTag.props"
+    document = ET.parse(props)
+    tag, = document.findall("./PropertyGroup/LakonaBuildTag")
+    tag.text = BUILD_TAG
+    document.write(props, encoding="utf-8")
+    expected_props = props.read_bytes()
     original = project / "Server/App/appsettings.json"
     before = original.read_bytes()
     require(load(original)["Lakona"]["Hotfix"]["DebugWatcher"] == "On", "Missing development watcher")
@@ -261,6 +273,7 @@ def main() -> None:
             require(bool(mode & 0o100), "Missing apphost execute bit")
             (root / "Server.App").chmod(mode & 0o777)
     manifest = load(root / "lakona-server.json")
+    require(manifest["buildTag"] == BUILD_TAG, "Unexpected build tag in server manifest")
     initial = manifest["initialHotfixVersion"]
     require(manifest["toolVersion"].split("+")[0] == version, "The packaged Tool version was not used")
     require((root / "hotfix/current.txt").read_text().strip() == initial, "Incorrect initial pointer")
@@ -269,6 +282,7 @@ def main() -> None:
         project, env, work / "build-client.log")
     verify_candidates(cache, feed)
     update = install_concurrently(tool, project, root, env)
+    require(props.read_bytes() == expected_props, "Packaging modified the selected build tag")
     boot(root, project, env, "initial", initial, activate=(tool, update))
     boot(root, project, env, "restart", update)
     print("Full package validation passed.", flush=True)
