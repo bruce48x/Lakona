@@ -357,6 +357,21 @@ or the prepared output.
 pwsh -NoProfile -File scripts/git/version-guard.ps1 -Prepare
 ```
 
+Each preparation builds in a private staging directory. The executable
+must report the build ID embedded during this preparation, the expected
+protocol and both supported scopes. After rechecking the inputs and
+outputs, the script moves the verified directory to `versions/<build-id>`
+and atomically replaces `current.json`. A concurrent preparation fails
+with a lock diagnostic. Retry after the first writer exits.
+
+Each check reads the pointer once and runs that immutable version.
+A failed preparation preserves the previous pointer. If its inputs are
+stale, checks stay blocked until preparation succeeds. After upgrading
+from the old `prepared.json` layout, run `-Prepare` once. No old executable
+is adopted. Old versions and interrupted staging directories are safe to
+remove when no check or preparation is running. Keep the current version
+or prepare again after cleaning `artifacts/version-guard`.
+
 The pre-commit entry point is `scripts/check-release-version-guards.ps1`.
 The manual package entry point is `scripts/nuget/check-package-version-graph.ps1`.
 They validate source and output fingerprints and require a complete result

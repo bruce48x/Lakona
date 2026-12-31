@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Lakona.VersionGuard.PackageVersions;
 
@@ -5,11 +6,25 @@ namespace Lakona.VersionGuard;
 
 internal static class Program
 {
+    private const int Protocol = 1;
+    private static readonly string[] Scopes = ["packages", "hub"];
+    private static readonly string? BuildId = typeof(Program).Assembly
+        .GetCustomAttributes<AssemblyMetadataAttribute>()
+        .SingleOrDefault(attribute => attribute.Key == "LakonaGuardBuildId")?.Value;
+
     public static int Main(string[] args)
     {
         try
         {
-            if (args.Length < 3 || args[1] is not ("packages" or "hub" or "all"))
+            if (args is ["--self-check"])
+            {
+                if (!Guid.TryParseExact(BuildId, "N", out _))
+                    throw new InvalidOperationException("This build has no preparation identity.");
+                Console.WriteLine(JsonSerializer.Serialize(new { Protocol, BuildId, Scopes }));
+                return 0;
+            }
+
+            if (args.Length < 3 || (args[1] != "all" && !Scopes.Contains(args[1])))
                 throw new ArgumentException("Expected repository, guard scope and comparison mode.");
 
             var repository = new GitRepositoryReader(args[0]);
@@ -28,7 +43,7 @@ internal static class Program
             if (args[1] is "all" or "hub")
                 results.Add(ReleaseVersionGuard.Hub(comparison));
 
-            Console.WriteLine(JsonSerializer.Serialize(new { Protocol = 1, Mode = args[2], Checks = results }));
+            Console.WriteLine(JsonSerializer.Serialize(new { Protocol, BuildId, Mode = args[2], Checks = results }));
             return results.All(result => result.Succeeded) ? 0 : 1;
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or

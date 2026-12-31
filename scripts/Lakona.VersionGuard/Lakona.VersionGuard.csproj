@@ -8,6 +8,7 @@
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="LakonaGuardBuildId" Value="$(LakonaGuardBuildId)" Condition="'$(LakonaGuardBuildId)' != ''" />
     <InternalsVisibleTo Include="Lakona.RepositoryGuards.Tests" />
   </ItemGroup>
 </Project>

@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests.GitHooks;
 
-public sealed class VersionGuardCommandTests
+public sealed partial class VersionGuardCommandTests
 {
     private const string Check = "scripts/check-release-version-guards.ps1";
     private const string Graph = "scripts/nuget/check-package-version-graph.ps1";
@@ -58,7 +58,7 @@ public sealed class VersionGuardCommandTests
         Assert.Equal(2, skipped.ExitCode);
         Assert.Contains("no result", skipped.StandardError);
 
-        var runtime = "artifacts/version-guard/bin/Lakona.VersionGuard/release/Lakona.VersionGuard.runtimeconfig.json";
+        var runtime = $"{CurrentDirectory(repository)}/Lakona.VersionGuard.runtimeconfig.json";
         var original = File.ReadAllText(Path.Combine(repository.Root, runtime));
         repository.WriteFile(runtime, "{}");
         Assert.Equal(2, Run(repository, Graph).ExitCode);
