@@ -1,3 +1,5 @@
+using Lakona.Game.Web;
+
 namespace Lakona.ProjectSystem;
 
 // Shared publication boundary for client additions and regenerating existing Web SDKs.
@@ -6,6 +8,7 @@ internal sealed class ClientFileTransaction(string root)
     internal Dictionary<string, string?> Inputs { get; } = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     internal Dictionary<string, string> Changes { get; } = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
+    private readonly Dictionary<string, ProjectTextFile> originals = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     internal void CheckRecovery()
     {
         if (Directory.EnumerateDirectories(root, ".client-add-*").Any(dir => File.Exists(Path.Combine(dir, "recover.txt"))))
@@ -19,7 +22,16 @@ internal sealed class ClientFileTransaction(string root)
         var file = new FileInfo(path);
         if (Directory.Exists(path)) throw new IOException($"Expected file, found directory: {path}");
         if (file.Exists && file.Length > limit) throw new InvalidOperationException($"File too large: {path}");
-        return Inputs[path] = file.Exists ? File.ReadAllText(path) : null;
+        try
+        {
+            var original = new ProjectTextFile(file.Exists ? File.ReadAllBytes(path) : null);
+            originals.Add(path, original);
+            return Inputs[path] = original.Text;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or System.Text.DecoderFallbackException)
+        {
+            throw new IOException($"Unsupported or invalid text encoding: {path}", ex);
+        }
     }
 
     internal void CheckPath(string path)
@@ -34,13 +46,15 @@ internal sealed class ClientFileTransaction(string root)
 
     internal void Validate()
     {
-        foreach (var (path, prior) in Inputs)
+        foreach (var (path, original) in originals)
         {
             CheckPath(path);
-            if (prior != (File.Exists(path) ? File.ReadAllText(path) : null))
+            if (original.Bytes == null ? File.Exists(path) || Directory.Exists(path) : !FileChange.Matches(path, original.Bytes))
                 throw new IOException($"Project changed after preview. Review again: {path}");
         }
     }
+
+    internal byte[] Encode(string path, string text) => originals[path].Encode(path, text);
 
     internal void Publish(string stage, CancellationToken token, string? clientPath = null)
     {
@@ -56,7 +70,7 @@ internal sealed class ClientFileTransaction(string root)
             {
                 token.ThrowIfCancellationRequested();
                 var file = Path.Combine(stage, $"change-{written.Count}");
-                File.WriteAllText(file, content);
+                File.WriteAllBytes(file, Encode(path, content));
                 var backup = Inputs[path] == null ? null : file + ".bak";
                 File.AppendAllText(journal, $"{backup ?? "new"} -> {path}\n");
                 if (backup != null) File.Replace(file, path, backup);

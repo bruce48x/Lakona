@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Lakona.Game.Web\Publishing\*.cs" Link="Publishing\%(Filename)%(Extension)" />
     <EmbeddedResource Include="Generation\Rendering\Client\TemplateAssets\NuGetForUnity.4.5.0.zip" LogicalName="Lakona.ProjectSystem.Generation.Rendering.Client.TemplateAssets.NuGetForUnity.4.5.0.zip" />
     <EmbeddedResource Include="Generation\Rendering\Server\Lakona.Hotfix.targets" LogicalName="Lakona.Hotfix.targets" />
     <EmbeddedResource Include="Generation\Rendering\Client\Web\*" WithCulture="false" LogicalName="Lakona.Web.%(Filename)%(Extension)" />
