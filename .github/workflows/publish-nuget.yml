@@ -70,6 +70,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
       - name: Resolve release scope
         id: release_scope
         shell: bash
@@ -97,37 +102,20 @@ jobs:
               hub_required=true
             fi
           elif [[ "$EVENT_NAME" == "push" ]]; then
-            changed_paths="$(mktemp)"
-            if [[ -n "$BEFORE_SHA" && ! "$BEFORE_SHA" =~ ^0+$ ]] &&
-               git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-              git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" > "$changed_paths"
-            else
-              git diff-tree --no-commit-id --name-only -r "$HEAD_SHA" > "$changed_paths"
-            fi
-
-            while IFS= read -r path; do
-              case "$path" in
-                skills/*|src/*|Directory.Build.props|Directory.Build.targets|global.json)
-                  nuget_required=true
-                  ;;
-              esac
-              case "$path" in
-                skills/*|src/Lakona.Hub/*|src/Lakona.Hub.Installation/*|src/Lakona.Hub.Updater/*|src/Lakona.Hub.Setup/*|src/Lakona.ProjectSystem/*|scripts/hub/*|Directory.Build.props|Directory.Build.targets|global.json|.github/workflows/publish-nuget.yml|.github/workflows/publish-hub.yml)
-                  hub_required=true
-                  nuget_required=true
-                  ;;
-              esac
-            done < "$changed_paths"
-            rm -f "$changed_paths"
+            guard=scripts/Lakona.VersionGuard/Lakona.VersionGuard.csproj
+            dotnet build "$guard" -c Release --artifacts-path artifacts/release-scope
+            scope=$(dotnet run --project "$guard" -c Release --artifacts-path artifacts/release-scope \
+              --no-build -- --release-scope "$PWD" "$BEFORE_SHA" "$HEAD_SHA")
+            case "$scope" in
+              none) ;;
+              nuget) nuget_required=true ;;
+              all) nuget_required=true; hub_required=true ;;
+              *) echo "::error::Invalid release scope."; exit 1 ;;
+            esac
           fi
 
           echo "nuget_required=$nuget_required" >> "$GITHUB_OUTPUT"
           echo "hub_required=$hub_required" >> "$GITHUB_OUTPUT"
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 10.0.x
 
       - name: Inspect workspace
         run: |

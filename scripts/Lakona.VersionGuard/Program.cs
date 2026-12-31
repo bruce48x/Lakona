@@ -24,6 +24,12 @@ internal static class Program
                 return 0;
             }
 
+            if (args is ["--release-scope", var root, var before, var after])
+            {
+                Console.Write(ReleaseScope.Resolve(new GitRepositoryReader(root), before, after));
+                return 0;
+            }
+
             if (args.Length < 3 || (args[1] != "all" && !Scopes.Contains(args[1])))
                 throw new ArgumentException("Expected repository, guard scope and comparison mode.");
 
