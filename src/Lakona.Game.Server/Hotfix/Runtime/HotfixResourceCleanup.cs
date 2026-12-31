@@ -29,5 +29,5 @@ internal static class HotfixResourceCleanup
     }
 
     internal static Exception Failure(string owner, Exception exception) =>
-        new InvalidOperationException($"Hotfix cleanup failed for {owner}: {exception.Message}", exception);
+        new InvalidOperationException($"Hotfix cleanup failed for {owner}: {HotfixDiagnostics.Message(exception)}", exception);
 }

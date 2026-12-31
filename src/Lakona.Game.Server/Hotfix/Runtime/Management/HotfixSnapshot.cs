@@ -47,7 +47,7 @@ public sealed record HotfixSnapshot
         this with
         {
             LastReloadStatus = status,
-            LastFailureMessage = failure?.Message,
+            LastFailureMessage = failure is null ? null : HotfixDiagnostics.Message(failure),
             LastFailureExceptionType = failure?.GetType().FullName
         };
 }

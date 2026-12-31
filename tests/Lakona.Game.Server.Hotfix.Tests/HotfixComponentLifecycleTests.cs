@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 [assembly: AssemblyMetadata("LakonaProjectRole", "ServerApp")]
@@ -67,6 +68,33 @@ public sealed class HotfixComponentLifecycleTests
         }
         finally { fixture.Dispose(); }
         Assert.Equal(1, resource.Disposals);
+    }
+
+    [Fact]
+    public async Task Retirement_logger_failure_cannot_skip_the_latest_component_stop()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var logger = new ThrowingHotfixLogger
+        {
+            ShouldFail = message => message.Contains("generation unloaded", StringComparison.Ordinal)
+        };
+        using var fixture = new Fixture(configure: services => services.AddLogging(b => b.AddProvider(logger)));
+        var state = fixture.Root.GetRequiredService<ComponentProbeState>();
+        await using var manager = fixture.Manager;
+        fixture.Write("old");
+        Assert.True((await manager.ReloadAsync(token)).Succeeded);
+        var previous = ((IHotfixRuntimeAccessor)manager).Current;
+        using var held = await Task.Run(() => previous.AcquireLease(), token);
+        fixture.Write("latest");
+        Assert.Equal(HotfixReloadStatus.Succeeded, (await manager.ReloadAsync(token)).Status);
+        Assert.Equal(["start:old"], state.Events);
+        var stop = manager.DisposeAsync().AsTask();
+        Assert.False(stop.IsCompleted);
+        held.Dispose();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.Equal(["start:old", "stop:latest"], state.Events);
+        Assert.Equal(2, logger.Failures);
+        Assert.Throws<ObjectDisposedException>(() => previous.AcquireLease());
     }
 
     [Fact]

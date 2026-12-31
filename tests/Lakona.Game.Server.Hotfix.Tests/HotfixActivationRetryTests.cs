@@ -11,7 +11,7 @@ using Xunit;
 
 namespace Lakona.Game.Server.Hotfix.Tests;
 
-public sealed class HotfixActivationRetryTests
+public sealed partial class HotfixActivationRetryTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 

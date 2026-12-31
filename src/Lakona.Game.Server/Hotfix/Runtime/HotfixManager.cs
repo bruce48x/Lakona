@@ -10,7 +10,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using System.Reflection;
 using Lakona.Game.Server.Hosting;
-using Lakona.Game.Server.Observability;
 
 namespace Lakona.Game.Server.Hotfix;
 
@@ -29,7 +28,7 @@ public sealed class HotfixManager
     private readonly HotfixApplicationContract? _application;
     private readonly IReadOnlyList<Type> _requiredServiceContracts;
     private readonly IServiceProvider? _rootServices;
-    private readonly ILogger? _logger;
+    private readonly HotfixDiagnostics _diagnostics;
     private readonly IReadOnlyList<IHotfixRuntimePublicationParticipant> _publicationParticipants;
     private readonly Func<HotfixDispatchTable> _dispatchTableProvider;
     private readonly SemaphoreSlim _reloadLock = new(1, 1);
@@ -55,7 +54,7 @@ public sealed class HotfixManager
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _rootServices = rootServices;
-        _logger = rootServices?.GetService<ILoggerFactory>()?.CreateLogger(LoggerCategory);
+        _diagnostics = new(rootServices?.GetService<ILoggerFactory>()?.CreateLogger(LoggerCategory), GetBuildTag);
         _hostAssemblyNames = (hostAssemblyNames ?? Array.Empty<string>())
             .Where(static name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.Ordinal)
@@ -170,7 +169,7 @@ public sealed class HotfixManager
     {
         var result = await LoadCoreAsync(_source, publish: true, token, expectedVersion).ConfigureAwait(false);
         if (result.Succeeded) result = NotifyReloaded(result);
-        DiagnosticSink.Write(() => LogReloadResult(result));
+        _diagnostics.Reload(result);
         return result;
     }
 
@@ -197,7 +196,7 @@ public sealed class HotfixManager
             pendingContext = null;
             var failures = await HotfixResourceCleanup.RunAsync(tableToDispose, providerToDispose, contextToUnload).ConfigureAwait(false);
             cleanupFailures.AddRange(failures);
-            LogResourceCleanupResult(failures, "candidate", resolved?.Version, resolved?.AssemblyPath);
+            _diagnostics.Cleanup(failures, "candidate", resolved?.Version, resolved?.AssemblyPath);
         }
         try
         {
@@ -308,7 +307,7 @@ public sealed class HotfixManager
             Volatile.Write(ref _publication, published.WithSnapshot(warning));
             return new HotfixReloadResult(HotfixReloadStatus.SucceededWithWarnings, warning,
                 resolved?.Version, resolved?.AssemblyPath,
-                [.. dependencyWarnings, $"Hotfix post-publication cleanup failed: {error.GetType().Name}: {error.Message}"]);
+                [.. dependencyWarnings, $"Hotfix post-publication cleanup failed: {error.GetType().Name}: {HotfixDiagnostics.Message(error)}"]);
         }
         catch (OperationCanceledException cancellationException)
         {
@@ -325,7 +324,7 @@ public sealed class HotfixManager
                 ex,
                 resolved?.Version,
                 resolved?.AssemblyPath,
-                [ex.Message, .. dependencyWarnings, .. cleanupFailures.Select(static failure => failure.Message)],
+                [HotfixDiagnostics.Message(ex), .. dependencyWarnings, .. cleanupFailures.Select(static failure => HotfixDiagnostics.Message(failure))],
                 recordAttempt: publish);
         }
     }
@@ -364,7 +363,7 @@ public sealed class HotfixManager
             {
                 // Publication is complete; even observer cancellation cannot undo it.
                 warnings ??= [];
-                warnings.Add($"Hotfix Reloaded observer {handler.Method.DeclaringType?.FullName}.{handler.Method.Name} failed: {exception.GetType().FullName}: {exception.Message}");
+                warnings.Add($"Hotfix Reloaded observer {handler.Method.DeclaringType?.FullName}.{handler.Method.Name} failed: {exception.GetType().FullName}: {HotfixDiagnostics.Message(exception)}");
             }
         }
 
@@ -497,10 +496,10 @@ public sealed class HotfixManager
                 requestedVersion ?? snapshot.Version,
                 requestedPath ?? snapshot.SourcePath,
                 [
-                    ex.Message,
-                    .. rollbackFailures.Select(static item => item.Message),
+                    HotfixDiagnostics.Message(ex),
+                    .. rollbackFailures.Select(static item => HotfixDiagnostics.Message(item)),
                     .. disposalFailures.Select(static item => item.Diagnostic),
-                    .. resourceFailures.Select(static item => item.Message)
+                    .. resourceFailures.Select(static item => HotfixDiagnostics.Message(item))
                 ],
                 recordAttempt: true);
         }
@@ -642,7 +641,7 @@ public sealed class HotfixManager
             catch (Exception exception)
             {
                 failures.Add(exception);
-                _logger?.LogError(exception, "Hotfix publication rollback failed.");
+                _diagnostics.Rollback(exception);
             }
         }
         return failures;
@@ -668,11 +667,7 @@ public sealed class HotfixManager
                     transaction.GetType().FullName ?? transaction.GetType().Name,
                     exception);
                 failures.Add(failure);
-                _logger?.LogError(
-                    exception,
-                    "Hotfix publication transaction {TransactionType} disposal failed during {PublicationPhase} cleanup.",
-                    failure.TransactionType,
-                    phase);
+                _diagnostics.Disposal(exception, failure.TransactionType, phase);
             }
         }
 
@@ -697,10 +692,7 @@ public sealed class HotfixManager
                     transaction.GetType().FullName ?? transaction.GetType().Name,
                     exception);
                 failures.Add(failure);
-                _logger?.LogError(
-                    exception,
-                    "Hotfix publication transaction {TransactionType} commit failed during published cleanup.",
-                    failure.TransactionType);
+                _diagnostics.Commit(exception, failure.TransactionType);
             }
         }
 
@@ -714,43 +706,7 @@ public sealed class HotfixManager
         Exception Exception)
     {
         public string Diagnostic =>
-            $"Hotfix publication transaction {TransactionType} {Operation} failed during {Phase} cleanup: {Exception.Message}";
-    }
-
-    private void LogReloadResult(HotfixReloadResult result)
-    {
-        if (_logger is null)
-        {
-            return;
-        }
-
-        if (result.Status == HotfixReloadStatus.SucceededWithWarnings)
-        {
-            _logger.LogWarning(
-                "Hotfix reload succeeded with {WarningCount} warning(s) from {HotfixPath}. LakonaBuildTag={LakonaBuildTag}. Version={Version}. Diagnostics={Diagnostics}",
-                result.Diagnostics.Count,
-                result.Current.SourcePath,
-                GetBuildTag(),
-                result.Current.Version,
-                string.Join(Environment.NewLine, result.Diagnostics));
-            return;
-        }
-
-        if (result.Succeeded)
-        {
-            _logger.LogInformation(
-                "Hotfix reload succeeded from {HotfixPath} with {MethodCount} method(s). LakonaBuildTag={LakonaBuildTag}. Version={Version}.",
-                result.Current.SourcePath,
-                result.Current.Methods.Count,
-                GetBuildTag(),
-                result.Current.Version);
-            return;
-        }
-
-        _logger.LogError(
-            "Hotfix reload failed for {HotfixPath}: {ErrorMessage}",
-            result.RequestedPath ?? result.Current.SourcePath ?? "(unresolved)",
-            result.ErrorMessage ?? string.Join(Environment.NewLine, result.Diagnostics));
+            $"Hotfix publication transaction {TransactionType} {Operation} failed during {Phase} cleanup: {HotfixDiagnostics.Message(Exception)}";
     }
 
     private string GetBuildTag()
@@ -775,40 +731,7 @@ public sealed class HotfixManager
         string? sourcePath)
     {
         var failures = await runtime.RetirementCompletion.ConfigureAwait(false);
-        LogResourceCleanupResult(failures, phase, version, sourcePath);
+        _diagnostics.Cleanup(failures, phase, version, sourcePath);
         return failures;
     }
-
-    private void LogResourceCleanupResult(
-        IReadOnlyList<Exception> failures,
-        string phase,
-        string? version,
-        string? sourcePath)
-    {
-        if (_logger is null)
-        {
-            return;
-        }
-
-        if (failures.Count == 0)
-        {
-            _logger.LogInformation(
-                "Hotfix generation unloaded during {Phase}. Version={HotfixVersion}. SourcePath={HotfixPath}.",
-                phase,
-                version ?? "(unknown)",
-                sourcePath ?? "(unresolved)");
-            return;
-        }
-
-        foreach (var failure in failures)
-        {
-            _logger.LogError(
-                failure,
-                "Hotfix resource cleanup failed during {Phase} for version {HotfixVersion}: {CleanupError}",
-                phase,
-                version,
-                failure.Message);
-        }
-    }
-
 }

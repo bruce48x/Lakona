@@ -99,6 +99,11 @@ failures, which are included in the reload warning log. The event payload is
 not rewritten or sent again to report observer failures. Validation and failed
 publication do not raise this event.
 
+Each cleanup log is isolated. A failing provider can lose a diagnostic, but
+commit, reverse-order disposal, retirement and component stop still run.
+If a custom exception throws while formatting its message, the diagnostic
+uses the exception type and records that the message was unavailable.
+
 Candidate cleanup attempts the dispatch table, generation service provider,
 and load-context unload independently. Table-owned modules are disposed in
 reverse activation order even when an earlier disposal throws. Validation
