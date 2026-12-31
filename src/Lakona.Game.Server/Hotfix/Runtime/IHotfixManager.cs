@@ -9,6 +9,9 @@ public interface IHotfixManager
 
     HotfixSnapshot Current { get; }
 
+    /// <summary>True only if reload consumes current.txt from the supplied store.</summary>
+    bool SupportsVersionActivation(string hotfixRoot) => false;
+
     ValueTask<HotfixReloadResult> ValidateAsync(CancellationToken cancellationToken = default);
 
     ValueTask<HotfixReloadResult> ValidateAsync(

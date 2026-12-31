@@ -12,6 +12,8 @@ public sealed class HotfixVersionStore
         _root = string.IsNullOrWhiteSpace(root) ? throw new ArgumentException("Value cannot be empty.", nameof(root)) : root;
     }
 
+    internal string Root => _root;
+
     public async Task<string?> ReadPointerAsync(string fileName, CancellationToken cancellationToken = default)
     {
         var path = SafeRootFile(fileName);
@@ -28,7 +30,14 @@ public sealed class HotfixVersionStore
     {
         Directory.CreateDirectory(_root);
         var path = SafeRootFile(fileName);
-        await File.WriteAllTextAsync(path, version ?? "", cancellationToken).ConfigureAwait(false);
+        var temporary = Path.Combine(_root, $".{fileName}.{Guid.NewGuid():N}");
+        try
+        {
+            await File.WriteAllTextAsync(temporary, version ?? "", cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
     public async Task<HotfixPackageManifest> ReadManifestAsync(string version, CancellationToken cancellationToken = default)

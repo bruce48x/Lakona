@@ -199,6 +199,24 @@ public sealed class HotfixAdminTests
     }
 
     [Fact]
+    public async Task Directory_source_cannot_activate_or_rollback_even_when_configuration_says_off()
+    {
+        using var fixture = HotfixAdminFixture.Create();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Store.WritePointerAsync("current.txt", "old", token);
+        await fixture.Store.WritePointerAsync("previous.txt", "before", token);
+        await using var manager = new HotfixManager(new CurrentDirectoryHotfixAssemblySource(fixture.Root, "dummy.dll"));
+        var admin = new HotfixAdminController(new HotfixAdminOptions(), fixture.Store, manager);
+        var activate = await Assert.ThrowsAsync<HotfixAdminException>(() => admin.ActivateAsync(new("next", null, null), token));
+        var rollback = await Assert.ThrowsAsync<HotfixAdminException>(() => admin.RollbackAsync(token));
+        Assert.Equal("HOTFIX_VERSION_SOURCE_REQUIRED", activate.Diagnostic.Code);
+        Assert.Equal(activate.Diagnostic.Code, rollback.Diagnostic.Code);
+        Assert.Equal("old", await fixture.Store.ReadPointerAsync("current.txt", token));
+        Assert.Equal("before", await fixture.Store.ReadPointerAsync("previous.txt", token));
+        Assert.Equal(0, manager.Current.DispatchTableVersion);
+    }
+
+    [Fact]
     public async Task Status_returns_current_pointer_and_loaded_version()
     {
         using var fixture = HotfixAdminFixture.Create();
@@ -505,6 +523,8 @@ public sealed class HotfixAdminTests
 
     private sealed class RecordingHotfixManager : IHotfixManager
     {
+        public bool SupportsVersionActivation(string hotfixRoot) => true;
+
         private readonly HotfixReloadStatus _reloadStatus;
         private readonly HotfixReloadStatus _validateStatus;
         private readonly Exception? _validateException;

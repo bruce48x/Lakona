@@ -56,6 +56,7 @@ public sealed class HotfixAdminController
         await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            RequireVersionSource(request.Version);
             return await ActivateCoreAsync(request.Version, request.ExpectedCurrentVersion, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -69,6 +70,7 @@ public sealed class HotfixAdminController
         await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            RequireVersionSource(null);
             var previous = await _store.ReadPointerAsync("previous.txt", cancellationToken).ConfigureAwait(false)
                 ?? throw Failure("HOTFIX_NO_PREVIOUS_VERSION", "request", null,
                     "No previous hotfix version is available.", "Install and activate a known-good version explicitly.");
@@ -99,6 +101,14 @@ public sealed class HotfixAdminController
         {
             _operationLock.Release();
         }
+    }
+
+    private void RequireVersionSource(string? candidate)
+    {
+        if (!_manager.SupportsVersionActivation(_store.Root))
+            throw Failure("HOTFIX_VERSION_SOURCE_REQUIRED", "request", candidate,
+                "This host does not load versions from this store's current.txt.",
+                "Reload the development directory or start a version-backed host before activation or rollback.");
     }
 
     private async Task<HotfixStatusResponse> ActivateCoreAsync(
@@ -152,6 +162,7 @@ public sealed class HotfixAdminController
             throw ResultFailure(validation, "validation", version);
         }
 
+        var generation = _manager.Current.DispatchTableVersion;
         try
         {
             if (changesVersion)
@@ -170,7 +181,9 @@ public sealed class HotfixAdminController
         }
         catch
         {
-            if (changesVersion)
+            var observed = _manager.Current;
+            var published = observed.DispatchTableVersion != generation && observed.Version == version;
+            if (changesVersion && !published)
             {
                 await _store.WritePointerAsync("current.txt", oldCurrent, CancellationToken.None).ConfigureAwait(false);
                 await _store.WritePointerAsync("previous.txt", oldPrevious, CancellationToken.None).ConfigureAwait(false);

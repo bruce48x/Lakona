@@ -6,6 +6,11 @@ public sealed class VersionPointerHotfixAssemblySource : IHotfixAssemblySource
     private readonly string _pointerFileName;
     private readonly string _assemblyFileName;
 
+    internal bool Uses(string directory) => _pointerFileName == "current.txt" &&
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)).Equals(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(_rootDirectory)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
     public VersionPointerHotfixAssemblySource(string rootDirectory, string pointerFileName, string assemblyFileName)
     {
         _rootDirectory = rootDirectory ?? throw new ArgumentNullException(nameof(rootDirectory));

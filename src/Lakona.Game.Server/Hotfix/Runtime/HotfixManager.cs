@@ -70,6 +70,9 @@ public sealed class HotfixManager
 
     public event EventHandler<HotfixReloadResult>? Reloaded;
 
+    public bool SupportsVersionActivation(string hotfixRoot) =>
+        _source is VersionPointerHotfixAssemblySource pointer && pointer.Uses(hotfixRoot);
+
     public HotfixSnapshot Current => Volatile.Read(ref _publication).Snapshot;
 
     IServiceProvider IHotfixServiceProviderAccessor.Current =>

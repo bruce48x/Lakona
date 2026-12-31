@@ -174,6 +174,15 @@ public sealed class HotfixActivationRetryTests
     }
 
     [Fact]
+    public async Task FaultAfterPublicationKeepsCommittedPointer()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.Manager.AfterReload = () => throw new IOException("observer failed after publication");
+        await Assert.ThrowsAsync<IOException>(() => fixture.Admin.ActivateAsync(new("v2", null, null), Token));
+        await fixture.AssertStateAsync("v2", "v1", "v2");
+    }
+
+    [Fact]
     public async Task CancellationAfterPublicationKeepsNewVersionAndRetryKeepsRollback()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -313,6 +322,7 @@ public sealed class HotfixActivationRetryTests
 
     private sealed class ControlledManager(HotfixManager inner) : IHotfixManager
     {
+        public bool SupportsVersionActivation(string hotfixRoot) => inner.SupportsVersionActivation(hotfixRoot);
         public int Validations { get; private set; }
         public int Reloads { get; private set; }
         public Func<CancellationToken, Task>? BeforeValidation { get; set; }
