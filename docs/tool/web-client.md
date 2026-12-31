@@ -66,6 +66,10 @@ Keep handwritten code in separate files. A failed compilation leaves
 existing SDK files intact. Use the command after cloning a project,
 because the generated files are ignored by Git.
 
+Direct exports roll back
+the file pair together on failure. For static hosting, publish a fresh
+directory and switch traffic after both files are ready.
+
 ## Change a contract
 
 Edit the C# service, notification and DTO definitions in Shared. Implement

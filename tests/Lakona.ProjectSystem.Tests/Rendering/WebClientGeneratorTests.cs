@@ -110,9 +110,9 @@ public sealed class WebClientGeneratorTests
             public enum Token : ulong { Max = ulong.MaxValue }
             public enum Slot : short { Left = -1 }
             """;
-        var source = Assert.Single(Generate(contract).GeneratedSources).SyntaxTree;
+        var sources = Generate(contract).GeneratedSources.Select(s => s.SyntaxTree);
         var syntax = CSharpSyntaxTree.ParseText(contract, cancellationToken: TestContext.Current.CancellationToken);
-        var profile = CSharpCompilation.Create("WebProfile", [syntax, source],
+        var profile = CSharpCompilation.Create("WebProfile", [syntax, .. sources],
             References(), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var stream = new MemoryStream();
         var result = profile.Emit(stream, cancellationToken: TestContext.Current.CancellationToken);
@@ -124,6 +124,7 @@ public sealed class WebClientGeneratorTests
             var assembly = context.LoadFromStream(stream);
             var type = assembly.GetType("Contracts.Message")!;
             var assets = assembly.GetType("Lakona.Game.Web.WebAssets")!;
+            VerifyAssetPublication(assets);
             var options = (JsonSerializerOptions)assets.GetMethod("JsonOptions")!.Invoke(null, null)!;
             const string json = """
                 {
@@ -143,6 +144,42 @@ public sealed class WebClientGeneratorTests
             Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<decimal>("1.01", options));
         }
         finally { context.Unload(); }
+    }
+
+    private static void VerifyAssetPublication(Type assets)
+    {
+        var directory = Directory.CreateTempSubdirectory("Lakona-Direct-Web-");
+        try
+        {
+            var write = assets.GetMethod("WriteTo", [typeof(string)])!.CreateDelegate<Action<string>>();
+            var path = directory.FullName;
+            write(path);
+            var js = Path.Combine(path, "lakona.js");
+            var types = Path.Combine(path, "lakona.d.ts");
+            var oldJs = Game.Web.WebSdkFile.Generated("lakona.js", "old");
+            var oldTypes = Game.Web.WebSdkFile.Generated("lakona.d.ts", "old");
+            var expected = File.ReadAllText(types);
+            var modified = File.GetLastWriteTimeUtc(types);
+            write(path);
+            Assert.Equal(modified, File.GetLastWriteTimeUtc(types));
+            File.WriteAllText(types, oldTypes);
+            File.WriteAllText(js, "handwritten");
+            Assert.Throws<IOException>(() => write(path));
+            Assert.Equal(oldTypes, File.ReadAllText(types));
+            File.WriteAllText(js, oldJs);
+            if (OperatingSystem.IsWindows())
+            {
+                using var hold = File.Open(js, FileMode.Open, FileAccess.Read, FileShare.Read);
+                Assert.ThrowsAny<IOException>(() => write(path));
+                Assert.Equal(oldTypes, File.ReadAllText(types));
+                Assert.Equal(oldJs, File.ReadAllText(js));
+            }
+            write(path);
+            Assert.Equal(expected, File.ReadAllText(types));
+            Assert.NotEqual(oldJs, File.ReadAllText(js));
+            Assert.Equal(2, directory.GetFileSystemInfos().Length);
+        }
+        finally { directory.Delete(true); }
     }
 
     [Fact]
@@ -220,7 +257,7 @@ public sealed class WebClientGeneratorTests
     }
 
     private static string Assets(GeneratorRunResult result) =>
-        string.Join("\n", Assert.Single(result.GeneratedSources).SyntaxTree.GetRoot().DescendantTokens()
+        string.Join("\n", Assert.Single(result.GeneratedSources, s => s.HintName == "LakonaWebAssets.g.cs").SyntaxTree.GetRoot().DescendantTokens()
             .Where(token => token.IsKind(SyntaxKind.StringLiteralToken)).Select(token => token.ValueText));
 
     private static MetadataReference[] References() =>

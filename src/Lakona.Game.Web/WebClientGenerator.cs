@@ -111,6 +111,8 @@ public sealed partial class LakonaRpcSourceGenerator
             .Replace("/*ENUM_CONVERTERS*/", dto.Converters.ToString())
             .Replace("/*DECLARATIONS*/", Quote(declarations))
             .Replace("/*MODULE*/", Quote(js.ToString()));
+        context.AddSource("FilePublication.g.cs", SourceText.From(Read("FilePublication.cs"), Encoding.UTF8));
+        context.AddSource("WebSdkFile.g.cs", SourceText.From(Read("WebSdkFile.cs"), Encoding.UTF8));
         context.AddSource("LakonaWebAssets.g.cs", SourceText.From(source, Encoding.UTF8));
     }
 
