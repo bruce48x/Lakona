@@ -414,10 +414,21 @@ public sealed class RpcServerHost
                     throw new InvalidOperationException($"RPC Session '{connectionId}' is already active.");
                 sessionRegistered = true;
                 lifecycleContext = new RpcSessionLifecycleContext(connectionId, connection.DisplayName);
-                session.Disconnected += ex => disconnectError = ex;
+                session.Disconnected += ex => disconnectError ??= ex;
 
                 await NotifySessionStartedAsync(lifecycleContext, sessionCt).ConfigureAwait(false);
                 await session.RunAsync(sessionCt).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (sessionCt.IsCancellationRequested)
+            {
+                // Cooperative shutdown during initialization has no failure to report.
+            }
+            catch (Exception error)
+            {
+                // ConnectAsync can fail before the receive loop can raise Disconnected.
+                // Capture the cause now so a later disposal error cannot replace it.
+                disconnectError ??= error;
+                _logger.LogError(error, "[{DisplayName}] RPC Session failed.", connection.DisplayName);
             }
             finally
             {

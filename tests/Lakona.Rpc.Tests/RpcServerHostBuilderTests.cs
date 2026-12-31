@@ -101,6 +101,96 @@ public class RpcServerHostBuilderTests
         }
     }
 
+    [Theory]
+    [InlineData("io", false)]
+    [InlineData("io", true)]
+    [InlineData("independent-cancellation", true)]
+    [InlineData("shutdown", false)]
+    public async Task Initialization_reports_the_original_failure_after_transport_and_lease_cleanup(
+        string kind, bool failDispose)
+    {
+        var guard = TimeSpan.FromSeconds(5);
+        Exception? failure = kind switch
+        {
+            "io" => new IOException("connection setup failed"),
+            "independent-cancellation" => new OperationCanceledException("connection setup canceled independently"),
+            _ => null
+        };
+        var transport = new InitializingTransport(failure, failDispose);
+        var lease = new AdmissionLease();
+        var releasesAtDisconnect = 0;
+        var observer = new RecordingSessionLifecycleObserver((_, _) =>
+        {
+            releasesAtDisconnect = lease.DisposeCount;
+            return default;
+        });
+        using var stop = new CancellationTokenSource();
+        var run = RpcServerHostBuilder.Create()
+            .UseSerializer(new JsonRpcSerializer())
+            .UseAcceptor(new QueueConnectionAcceptor(transport, "initializing"))
+            .UseSessionAdmissionGate(new LeaseAdmissionGate(lease))
+            .UseSessionLifecycleObserver(observer)
+            .ConfigureServices(_ => { })
+            .Build().RunAsync(stop.Token).AsTask();
+        try
+        {
+            await transport.Connecting.Task.WaitAsync(guard);
+            Assert.Single(observer.StartedContexts);
+            if (failure is null) stop.Cancel();
+            await transport.Disposing.Task.WaitAsync(guard);
+            Assert.Equal(0, lease.DisposeCount);
+            Assert.Empty(observer.DisconnectedContexts);
+        }
+        finally
+        {
+            transport.Release.TrySetResult();
+            stop.Cancel();
+        }
+
+        await run.WaitAsync(guard);
+        var terminal = Assert.Single(observer.DisconnectedContexts);
+        Assert.Same(failure, terminal.Error);
+        Assert.Same(Assert.Single(observer.StartedContexts), terminal.Context);
+        Assert.Equal(1, releasesAtDisconnect);
+        Assert.Equal(1, transport.Disposals);
+        Assert.Equal(1, lease.DisposeCount);
+        Assert.Equal(0, transport.Receives);
+    }
+
+    private sealed class InitializingTransport(Exception? failure, bool failDispose) : ITransport
+    {
+        public TaskCompletionSource Connecting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Disposing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Disposals;
+        public int Receives;
+        public bool IsConnected => Disposals == 0;
+
+        public async ValueTask ConnectAsync(CancellationToken ct = default)
+        {
+            Connecting.TrySetResult();
+            if (failure is not null) throw failure;
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        }
+
+        public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref Receives);
+            throw new InvalidOperationException("Receive started during initialization.");
+        }
+
+        public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default) =>
+            throw new InvalidOperationException();
+
+        public async ValueTask DisposeAsync()
+        {
+            Interlocked.Increment(ref Disposals);
+            Disposing.TrySetResult();
+            await Release.Task;
+            if (failDispose) throw new IOException("secondary cleanup failure");
+        }
+    }
+
     private sealed class FailingConnectionAcceptor(ITransport transport) : IRpcConnectionAcceptor
     {
         private bool _accepted;

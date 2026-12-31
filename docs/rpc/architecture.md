@@ -227,6 +227,10 @@ Explicitly bound singleton instances remain caller-owned.
 The host returns admission leases and the active slot after Session cleanup.
 The host's terminal observation point is `OnSessionDisconnectedAsync`: its
 contract places it after Session work, transport release and admission release.
+The start notification precedes transport initialization. If initialization
+fails before the receive loop starts, the disconnect observer receives that
+original error even if cleanup also fails. Normal EOF and requested shutdown
+without a prior failure carry no disconnect error.
 
 ### Host shutdown
 
