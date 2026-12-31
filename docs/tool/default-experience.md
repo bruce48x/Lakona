@@ -62,7 +62,9 @@ The preview reads `Lakona:Endpoints` from App's `appsettings.json`.
 Use `--port` to choose among compatible listeners, `--host` to override
 the client address, and `--transport` or `--serializer` to narrow the
 selection. Check service filters, reliable push, environment overrides,
-port availability and container mappings before connecting.
+port availability and container mappings before connecting. Automatic extension
+requires a standard host with unambiguous framework and package references.
+Review conditional references, custom imports and restricted assets manually.
 
 Web uses WebSocket with `web-json-v1`. A native client needs ordinary
 JSON or MemoryPack. With no matching listener the default command creates

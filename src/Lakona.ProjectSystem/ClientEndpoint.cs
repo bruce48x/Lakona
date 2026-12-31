@@ -128,15 +128,16 @@ internal sealed record ClientEndpoint(LakonaTransport Transport, LakonaSerialize
 
         var project = Path.Combine(app, "Server.App.csproj");
         var content = plan.Read(project)!;
-        var packages = XDocument.Parse(content).Descendants("PackageReference")
-            .Select(n => (string?)n.Attribute("Include")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var host = new ServerAppProject(XDocument.Parse(content));
+        host.RequireStandardHost();
         var missing = DependencyPlanner.Create(ProjectTarget.ServerApp, additional).PackageReferences
-            .Where(p => !packages.Contains(p.Id) && (p.Id == "Lakona.Game.Web" ||
-                p.Id.StartsWith("Lakona.Rpc.Transport.") || p.Id.StartsWith("Lakona.Rpc.Serializer."))).ToArray();
+            .Where(p => p.Id == "Lakona.Game.Web" || p.Id.StartsWith("Lakona.Rpc.Transport.") ||
+                p.Id.StartsWith("Lakona.Rpc.Serializer."))
+            .Where(p => host.VersionOf(p.Id) == null).ToArray();
         if (missing.Length > 0)
         {
             var end = content.LastIndexOf("</Project>", StringComparison.Ordinal);
-            if (end < 0 || plan.Project.LakonaVersion != new PackageCatalog().LakonaGameServer) throw ManualSetup(target);
+            if (end < 0 || !content.TrimEnd().EndsWith("</Project>", StringComparison.Ordinal) || plan.Project.LakonaVersion != new PackageCatalog().LakonaGameServer) throw ManualSetup(target);
             plan.Changes[project] = content.Insert(end,
                 $"  <ItemGroup>\n{PackageReferenceRenderer.RenderSdkPackageReferences(missing)}\n  </ItemGroup>\n");
         }

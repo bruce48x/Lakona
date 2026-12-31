@@ -169,13 +169,8 @@ public sealed class LakonaWebSdkGenerator
 
     private static string WebPackageVersion(string project)
     {
-        var reference = XDocument.Load(project).Descendants("PackageReference").FirstOrDefault(element =>
-            string.Equals((string?)element.Attribute("Include"), "Lakona.Game.Web", StringComparison.OrdinalIgnoreCase));
-        if (reference == null) return new PackageCatalog().LakonaGameWeb;
-        var version = ((string?)reference.Attribute("Version") ?? reference.Element("Version")?.Value)?.Trim();
-        if (string.IsNullOrEmpty(version) || version.Contains("$(", StringComparison.Ordinal))
-            throw new LakonaProjectCreationException("Web SDK generation requires a literal Lakona.Game.Web package version.");
-        return version;
+        var host = new ServerAppProject(XDocument.Load(project));
+        return host.VersionOf("Lakona.Game.Web") ?? new PackageCatalog().LakonaGameWeb;
     }
 
     // LakonaProjectRole activates the Web generator. The temporary exporter

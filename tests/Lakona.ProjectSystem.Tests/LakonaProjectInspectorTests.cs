@@ -288,6 +288,32 @@ public sealed class LakonaProjectInspectorTests
         Assert.Throws<IOException>(actual.Files.Validate);
     }
 
+    [Theory]
+    [InlineData("Condition=\"'$(TargetFramework)' == 'net8.0'\"")]
+    [InlineData("ExcludeAssets=\"analyzers\"")]
+    [InlineData("IncludeAssets=\"compile\"")]
+    public void ExtensionRefusesConditionalOrIncompleteWebAssets(string attributes)
+    {
+        using var project = TestProject.Create();
+        project.Write("Client/Client.csproj", "<Project/>");
+        var spec = new global::Lakona.ProjectSystem.Generation.Domain.ProjectSpecFactory().Create(new("Game", null, LakonaClientEngine.Console));
+        var host = new global::Lakona.ProjectSystem.Generation.Planning.GenerationPlanBuilder(project.RootPath);
+        new global::Lakona.ProjectSystem.Generation.Rendering.Server.ServerAppRenderer().AddFiles(spec, host);
+        foreach (var file in host.Build().Files)
+            project.Write(file.RelativePath, file.Content);
+        const string target = "Server/App/Server.App.csproj";
+        var text = File.ReadAllText(Path.Combine(project.RootPath, target));
+        var adder = new LakonaClientAdder();
+        var request = new LakonaClientAddRequest(project.RootPath, "Page", LakonaClientEngine.Web, AddEndpoint: true);
+        Assert.NotEmpty(adder.Plan(request).ChangesOutsideClient);
+        project.Write(target, text.Replace("</Project>",
+            $"<ItemGroup><PackageReference Include=\"Lakona.Game.Web\" Version=\"0.3.1\" {attributes} /></ItemGroup></Project>"));
+        var before = project.Snapshot();
+        var exception = Assert.Throws<InvalidOperationException>(() => adder.Plan(request));
+        Assert.Contains("Lakona.Game.Web", exception.Message);
+        Assert.Equal(before, project.Snapshot());
+    }
+
     private sealed class TestProject : IDisposable
     {
         private TestProject(string rootPath)
