@@ -180,8 +180,10 @@ public sealed class ActorRuntimeTests
         Assert.Equal(new NodeId("local"), existing.Owner);
     }
 
-    [Fact]
-    public async Task RequestDeactivation_destroys_actor_after_successful_turn()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequestDeactivation_destroys_actor_after_successful_turn(bool nested)
     {
         await using var provider = CreateProvider();
         var hosting = provider.GetRequiredService<ActorActivationCatalog>();
@@ -191,7 +193,9 @@ public sealed class ActorRuntimeTests
 
         var reply = await runtime.AskAsync<SelfDeactivatingActor, string>(
             actorId,
-            static (actor, _) => actor.CompleteAsync(),
+            (actor, ct) => nested
+                ? runtime.AskAsync<SelfDeactivatingActor, string>(actorId, static (self, _) => self.CompleteAsync(), ct)
+                : actor.CompleteAsync(),
             TestContext.Current.CancellationToken);
 
         Assert.Equal("completed", reply);
@@ -708,6 +712,82 @@ public sealed class ActorRuntimeTests
             cancellationToken);
 
         Assert.Equal(2, value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_one_child_per_frame_can_modify_the_actor_and_nested_calls_remain_valid(bool fork)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var provider = CreateProvider();
+        var runtime = provider.GetRequiredService<IActorRuntime>();
+        var id = ActorId.From("reentrant/branches");
+        await provider.GetRequiredService<ActorActivationCatalog>().CreateAsync<CounterActor>(id, ct);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var value = await runtime.AskAsync<CounterActor, int>(id, async (actor, _) =>
+        {
+            var first = runtime.TellAsync<CounterActor>(id, async (self, token) =>
+            {
+                await release.Task;
+                await runtime.TellAsync<CounterActor>(id, (nested, inner) => nested.IncrementAsync(inner), token);
+                Assert.Same(actor, self);
+            }, ct).AsTask();
+            Task Increment() => runtime.TellAsync<CounterActor>(id, (self, token) => self.IncrementAsync(token), ct).AsTask();
+            try
+            {
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fork ? Task.Run(Increment, ct) : Increment());
+                Assert.Contains("self-call", error.Message, StringComparison.Ordinal);
+                Assert.Equal(0, actor.Value);
+            }
+            finally { release.TrySetResult(); }
+            await first;
+            await Assert.ThrowsAsync<IOException>(() => runtime.TellAsync<CounterActor>(id,
+                static (_, _) => throw new IOException("self-call failed"), ct).AsTask());
+            await Increment();
+            return actor.Value;
+        }, ct);
+        Assert.Equal(2, value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_accepted_child_holds_the_turn_when_its_parent_exits_early(bool fail)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var provider = CreateProvider();
+        var runtime = provider.GetRequiredService<IActorRuntime>();
+        var id = ActorId.From("reentrant/early-return");
+        await provider.GetRequiredService<ActorActivationCatalog>().CreateAsync<CounterActor>(id, ct);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? child = null;
+        var outer = runtime.TellAsync<CounterActor>(id, (_, _) =>
+        {
+            child = runtime.TellAsync<CounterActor>(id, async (self, token) =>
+            {
+                await release.Task;
+                await self.IncrementAsync(token);
+            }, ct).AsTask();
+            started.TrySetResult();
+            if (fail) throw new IOException("parent failed");
+            return default;
+        }, ct).AsTask();
+        Task<int> next;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+            next = runtime.AskAsync<CounterActor, int>(id, (self, _) => new(self.Value), ct).AsTask();
+            Assert.False(outer.IsCompleted);
+            Assert.False(next.IsCompleted);
+        }
+        finally { release.TrySetResult(); }
+        if (fail) await Assert.ThrowsAsync<IOException>(() => outer);
+        else await outer;
+        await child!;
+        Assert.Equal(1, await next.WaitAsync(TimeSpan.FromSeconds(3), ct));
     }
 
     [Fact]

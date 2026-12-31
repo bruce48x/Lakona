@@ -219,6 +219,14 @@ prevent admission; after acceptance it cannot withdraw the queued work. A
 remote timeout or cancellation before the acceptance reply arrives may leave
 the outcome unknown, so it is not evidence that retrying cannot duplicate work.
 
+Within a turn, await each call to the same Actor before starting another.
+An inline call may itself await a nested call. Two unfinished calls from the
+same parent would mutate one instance concurrently, so the second fails with
+`InvalidOperationException` before acceptance. Replace parallel self-calls
+with sequential awaits. Use `PostAsync` to schedule a later turn when no
+immediate result is needed. The mailbox waits for any started inline child
+to finish even if its parent returns or throws early.
+
 For local and remote Actor calls and posts, the caller owns the distributed-work
 admission token until the mailbox accepts the message. Rejection or an exception before acceptance
 releases that token on the calling path. After acceptance, the execution

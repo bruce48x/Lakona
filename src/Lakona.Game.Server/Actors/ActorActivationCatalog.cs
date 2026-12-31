@@ -905,8 +905,14 @@ internal sealed partial class ActorActivationCatalog :
                     ReferenceEquals(turn.Cell, this))
                 {
                     deadline.ThrowIfExpired(cancellationToken);
-                    onAccepted?.Invoke();
-                    return await callback(Actor, state, CancellationToken.None).ConfigureAwait(false);
+                    await using var child = turn.EnterChild();
+                    CurrentTurn.Value = child;
+                    try
+                    {
+                        onAccepted?.Invoke();
+                        return await callback(Actor, state, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    finally { CurrentTurn.Value = turn; }
                 }
 
                 ActorWorkItem work = new(callback, state, CancellationToken.None, onAccepted);
@@ -1166,29 +1172,29 @@ internal sealed partial class ActorActivationCatalog :
                 throw new OperationCanceledException(work.CancellationToken);
             }
 
-            ActorTurnScope? previousTurn = CurrentTurn.Value;
-            ActorTurnScope currentTurn = new(this);
-
+            var previousTurn = CurrentTurn.Value;
+            var currentTurn = new ActorTurnScope(this);
+            object? result;
             try
             {
                 CurrentTurn.Value = currentTurn;
                 ActivateCore(Actor);
-                var result = await work.Callback(Actor, work.State, work.CancellationToken).ConfigureAwait(false);
-                if (currentTurn.DeactivationRequested)
-                {
-                    BeginStopping();
-                    ThreadPool.UnsafeQueueUserWorkItem(
-                        static state => _ = ((ActorCell)state!).DeactivateSelfAsync(),
-                        this);
-                }
-
-                return result;
+                result = await work.Callback(Actor, work.State, work.CancellationToken).ConfigureAwait(false);
             }
             finally
             {
-                currentTurn.Deactivate();
                 CurrentTurn.Value = previousTurn;
+                await currentTurn.DisposeAsync().ConfigureAwait(false);
             }
+
+            if (currentTurn.DeactivationRequested)
+            {
+                BeginStopping();
+                ThreadPool.UnsafeQueueUserWorkItem(
+                    static state => _ = ((ActorCell)state!).DeactivateSelfAsync(),
+                    this);
+            }
+            return result;
         }
 
         private void ActivateCore(IActor actor)
@@ -1245,33 +1251,6 @@ internal sealed partial class ActorActivationCatalog :
                 exception,
                 "Actor {ActorId} stop logic failed; cleanup will continue for the exact activation.",
                 _id.Value);
-        }
-    }
-
-    private sealed class ActorTurnScope(ActorCell cell)
-    {
-        private int _active = 1;
-        private int _deactivationRequested;
-
-        internal ActorCell Cell { get; } = cell;
-
-        internal bool IsActive => Volatile.Read(ref _active) != 0;
-
-        internal bool DeactivationRequested => Volatile.Read(ref _deactivationRequested) != 0;
-
-        internal void RequestDeactivation()
-        {
-            if (!IsActive)
-            {
-                throw new InvalidOperationException("The actor turn has already completed.");
-            }
-
-            Volatile.Write(ref _deactivationRequested, 1);
-        }
-
-        internal void Deactivate()
-        {
-            Volatile.Write(ref _active, 0);
         }
     }
 }

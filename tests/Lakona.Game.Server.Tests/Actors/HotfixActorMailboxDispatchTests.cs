@@ -148,6 +148,39 @@ public sealed class HotfixActorMailboxDispatchTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Parallel_self_call_is_rejected_before_behavior_and_returns_only_its_own_admission(bool tell)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = new CallFixture(tell, TimeSpan.FromSeconds(5), capacity: 1);
+        await fixture.Catalog.CreateAsync<TestActor>(Id, ct);
+        var gate = new RecordingGate();
+        var first = new CallControl();
+        var sibling = new CallControl();
+        sibling.Release.TrySetResult();
+        await fixture.Catalog.TellAsync<TestActor>(Id, async (_, _) =>
+        {
+            var running = fixture.Call(first, gate, ct);
+            try
+            {
+                await first.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Call(sibling, gate, ct));
+                Assert.False(sibling.Entered.Task.IsCompleted);
+                Assert.Equal(1, gate.Exits);
+            }
+            finally { first.Release.TrySetResult(); }
+            await running;
+            Assert.Equal(2, gate.Exits);
+            await fixture.Call(sibling, gate, ct);
+        }, ct);
+        Assert.True(first.Completed);
+        Assert.True(sibling.Completed);
+        Assert.True(await gate.Inner.CloseAndDrainAsync(TimeSpan.FromSeconds(5), ct));
+        Assert.Equal(3, gate.Exits);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Self_call_releases_admission_after_inline_completion(bool tell)
     {
         var ct = TestContext.Current.CancellationToken;
