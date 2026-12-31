@@ -67,6 +67,68 @@ public sealed class VersionGuardCommandTests
         Assert.Contains("stale", Run(repository, Graph).StandardError);
     }
 
+    [Fact]
+    public void Staged_and_explicit_checks_are_independent_of_worktree_and_default_index()
+    {
+        using var repository = CreateRepository();
+        var prepared = Run(repository, Host, "-Prepare");
+        Assert.True(prepared.ExitCode == 0, prepared.StandardError + prepared.StandardOutput);
+        repository.Stage("src/Lakona.Hub/界面.cs", "staged");
+        repository.WriteFile(Hub, Package("Lakona.Hub", "1.0.2"));
+        var missing = Run(repository, Check);
+        Assert.True(missing.ExitCode == 1, missing.StandardError + missing.StandardOutput);
+        Assert.Contains("界面.cs", missing.StandardError);
+
+        var alternate = Path.Combine(repository.Root, ".git", "partial");
+        File.Copy(Path.Combine(repository.Root, ".git", "index"), alternate);
+        var before = File.ReadAllBytes(alternate);
+        repository.Stage(Hub, Package("Lakona.Hub", "1.0.2"));
+        repository.WriteFile(Hub, Package("Lakona.Hub", "1.0.1"));
+        repository.WriteFile("src/Lakona.ProjectSystem/Lakona.ProjectSystem.csproj", "not XML");
+        repository.WriteFile("src/Lakona.Tool/Untracked.cs", "not staged");
+        var accepted = Run(repository, Check);
+        Assert.True(accepted.ExitCode == 0, accepted.StandardError + accepted.StandardOutput);
+        Assert.Contains("INDEX", accepted.StandardOutput);
+        var partial = repository.CreateProcess("pwsh");
+        partial.Environment["GIT_INDEX_FILE"] = alternate;
+        partial.Environment["LAKONA_HUB_VERSION_GUARD_HEAD"] = "HEAD";
+        partial.Environment["LAKONA_HUB_VERSION_GUARD_BASE"] = "HEAD^";
+        foreach (var arg in new[] { "-NoProfile", "-File", Check })
+            partial.ArgumentList.Add(arg);
+        var rejected = FixtureProcess.Run(partial, TestContext.Current.CancellationToken);
+        Assert.Equal(1, rejected.ExitCode);
+        Assert.Contains("界面.cs", rejected.StandardError);
+        Assert.Equal(before, File.ReadAllBytes(alternate));
+
+        var explicitRange = Run(repository, Graph, "-Base", "HEAD^", "-Head", "HEAD");
+        Assert.True(explicitRange.ExitCode == 0, explicitRange.StandardError + explicitRange.StandardOutput);
+        Assert.Equal(3, Run(repository, Graph).ExitCode);
+    }
+
+    [Fact]
+    public void Captured_index_includes_move_sources_and_cannot_follow_later_staging()
+    {
+        using var repository = CreateRepository();
+        repository.Remove("src/Lakona.Hub/旧名.cs");
+        repository.Stage("docs/moved.cs", "unchanged");
+        var first = new GitChangeSetReader(repository.Reader, GuardRange.Staged);
+        repository.Stage(Hub, Package("Lakona.Hub", "1.0.2"));
+        var second = new GitChangeSetReader(repository.Reader, GuardRange.Staged);
+        var failure = Assert.Single(ReleaseVersionGuard.Hub(first).Failures);
+        Assert.Contains("旧名.cs", failure);
+        Assert.True(ReleaseVersionGuard.Hub(second).Succeeded);
+    }
+
+    [Fact]
+    public void Unreadable_index_cannot_be_reported_as_an_irrelevant_change()
+    {
+        using var repository = CreateRepository();
+        repository.WriteFile(".git/index", "invalid index");
+        var result = Run(repository, Check);
+        Assert.Equal(3, result.ExitCode);
+        Assert.DoesNotContain("Skipping", result.StandardOutput);
+    }
+
     private static TemporaryGitRepository CreateRepository()
     {
         var repository = TemporaryGitRepository.Create(TestContext.Current.CancellationToken);

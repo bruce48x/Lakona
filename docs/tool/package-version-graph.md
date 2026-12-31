@@ -162,12 +162,19 @@ Do not attempt general MSBuild property dataflow analysis.
 
 ## Change Detection
 
-The guard compares two Git trees:
+The commit hook compares `HEAD` with the index selected by Git. It reads
+the index once for both checks, preserves partial staging and alternate
+indices, and looks up project XML by the captured object IDs. Paths are
+NUL-delimited. A move contributes both deletion and addition. Unmerged
+entries, unreadable objects and missing required projects fail the check.
+Working tree files cannot supply a missing staged version or change a
+ProjectSystem dependency in this mode.
 
-- `base`: the selected comparison base.
-- `head`: the commit or working tree being validated.
+A comparison of two explicit commits reads paths, versions and ProjectSystem
+inputs from those commits. Development checks can also include tracked
+and untracked, non-ignored working tree inputs.
 
-Default base/head resolution:
+Development base/head resolution:
 
 - If explicit `LAKONA_VERSION_GUARD_BASE` and `LAKONA_VERSION_GUARD_HEAD`
   overrides are present, use them.
@@ -317,52 +324,21 @@ required to bump unless other graph edges or packed inputs changed.
 
 ## Execution Model
 
-The guard is implemented in the non-packable .NET repository-guard test
-project included in the normal test solutions. A thin PowerShell wrapper
-provides explicit local invocation without duplicating graph or Git logic.
-
-Current source shape:
-
-```txt
-tests/Lakona.RepositoryGuards.Tests/
-  Lakona.RepositoryGuards.Tests.csproj
-  PackageVersions/
-    PackageVersionGraphFixtureTests.cs
-    PackageVersionGraphRepositoryTests.cs
-    PackageGraph.cs
-    PackageProjectReader.cs
-    GitChangeSetReader.cs
-scripts/nuget/check-package-version-graph.ps1
-```
-
-This shape keeps the policy in one implementation:
-
-- The guard runs automatically during `dotnet test Lakona.slnx` and
-  `dotnet test tests/Tests.slnx`.
-- It is cross-platform and uses normal .NET XML/path handling.
-- The graph algorithm can have fast fixture tests without shelling out to Git.
-- The repository integration test can shell out to Git once, then run the
-  in-memory graph algorithm.
-- The PowerShell script is a convenience entry point, not the source of truth.
+The non-packable console project under `scripts/Lakona.VersionGuard/` owns
+the NuGet graph, Hub policy, shared ProjectSystem inputs and Git comparisons.
+It has no runtime package or test framework dependencies. Repository tests
+reference the same project. Fixture creation and Git writes stay in the
+test project, which allocates its own temporary directories and isolates
+the environment of both direct and nested Git processes.
 
 ```mermaid
 flowchart LR
-    subgraph Local["Developer workflow"]
-        S["Staged changes"] --> H["Tracked pre-commit hook"]
-        H -->|"release inputs selected"| W["check-release-version-guards.ps1"]
-        W --> LG["Repository-guard .NET tests<br/>single policy implementation"]
-        LG -->|"pass"| C["Commit continues"]
-        LG -->|"missing bumps"| F["Commit blocked with all failures"]
-    end
-
-    subgraph CI["Publish workflow with full Git history"]
-        P["Restore and build"] --> T["Run every test project"]
-        T --> CG["Same repository-guard tests"]
-        CG -->|"pass"| PK["dotnet pack and publish stages"]
-        CG -->|"missing bumps"| CF["Workflow stops before packing"]
-    end
-
-    X["Explicit local wrapper"] -.-> LG
+    Hook["pre-commit"] --> Local["Prepared .NET console tool"]
+    Manual["Manual package graph check"] --> Local
+    Local --> Policy["ReleaseVersionGuard"]
+    Repo["Repository tests"] --> Policy
+    Tests["Fixture tests"] --> Policy
+    Policy --> Result["Per-scope results and required version changes"]
 ```
 
 ### Local Commit Enforcement
@@ -373,22 +349,31 @@ Each clone should configure the tracked hooks with:
 pwsh -NoProfile -File scripts/git/install-hooks.ps1
 ```
 
-When NuGet or Hub release inputs are staged, `.githooks/pre-commit` delegates
-to `scripts/check-release-version-guards.ps1`. The hook only selects whether
-the guards need to run; the .NET repository tests remain the single authority
-for graph construction, base selection, and required version bumps. This moves
-the same failure from post-push CI to the local commit boundary without
-duplicating release policy.
+Installation prepares the tool in `artifacts/version-guard` before
+configuring Git. Rebuild it after changes to guard sources, build inputs
+or the prepared output.
+
+```powershell
+pwsh -NoProfile -File scripts/git/version-guard.ps1 -Prepare
+```
+
+The pre-commit entry point is `scripts/check-release-version-guards.ps1`.
+The manual package entry point is `scripts/nuget/check-package-version-graph.ps1`.
+They validate source and output fingerprints and require a complete result
+for each requested scope. A missing or stale tool blocks the check even
+when another test build exists. The wrappers return 0 for success or a
+documented skip, 1 for missing bumps, 2 for a tool failure and 3 when
+the comparison inputs cannot be determined.
 
 The guard must be fast enough to run on every development finish pass:
 
 - It must not restore, build, pack, or query NuGet.
 - It reads only project files, relevant repository metadata, and `git
-  diff --name-only` output.
+  ls-files`, `git ls-tree` and `git cat-file` output.
 - Its expected cost is proportional to package projects plus dependency edges
-  plus changed paths.
+  plus the Git file lists and changed paths.
 - For the current repository size, the target runtime is under one second after
-  the test assembly is loaded.
+  the guard is loaded.
 
 The guard must be precise enough that maintainers do not learn to ignore it:
 
@@ -401,28 +386,22 @@ The guard must be precise enough that maintainers do not learn to ignore it:
 
 ## Local Base Resolution
 
-The test project resolves base/head the same way whether invoked through
-`dotnet test` or the wrapper script.
+Use `scripts/check-release-version-guards.ps1` to check what a commit would
+include. With no release-related staged paths this entry point skips the
+checks. The hook ignores diagnostic range overrides.
 
-Input overrides:
+Use `scripts/git/version-guard.ps1 -Mode worktree` to inspect both scopes
+during development. The manual NuGet wrapper also accepts
+`-Base <revision> -Head <revision>`. When only `-Base` is supplied, the
+head defaults to `HEAD`. A literal `WORKTREE` includes local files.
 
-- `LAKONA_VERSION_GUARD_BASE`
-- `LAKONA_VERSION_GUARD_HEAD`
-
-Default behavior:
-
-1. If both overrides are present, use them.
-2. Resolve the latest committed `Lakona.Tool.csproj` `<Version>` change.
-3. If package-relevant changes exist after that latest Tool anchor, use the
-   latest Tool anchor commit as `base`; otherwise use the previous Tool anchor,
-   falling back to the latest anchor's first parent when needed.
-4. If the working tree has tracked or untracked changes, use the working tree
-   as head; otherwise use `HEAD`.
-5. If no reliable Tool version anchor can be resolved, fail with an actionable
-   message telling the developer to set `LAKONA_VERSION_GUARD_BASE`.
-
-The guard prints the resolved base/head at the start of the test output.
-It must not skip silently.
+The repository tests and manual NuGet wrapper support paired
+`LAKONA_VERSION_GUARD_BASE` and `LAKONA_VERSION_GUARD_HEAD` overrides.
+The Hub repository test uses `LAKONA_HUB_VERSION_GUARD_BASE` and
+`LAKONA_HUB_VERSION_GUARD_HEAD`. An incomplete pair fails. Without
+overrides, development checks use the anchor selection described in
+[Change Detection](#change-detection). The Hub checks use the Hub project
+and its own release inputs for that selection.
 
 ## CI Enforcement
 

@@ -8,26 +8,19 @@ if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
     $RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 }
 
-$stagedPaths = @(& git -C $RepositoryRoot diff --cached --name-only --diff-filter=ACMRD)
-if ($LASTEXITCODE -ne 0) {
-    exit $LASTEXITCODE
-}
-
-$hasReleaseRelevantChange = $stagedPaths | Where-Object {
-    $path = $_.Replace('\', '/')
-    $path.StartsWith("src/", [System.StringComparison]::Ordinal) -or
-        $path.StartsWith("skills/", [System.StringComparison]::Ordinal) -or
-        $path.StartsWith("scripts/hub/", [System.StringComparison]::Ordinal) -or
-        $path -eq ".github/workflows/publish-hub.yml" -or
-        $path -eq ".github/workflows/publish-nuget.yml" -or
-        $path -in @("Directory.Build.props", "Directory.Build.targets", "global.json") -or
-        ($path.StartsWith("build/", [System.StringComparison]::OrdinalIgnoreCase) -and ($path.EndsWith(".props", [System.StringComparison]::OrdinalIgnoreCase) -or $path.EndsWith(".targets", [System.StringComparison]::OrdinalIgnoreCase)))
-} | Select-Object -First 1
-
-if ($null -eq $hasReleaseRelevantChange) {
+# Pathspecs keep both sides of a move and avoid line-based quoting of Git paths.
+$inputs = @(
+    'src/', 'skills/', 'scripts/hub/', '.github/workflows/publish-hub.yml',
+    '.github/workflows/publish-nuget.yml', 'Directory.Build.props', 'Directory.Build.targets',
+    'global.json', ':(icase,glob)build/**/*.props', ':(icase,glob)build/**/*.targets'
+)
+$PSNativeCommandUseErrorActionPreference = $false
+& git --no-optional-locks -C $RepositoryRoot diff --cached --no-ext-diff --no-renames --quiet -- @inputs
+if ($LASTEXITCODE -eq 0) {
     Write-Host "Skipping release version guards: no release-relevant staged changes."
     exit 0
 }
+if ($LASTEXITCODE -ne 1) { exit 3 }
 
 Write-Host "Checking release version guards before commit..."
 & (Join-Path $RepositoryRoot 'scripts/git/version-guard.ps1') -RepositoryRoot $RepositoryRoot -Mode staged
