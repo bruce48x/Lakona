@@ -203,14 +203,7 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
             if (!string.Equals(Read("id"), id, StringComparison.OrdinalIgnoreCase) || Read("version") != version)
                 throw new LakonaProjectCreationException($"Missing or mismatched Unity package metadata for {id} {version}.");
 
-            // NuGetForUnity can omit assemblies supplied by the engine and packages containing only dependencies.
-            if (id.StartsWith("Lakona.", StringComparison.Ordinal) || id is "Kcp" or "MemoryPack.Core" or "System.Threading.Channels")
-            {
-                var assembly = Directory.EnumerateFiles(directory, $"{id}.dll", SearchOption.AllDirectories)
-                    .FirstOrDefault(path => new FileInfo(path).Length != 0);
-                if (assembly is null)
-                    throw new LakonaProjectCreationException($"Missing runtime assembly {id}.dll in Unity package {id} {version}.");
-            }
+            UnityPackageAssets.Verify(directory, id);
         }
     }
 
