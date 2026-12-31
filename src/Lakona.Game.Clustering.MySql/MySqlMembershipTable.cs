@@ -21,6 +21,27 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
         FROM lakona_membership_generation WHERE 1 = 0;
         """;
 
+    // Check the generated expression and the complete index together. Keep the
+    // standalone deployment check and this read-only preflight in agreement.
+    private const string ValidateLiveNodeSql = """
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = DATABASE() AND table_name = 'lakona_membership_member'
+              AND column_name = 'live_node_id' AND extra = 'STORED GENERATED'
+              AND column_type = 'varchar(128)' AND collation_name = 'utf8mb4_bin'
+              AND CAST(LOWER(generation_expression) AS BINARY) =
+                  '(case when (`status` <> 3) then `node_id` else null end)'
+        )
+        AND EXISTS (
+            SELECT 1 FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'lakona_membership_member'
+              AND index_name = 'ux_lakona_membership_live_node'
+            GROUP BY index_name
+            HAVING COUNT(*) = 1 AND MAX(non_unique) = 0
+               AND MAX(column_name) = 'live_node_id' AND MAX(sub_part) IS NULL
+        );
+        """;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly MySqlDataSource dataSource;
     private readonly SemaphoreSlim schemaGate = new(1, 1);
@@ -377,6 +398,11 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
                         "database/mysql/membership.sql before upgrading offline.",
                         new InvalidOperationException("Membership schema marker mismatch."));
                 }
+                await using var liveNode = new MySqlCommand(ValidateLiveNodeSql, connection);
+                if (Convert.ToInt32(await liveNode.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
+                    throw new MembershipSchemaException(
+                        "Lakona MySQL Membership requires the stored live_node_id expression and its full-column " +
+                        "unique index. Inspect the existing definition against database/mysql/membership.sql offline.");
                 schemaValidated = true;
             }
             catch (MySqlException exception) when (exception.ErrorCode is

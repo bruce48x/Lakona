@@ -266,7 +266,12 @@ and close it on error to release the deployment lock. MySQL commits DDL
 individually. The runtime account needs `SELECT`, `INSERT` and `UPDATE` on all
 three Membership tables and `DELETE` on `lakona_membership_member` only.
 Keep DDL and database ownership with the deployment account. The Adapter
-verifies the schema marker and required columns before joining.
+verifies the schema marker, required columns, stored `live_node_id` expression,
+binary collation and full-column unique index before joining. The installer
+checks the same constraint before upgrading an existing schema. Use the
+packaged definition. A different expression, even one expected to be
+equivalent, requires offline review. Neither check modifies an existing
+column or index to make it pass.
 
 Local development may apply the same SQL with a development database owner
 before starting game nodes. Business database schemas remain application-owned

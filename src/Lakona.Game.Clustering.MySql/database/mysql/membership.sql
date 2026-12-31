@@ -21,6 +21,15 @@ SELECT 1, COUNT(*) = 0 OR (
         AND BINARY table_comment = 'lakona-membership-schema:1' THEN 1 END) = 1)
      OR (COUNT(*) = 3 AND COUNT(CASE WHEN table_name = 'lakona_membership_cluster'
         AND BINARY table_comment = 'lakona-membership-schema:2' THEN 1 END) = 1))
+    -- Reject a same-named column with different generated semantics before any upgrade.
+    AND EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = DATABASE() AND table_name = 'lakona_membership_member'
+          AND column_name = 'live_node_id' AND extra = 'STORED GENERATED'
+          AND column_type = 'varchar(128)' AND collation_name = 'utf8mb4_bin'
+          AND CAST(LOWER(generation_expression) AS BINARY) =
+              '(case when (`status` <> 3) then `node_id` else null end)'
+    )
     AND EXISTS (
         SELECT 1 FROM information_schema.statistics
         WHERE table_schema = DATABASE() AND table_name = 'lakona_membership_member'
