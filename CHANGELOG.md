@@ -6,9 +6,10 @@ date and package versions of important releases are retained.
 
 ## 2027-01-01 — Cluster ownership across restarts
 
-**Key releases** include `Lakona.Game.Server 0.59.12`, `Lakona.Game.Clustering.Postgres 0.2.0`, `Lakona.Game.Clustering.MySql 0.2.0` and `Lakona.Game.Clustering.Redis 0.2.0`.
+**Key releases** include `Lakona.Game.Server 0.59.12` and `0.60.0`, `Lakona.Game.Clustering.Postgres 0.2.0`, `Lakona.Game.Clustering.MySql 0.2.0` and `Lakona.Game.Clustering.Redis 0.2.0`.
 
 - A displaced process stays fenced after all its diagnostic rows expire. Existing clusters require an [offline Membership storage upgrade](docs/cluster.md#moving-from-membership-schema-1-to-schema-2) before restarting.
+- [Cluster RPC v9](docs/cluster.md#cluster-rpc-composition) requires an exact host incarnation for Actor cleanup. Upgrade all nodes together and update custom directories to implement `ReleaseClaimAsync`.
 
 ## 2026-12-31 — Delivery, connection integrity and cluster ownership
 

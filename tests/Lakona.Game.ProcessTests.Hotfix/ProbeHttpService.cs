@@ -48,8 +48,13 @@ public sealed class ProbeHttpService(
                 // Always consult the authority, never the route cache.
                 return LakonaHttpResponse.Json(Describe(await directory.ResolveAsync(actor, token)));
             case "release":
-                var expected = new ActorActivationId(Guid.Parse(json.GetProperty("activation").GetString()!));
-                return LakonaHttpResponse.Json(new { Released = await directory.ReleaseAsync(actor, expected, token) });
+                var claim = json.GetProperty("claim");
+                var owner = new NodeReference(
+                    new ClusterIncarnationId(claim.GetProperty("Cluster").GetGuid()),
+                    new NodeId(claim.GetProperty("Node").GetString()!),
+                    new NodeIncarnationId(Guid.ParseExact(claim.GetProperty("Incarnation").GetString()!, "N")));
+                var expected = new ActorActivationId(Guid.ParseExact(claim.GetProperty("Activation").GetString()!, "N"));
+                return LakonaHttpResponse.Json(new { Released = await directory.ReleaseClaimAsync(actor, owner, expected, token) });
             case "call":
                 try
                 {
@@ -71,7 +76,7 @@ public sealed class ProbeHttpService(
 
         static object? Describe(ActorDirectoryRecord? record) => record is null ? null : new
         {
-            Actor = record.ActorId.Value, Node = record.Node.Value,
+            Actor = record.ActorId.Value, Cluster = record.OwnerReference.Cluster.Value, Node = record.Node.Value,
             Incarnation = record.OwnerReference.Incarnation.Value.ToString("N"),
             Activation = record.ActivationId.ToString()
         };

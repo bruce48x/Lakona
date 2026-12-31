@@ -266,6 +266,8 @@ transparent directory decorator records the real catalog's exact release and
 its conditional result. Assertions cover concurrent placement, surviving
 owner/incarnation/activation claims before and after old-process exit, replay
 from the old incarnation after a same-NodeId restart, and last-node cleanup.
+The replay also pairs the old incarnation with the new activation ID to
+verify that an activation ID cannot authorize cleanup on its own.
 Per-process execution journals are merged using the same machine's monotonic
 clock to reject overlapping or duplicate execution, missing replies, extra
 activations, or missing/duplicate ActorStop. A retiring Actor object may coexist

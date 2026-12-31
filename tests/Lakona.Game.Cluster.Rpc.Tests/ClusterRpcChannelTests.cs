@@ -8,18 +8,22 @@ namespace Lakona.Game.Cluster.Rpc.Tests;
 
 public sealed class ClusterRpcChannelTests
 {
-    [Fact]
-    public async Task ConnectAsync_rejects_a_peer_with_a_different_serializer_protocol_before_rpc_starts()
+    [Theory]
+    [InlineData(ClusterProtocol.Identifier, "lakona.cluster.v5")]
+    [InlineData(ClusterProtocol.Identifier, "lakona.cluster.v8")]
+    [InlineData("lakona.cluster.v8", ClusterProtocol.Identifier)]
+    public async Task ConnectAsync_rejects_a_peer_with_a_different_serializer_protocol_before_rpc_starts(
+        string clientProtocol, string serverProtocol)
     {
         LoopbackTransport.CreatePair(out var clientTransport, out var serverTransport);
         var clientChannel = new ClusterRpcChannel(
             new SingleConnectionClusterTransport(clientTransport),
             new NoopSerializer(),
-            ClusterProtocol.Identifier);
+            clientProtocol);
         var serverChannel = new ClusterRpcChannel(
             new SingleConnectionClusterTransport(serverTransport),
             new NoopSerializer(),
-            "lakona.cluster.v5");
+            serverProtocol);
         var endpoint = new ClusterEndpoint("loopback", "local", 21001);
         await using var acceptor = await serverChannel.ListenAsync(
             endpoint,
@@ -34,10 +38,10 @@ public sealed class ClusterRpcChannelTests
             await clientChannel.ConnectAsync(target, TestContext.Current.CancellationToken));
 
         var serverException = await Assert.ThrowsAsync<ClusterRpcProtocolMismatchException>(() => serverTask);
-        Assert.Equal(ClusterProtocol.Identifier, exception.LocalProtocolId);
-        Assert.Equal("lakona.cluster.v5", exception.RemoteProtocolId);
-        Assert.Equal("lakona.cluster.v5", serverException.LocalProtocolId);
-        Assert.Equal(ClusterProtocol.Identifier, serverException.RemoteProtocolId);
+        Assert.Equal(clientProtocol, exception.LocalProtocolId);
+        Assert.Equal(serverProtocol, exception.RemoteProtocolId);
+        Assert.Equal(serverProtocol, serverException.LocalProtocolId);
+        Assert.Equal(clientProtocol, serverException.RemoteProtocolId);
     }
 
     private sealed class SingleConnectionClusterTransport(ITransport transport) : IClusterRpcTransport

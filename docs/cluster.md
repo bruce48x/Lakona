@@ -581,8 +581,13 @@ guarantee during scheduler starvation or process suspension.
 Node-to-node RPC is framework-owned TCP plus MemoryPack. It is separate from
 client-facing endpoints and serializers.
 
-The protocol identifier is `lakona.cluster.v8`. Peers negotiate this
-identifier before decoding cluster payloads. Notification publishers can query
+The protocol identifier is `lakona.cluster.v9`. Peers negotiate this
+identifier before decoding cluster payloads. Version 9 requires the retiring
+host's cluster, node and process incarnation on directory release (method 5).
+Version 8 accepts releases by activation ID alone, so peers reject it at
+handshake even though the request fields have the same layout.
+
+Notification publishers can query
 the session owner for its committed serializer profile. Relayed notification
 commands carry that profile and the final endpoint-encoded business payload.
 Earlier protocol generations are rejected; mixed-version operation is
@@ -768,6 +773,20 @@ release from an old activation cannot delete its replacement, and a process
 restart cannot inherit claims from the previous process incarnation. Calls may
 cache that exact proof, but must invalidate it when Membership or directory
 evidence changes.
+
+For delegated cleanup, call `IActorDirectory.ReleaseClaimAsync` with the
+Actor ID, owner reference and activation ID saved at acquisition. The directory
+checks the pair under the same lock that removes the record. Absence succeeds.
+A different claim returns false. The caller, the directory partition owner and
+the Actor host may all be different processes. The last node can complete
+release on an empty ring only for its own confirmed Stopping incarnation.
+
+The built-in `ReleaseAsync(actorId, activationId)` overload uses the confirmed
+local incarnation. Migrate callers that act for another host to
+`ReleaseClaimAsync`. Custom directories and decorators must implement or
+forward that operation before upgrading. Its default implementation reports
+an unavailable directory. Never substitute the current owner from a lookup
+for the original owner of a retiring activation.
 
 The location record is framework state, not application persistence. Product
 state should be loaded and saved by Actor behavior using application-owned

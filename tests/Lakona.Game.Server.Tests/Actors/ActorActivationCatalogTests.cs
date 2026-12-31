@@ -562,7 +562,7 @@ public sealed partial class ActorActivationCatalogTests
         var actor = ActorId.From("shutdown/same-node-replacement");
         await catalog.CreateAsync<HostedTestActor>(actor, token);
         var original = (await directory.ResolveAsync(actor, token))!;
-        await directory.ReleaseAsync(actor, original.ActivationId, token);
+        await directory.ReleaseClaimAsync(actor, original.OwnerReference, original.ActivationId, token);
         var replacement = ActorActivationId.New();
         await directory.AcquireAsync(actor, original.OwnerReference, replacement, token);
 
@@ -816,8 +816,8 @@ public sealed partial class ActorActivationCatalogTests
         await hosting.CreateAsync<HostedTestActor>(actorId, cancellationToken);
         var localRecord = await directory.ResolveAsync(actorId, cancellationToken);
         Assert.NotNull(localRecord);
-        await directory.ReleaseAsync(actorId, localRecord.ActivationId, cancellationToken);
-        await directory.AcquireAsync(actorId, RemoteReference, ActorActivationId.New(), cancellationToken);
+        await directory.ReleaseClaimAsync(actorId, localRecord.OwnerReference, localRecord.ActivationId, cancellationToken);
+        await directory.AcquireAsync(actorId, RemoteReference, localRecord.ActivationId, cancellationToken);
         cache.Set(actorId, LocalNode);
 
         await hosting.DestroyAsync<HostedTestActor>(actorId, cancellationToken);
@@ -1296,13 +1296,17 @@ public sealed partial class ActorActivationCatalogTests
             return await _inner.AcquireAsync(actorId, proposedOwner, proposedActivation, cancellationToken);
         }
 
-        public async ValueTask<bool> ReleaseAsync(
+        public ValueTask<bool> ReleaseAsync(ActorId actorId, ActorActivationId expectedActivation,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public async ValueTask<bool> ReleaseClaimAsync(
             ActorId actorId,
+            NodeReference expectedOwner,
             ActorActivationId expectedActivation,
             CancellationToken cancellationToken = default)
         {
             using var _ = await EnterAsync(cancellationToken);
-            return await _inner.ReleaseAsync(actorId, expectedActivation, cancellationToken);
+            return await _inner.ReleaseClaimAsync(actorId, expectedOwner, expectedActivation, cancellationToken);
         }
 
         private async ValueTask<IDisposable> EnterAsync(CancellationToken cancellationToken)
@@ -1355,11 +1359,15 @@ public sealed partial class ActorActivationCatalogTests
                 cancellationToken);
         }
 
-        public ValueTask<bool> ReleaseAsync(
+        public ValueTask<bool> ReleaseAsync(ActorId actorId, ActorActivationId expectedActivation,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public ValueTask<bool> ReleaseClaimAsync(
             ActorId actorId,
+            NodeReference expectedOwner,
             ActorActivationId expectedActivation,
             CancellationToken cancellationToken = default) =>
-            inner.ReleaseAsync(actorId, expectedActivation, cancellationToken);
+            inner.ReleaseClaimAsync(actorId, expectedOwner, expectedActivation, cancellationToken);
     }
 
     private sealed class RemoteOwnerAfterLocalUnregisterDirectory : IActorDirectory
@@ -1382,12 +1390,16 @@ public sealed partial class ActorActivationCatalogTests
             return _inner.AcquireAsync(actorId, proposedOwner, proposedActivation, cancellationToken);
         }
 
-        public async ValueTask<bool> ReleaseAsync(
+        public ValueTask<bool> ReleaseAsync(ActorId actorId, ActorActivationId expectedActivation,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public async ValueTask<bool> ReleaseClaimAsync(
             ActorId actorId,
+            NodeReference expectedOwner,
             ActorActivationId expectedActivation,
             CancellationToken cancellationToken = default)
         {
-            var released = await _inner.ReleaseAsync(actorId, expectedActivation, cancellationToken).ConfigureAwait(false);
+            var released = await _inner.ReleaseClaimAsync(actorId, expectedOwner, expectedActivation, cancellationToken).ConfigureAwait(false);
             if (released)
             {
                 await _inner.AcquireAsync(
@@ -1421,8 +1433,12 @@ public sealed partial class ActorActivationCatalogTests
             return new ValueTask<ActorActivationAcquireResult>(new ActorActivationAcquireResult(record, true));
         }
 
-        public ValueTask<bool> ReleaseAsync(
+        public ValueTask<bool> ReleaseAsync(ActorId actorId, ActorActivationId expectedActivation,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public ValueTask<bool> ReleaseClaimAsync(
             ActorId actorId,
+            NodeReference expectedOwner,
             ActorActivationId expectedActivation,
             CancellationToken cancellationToken = default) => new(false);
     }
@@ -1460,8 +1476,12 @@ public sealed partial class ActorActivationCatalogTests
             return new ValueTask<ActorActivationAcquireResult>(new ActorActivationAcquireResult(record, true));
         }
 
-        public ValueTask<bool> ReleaseAsync(
+        public ValueTask<bool> ReleaseAsync(ActorId actorId, ActorActivationId expectedActivation,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public ValueTask<bool> ReleaseClaimAsync(
             ActorId actorId,
+            NodeReference expectedOwner,
             ActorActivationId expectedActivation,
             CancellationToken cancellationToken = default) => new(false);
     }
@@ -1485,14 +1505,18 @@ public sealed partial class ActorActivationCatalogTests
             return new ValueTask<ActorActivationAcquireResult>(new ActorActivationAcquireResult(Record, true));
         }
 
-        public ValueTask<bool> ReleaseAsync(
+        public ValueTask<bool> ReleaseAsync(ActorId actorId, ActorActivationId expectedActivation,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public ValueTask<bool> ReleaseClaimAsync(
             ActorId actorId,
+            NodeReference expectedOwner,
             ActorActivationId expectedActivation,
             CancellationToken cancellationToken = default)
         {
             if (FailRelease)
                 throw new ActorDirectoryUnavailableException("Injected release failure.");
-            if (Record?.ActorId != actorId || Record.ActivationId != expectedActivation)
+            if (Record?.ActorId != actorId || Record.OwnerReference != expectedOwner || Record.ActivationId != expectedActivation)
                 return new(false);
             Record = null;
             return new(true);

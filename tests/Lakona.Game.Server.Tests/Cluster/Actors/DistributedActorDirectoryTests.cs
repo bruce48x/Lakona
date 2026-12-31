@@ -195,7 +195,7 @@ public sealed class DistributedActorDirectoryTests
         var actor = ActorId.From("shutdown/routed-release");
         var partition = new ActorDirectoryPartition(before.GetOwner(actor), directory);
         partition.PrepareTransition(before, after).Start();
-        var result = await partition.ReleaseAsync(actor, ActorActivationId.New(), before.View, TestContext.Current.CancellationToken);
+        var result = await partition.ReleaseAsync(actor, node, ActorActivationId.New(), before.View, TestContext.Current.CancellationToken);
         Assert.Equal(ActorDirectoryOperationStatus.RefreshRequired, result.Status);
         Assert.Equal(after.View, result.View);
     }
@@ -217,7 +217,9 @@ public sealed class DistributedActorDirectoryTests
         // Missing membership alone is a fault, not evidence of graceful stop.
         await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(() => directory.ReleaseAsync(actor, activation, token).AsTask());
         identity.ConfirmStopping(node);
-        Assert.True(await directory.ReleaseAsync(actor, activation, token));
+        await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(() =>
+            directory.ReleaseClaimAsync(actor, Reference("node-a", 2), activation, token).AsTask());
+        Assert.True(await directory.ReleaseClaimAsync(actor, node, activation, token));
         Assert.True(await directory.ReleaseAsync(actor, activation, token));
         await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(() => directory.ResolveAsync(actor, token).AsTask());
         await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(() => directory.AcquireAsync(actor, node, activation, token).AsTask());
@@ -254,6 +256,39 @@ public sealed class DistributedActorDirectoryTests
         Assert.True((await directoryB.AcquireAsync(actor, nodeB, replacement, token)).Acquired);
         Assert.False(await directoryA.ReleaseAsync(actor, oldActivation, token));
         Assert.Equal(replacement, (await directoryB.ResolveAsync(actor, token))!.ActivationId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retiring_owner_cannot_release_a_reused_activation_on_another_host(bool remote)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var a = Reference("node-a", 1);
+        var b = Reference("node-b", 2);
+        var view = Snapshot(4, Active(a), Active(b));
+        var network = new DirectoryNetwork();
+        using var first = Directory(a, new MutableMembership(view), network, view);
+        using var second = Directory(b, new MutableMembership(view), network, view);
+        network.Register(a, first);
+        network.Register(b, second);
+        var actor = FindActorOwnedBy(remote ? b : a, view);
+        var id = ActorActivationId.New();
+        Assert.True((await first.AcquireAsync(actor, a, id, ct)).Acquired);
+        Assert.True(await first.ReleaseAsync(actor, id, ct));
+        Assert.True((await second.AcquireAsync(actor, b, id, ct)).Acquired);
+
+        Assert.False(await first.ReleaseAsync(actor, id, ct));
+        Assert.False(await first.ReleaseClaimAsync(actor, a, id, ct));
+        Assert.False(await first.ReleaseClaimAsync(actor, Reference("node-b", 1), id, ct));
+        var anotherCluster = new NodeReference(ClusterIncarnationId.New(), b.Node, b.Incarnation);
+        Assert.False(await first.ReleaseClaimAsync(actor, anotherCluster, id, ct));
+        Assert.False(await first.ReleaseClaimAsync(actor, b, ActorActivationId.New(), ct));
+        Assert.Equal(b, (await first.ResolveAsync(actor, ct))!.OwnerReference);
+        // The caller need not be the host. Only the retired claim identifies the target.
+        Assert.True(await first.ReleaseClaimAsync(actor, b, id, ct));
+        Assert.Null(await second.ResolveAsync(actor, ct));
+        Assert.True(await second.ReleaseAsync(actor, id, ct));
     }
 
     [Theory]
@@ -858,8 +893,9 @@ public sealed class DistributedActorDirectoryTests
 
             membershipA.Current = after;
             membershipB.Current = after;
-            var releasing = directoryB.ReleaseAsync(
+            var releasing = directoryB.ReleaseClaimAsync(
                 actor,
+                nodeA,
                 activation,
                 TestContext.Current.CancellationToken).AsTask();
             await network.WaitForPartitionSnapshotResponseAsync(TestContext.Current.CancellationToken);
@@ -1812,8 +1848,9 @@ public sealed class DistributedActorDirectoryTests
             membershipA.Current = recovered;
             membershipB.Current = recovered;
             membershipC.Current = recovered;
-            var releasing = directoryB.ReleaseAsync(
+            var releasing = directoryB.ReleaseClaimAsync(
                 actor,
+                nodeC,
                 survivingActivation,
                 TestContext.Current.CancellationToken).AsTask();
             await network.WaitForActivationSnapshotResponseAsync(

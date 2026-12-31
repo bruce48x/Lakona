@@ -306,13 +306,14 @@ class Run:
             old.alive()
             require(not old.events("release-enter"), "Old cleanup was not delayed until after replacement")
             self.traffic([gateway, survivor], replacement, label + "-before-release")
-            require(gateway.request("release", activation=initial["Activation"])["Released"] is False,
+            require(gateway.request("release", claim=initial)["Released"] is False,
                     "Stale directory release removed replacement")
             before = self.lookup([gateway, survivor], replacement)
             old.release("stop")
             old.stopped()
             releases = old.events("release-exit")
             require(len(releases) == 1 and releases[0]["Value"]["Activation"] == initial["Activation"]
+                    and releases[0]["Value"]["Incarnation"] == initial["Incarnation"]
                     and releases[0]["Value"]["Released"] is False,
                     f"Real old catalog cleanup did not conditionally reject stale claim: {releases}")
             after = self.lookup([gateway, survivor], replacement)
@@ -465,11 +466,14 @@ class Run:
         final = self.handoff(gateway, second, restarted, replacement, "b-to-new-a")
         # Replay the original incarnation's release after the same NodeId now
         # owns a new activation. Stable node names must never authorize cleanup.
-        same_node_release = gateway.request("release", activation=initial["Activation"])
+        same_node_release = gateway.request("release", claim=initial)
         require(same_node_release["Released"] is False, "Old incarnation erased same-node replacement")
+        # Isolate the incarnation condition by deliberately reusing the new activation ID.
+        reused = gateway.request("release", claim={**initial, "Activation": final["Activation"]})
+        require(reused["Released"] is False, "Old incarnation released a reused activation ID")
         self.lookup([gateway, restarted], final)
         self.result["same_node_old_incarnation_replay"] = {
-            "old": initial, "new": final, "result": same_node_release,
+            "old": initial, "new": final, "result": same_node_release, "reused_id": reused,
         }
         gateway.interrupt()
         gateway.stopped()
@@ -480,6 +484,7 @@ class Run:
         restarted.stopped()
         last_releases = restarted.events("release-exit")
         require(len(last_releases) == 1 and last_releases[0]["Value"]["Activation"] == final["Activation"]
+                and last_releases[0]["Value"]["Incarnation"] == final["Incarnation"]
                 and last_releases[0]["Value"]["Released"] is True,
                 "Last Active node did not finish its exact release on the empty ring")
         self.result["last_active_release"] = last_releases[0]

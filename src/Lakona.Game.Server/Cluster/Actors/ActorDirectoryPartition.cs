@@ -222,6 +222,7 @@ internal sealed class ActorDirectoryPartition
 
     public async ValueTask<ActorDirectoryOperationResult> ReleaseAsync(
         ActorId actorId,
+        NodeReference expectedOwner,
         ActorActivationId expectedActivation,
         MembershipViewId requestView,
         CancellationToken cancellationToken)
@@ -240,7 +241,7 @@ internal sealed class ActorDirectoryPartition
                     return new(ActorDirectoryOperationStatus.RefreshRequired, ring.View, null);
                 if (!records.TryGetValue(actorId, out var existing))
                     return new(ActorDirectoryOperationStatus.Applied, ring.View, null);
-                if (existing.ActivationId != expectedActivation)
+                if (existing.OwnerReference != expectedOwner || existing.ActivationId != expectedActivation)
                     return new(ActorDirectoryOperationStatus.ConditionFailed, ring.View, existing);
 
                 records.Remove(actorId);

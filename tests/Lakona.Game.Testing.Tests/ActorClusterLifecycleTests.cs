@@ -102,6 +102,9 @@ public sealed class ActorClusterLifecycleTests
 
         public ValueTask<bool> ReleaseAsync(ActorId id, ActorActivationId activation,
             CancellationToken ct = default) => inner.ReleaseAsync(id, activation, ct);
+
+        public ValueTask<bool> ReleaseClaimAsync(ActorId id, NodeReference owner, ActorActivationId activation,
+            CancellationToken ct = default) => inner.ReleaseClaimAsync(id, owner, activation, ct);
     }
 
     [Theory]

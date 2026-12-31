@@ -70,11 +70,16 @@ internal sealed class ObservedDirectory(IActorDirectory inner) : IActorDirectory
         ActorId id, NodeReference owner, ActorActivationId activation, CancellationToken token = default) =>
         inner.AcquireAsync(id, owner, activation, token);
 
-    public async ValueTask<bool> ReleaseAsync(ActorId id, ActorActivationId activation, CancellationToken token = default)
+    public ValueTask<bool> ReleaseAsync(ActorId id, ActorActivationId activation, CancellationToken token = default) =>
+        inner.ReleaseAsync(id, activation, token);
+
+    public async ValueTask<bool> ReleaseClaimAsync(
+        ActorId id, NodeReference owner, ActorActivationId activation, CancellationToken token = default)
     {
-        ProcessEvidence.Write("release-enter", new { Actor = id.Value, Activation = activation.ToString() });
-        var released = await inner.ReleaseAsync(id, activation, token);
-        ProcessEvidence.Write("release-exit", new { Actor = id.Value, Activation = activation.ToString(), Released = released });
+        var incarnation = owner.Incarnation.Value.ToString("N");
+        ProcessEvidence.Write("release-enter", new { Actor = id.Value, Incarnation = incarnation, Activation = activation.ToString() });
+        var released = await inner.ReleaseClaimAsync(id, owner, activation, token);
+        ProcessEvidence.Write("release-exit", new { Actor = id.Value, Incarnation = incarnation, Activation = activation.ToString(), Released = released });
         return released;
     }
 }

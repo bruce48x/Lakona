@@ -816,9 +816,12 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
         ActorDirectoryRecord retiringRecord,
         CancellationToken cancellationToken)
     {
-        var activation = retiringRecord.ActivationId;
         var released = await Directory!
-            .ReleaseAsync(retiringRecord.ActorId, activation, cancellationToken)
+            .ReleaseClaimAsync(
+                retiringRecord.ActorId,
+                retiringRecord.OwnerReference,
+                retiringRecord.ActivationId,
+                cancellationToken)
             .ConfigureAwait(false);
 
         if (!released)

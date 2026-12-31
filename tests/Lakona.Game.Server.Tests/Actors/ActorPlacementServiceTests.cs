@@ -12,6 +12,20 @@ namespace Lakona.Game.Server.Tests.Actors;
 public sealed class ActorPlacementServiceTests
 {
     [Fact]
+    public async Task Legacy_directory_cannot_silently_downgrade_exact_release()
+    {
+        var host = Member("worker", 1, hostsActor: true).Reference;
+        IActorDirectory legacy = new FakeActorDirectory(host.Node, host.Cluster);
+        var id = ActorId.From("legacy-release");
+        var activation = ActorActivationId.New();
+        var ct = TestContext.Current.CancellationToken;
+
+        Assert.True(await legacy.ReleaseAsync(id, activation, ct));
+        await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(() =>
+            legacy.ReleaseClaimAsync(id, host, activation, ct).AsTask());
+    }
+
+    [Fact]
     public async Task Concurrent_EnsureAsync_calls_for_the_same_local_actor_are_idempotent()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -578,8 +592,13 @@ public sealed class ActorPlacementServiceTests
                 true));
         }
 
-        public ValueTask<bool> ReleaseAsync(ActorId actorId, ActorActivationId expectedActivation, CancellationToken cancellationToken = default)
+        public ValueTask<bool> ReleaseAsync(ActorId actorId, ActorActivationId expectedActivation, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public ValueTask<bool> ReleaseClaimAsync(ActorId actorId, NodeReference expectedOwner,
+            ActorActivationId expectedActivation, CancellationToken cancellationToken = default)
         {
+            Assert.Equal(ProposedOwner, expectedOwner);
             ReleaseCalls++;
             releaseStarted.TrySetResult();
             return StallRelease

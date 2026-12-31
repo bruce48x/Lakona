@@ -47,16 +47,21 @@ internal sealed class TestActorDirectory : IActorDirectory
         }
     }
 
-    public ValueTask<bool> ReleaseAsync(
+    public ValueTask<bool> ReleaseAsync(ActorId actorId, ActorActivationId expectedActivation,
+        CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    public ValueTask<bool> ReleaseClaimAsync(
         ActorId actorId,
+        NodeReference expectedOwner,
         ActorActivationId expectedActivation,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (gate)
         {
-            if (!records.TryGetValue(actorId, out var existing)
-                || existing.ActivationId != expectedActivation)
+            if (!records.TryGetValue(actorId, out var existing))
+                return new(true);
+            if (existing.OwnerReference != expectedOwner || existing.ActivationId != expectedActivation)
             {
                 return new ValueTask<bool>(false);
             }

@@ -98,15 +98,28 @@ internal sealed class DistributedActorDirectory :
             result.Status == ActorDirectoryOperationStatus.Applied);
     }
 
-    public async ValueTask<bool> ReleaseAsync(
+    public ValueTask<bool> ReleaseAsync(
         ActorId actorId,
         ActorActivationId expectedActivation,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var owner = localNode.Reference ?? throw new ActorDirectoryUnavailableException(
+            "Releasing a local activation requires a confirmed process identity.");
+        return ReleaseClaimAsync(actorId, owner, expectedActivation, cancellationToken);
+    }
+
+    public async ValueTask<bool> ReleaseClaimAsync(
+        ActorId actorId,
+        NodeReference expectedOwner,
+        ActorActivationId expectedActivation,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedOwner);
         var result = await ExecuteAsync(
                 ActorDirectoryProtocol.Release,
                 actorId,
-                null,
+                expectedOwner,
                 expectedActivation,
                 cancellationToken)
             .ConfigureAwait(false);
@@ -319,6 +332,7 @@ internal sealed class DistributedActorDirectory :
         {
             result = await partition.ReleaseAsync(
                     actorId,
+                    Host(request),
                     new ActorActivationId(request.Activation),
                     new MembershipViewId(request.View),
                     cancellationToken)
@@ -540,7 +554,7 @@ internal sealed class DistributedActorDirectory :
     private async ValueTask<ActorDirectoryOperationResult> ExecuteAsync(
         RpcMethod<ActorDirectoryRequest, ActorDirectoryReply> method,
         ActorId actorId,
-        NodeReference? proposedOwner,
+        NodeReference? claimOwner,
         ActorActivationId? activation,
         CancellationToken cancellationToken)
     {
@@ -553,6 +567,7 @@ internal sealed class DistributedActorDirectory :
             if (ring.IsEmpty
                 && method.MethodId == ActorDirectoryProtocol.Release.MethodId
                 && localReference is not null
+                && claimOwner == localReference
                 && localNode.StoppingReference == localReference)
             {
                 // No authoritative range remains in this committed view. Claims
@@ -567,9 +582,9 @@ internal sealed class DistributedActorDirectory :
                 ActorId = actorId.Value,
                 View = ring.View.Value,
                 PartitionIndex = owner.Index,
-                HostCluster = proposedOwner?.Cluster.Value ?? Guid.Empty,
-                HostNode = proposedOwner?.Node.Value ?? string.Empty,
-                HostIncarnation = proposedOwner?.Incarnation.Value ?? Guid.Empty,
+                HostCluster = claimOwner?.Cluster.Value ?? Guid.Empty,
+                HostNode = claimOwner?.Node.Value ?? string.Empty,
+                HostIncarnation = claimOwner?.Incarnation.Value ?? Guid.Empty,
                 Activation = activation?.Value ?? Guid.Empty
             };
 
