@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,8 +14,6 @@ namespace Lakona.Rpc.Transport.Tcp
         private readonly int _port;
         private TcpClient? _client;
         private TcpPipeFraming? _framing;
-        private NetworkStream? _stream;
-        private bool _connected;
 
         public TcpTransport(string host, int port)
         {
@@ -24,12 +21,15 @@ namespace Lakona.Rpc.Transport.Tcp
             _port = port;
         }
 
-        public bool IsConnected => _connected && _client is not null && _client.Connected;
+        public bool IsConnected => _framing?.IsOpen == true && _client?.Connected == true;
 
         public async ValueTask ConnectAsync(CancellationToken ct = default)
         {
-            if (_stream is not null)
+            if (_framing is not null)
+            {
+                _framing.ThrowIfClosed();
                 return;
+            }
 
             var client = new TcpClient();
             try
@@ -61,10 +61,8 @@ namespace Lakona.Rpc.Transport.Tcp
                     throw new OperationCanceledException(ct);
                 }
 #endif
-                _stream = client.GetStream();
-                _framing = new TcpPipeFraming(_stream, MaxFrameSize);
+                _framing = new TcpPipeFraming(client.GetStream(), MaxFrameSize);
                 _client = client;
-                _connected = true;
             }
             catch
             {
@@ -75,51 +73,32 @@ namespace Lakona.Rpc.Transport.Tcp
 
         public async ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
         {
-            if (_framing is null)
-                throw new InvalidOperationException("Not connected.");
+            var framing = _framing ?? throw new InvalidOperationException("Not connected.");
 
-            await _framing.SendFrameAsync(frame, ct).ConfigureAwait(false);
+            await framing.SendFrameAsync(frame, ct).ConfigureAwait(false);
         }
 
         public async ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
-            if (_framing is null)
-                throw new InvalidOperationException("Not connected.");
+            var framing = _framing ?? throw new InvalidOperationException("Not connected.");
 
-            return await _framing.ReceiveFrameAsync(ct).ConfigureAwait(false);
+            return await framing.ReceiveFrameAsync(ct).ConfigureAwait(false);
         }
 
         public async ValueTask DisposeAsync()
         {
-            _connected = false;
+            var framing = _framing;
+            _framing = null;
             try
             {
-                if (_framing is not null)
-                    await _framing.DisposeAsync().ConfigureAwait(false);
+                if (framing is not null)
+                    await framing.DisposeAsync().ConfigureAwait(false);
             }
-            catch
-            {
-            }
-
-            try
-            {
-                _stream?.Dispose();
-            }
-            catch
-            {
-            }
-
-            try
+            finally
             {
                 _client?.Dispose();
+                _client = null;
             }
-            catch
-            {
-            }
-
-            _framing = null;
-            _stream = null;
-            _client = null;
         }
     }
 }

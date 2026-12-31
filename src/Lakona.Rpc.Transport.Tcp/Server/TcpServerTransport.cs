@@ -13,77 +13,60 @@ namespace Lakona.Rpc.Transport.Tcp
         private const int MaxFrameSize = RpcProtocolLimits.DefaultMaxTransportFrameSize;
 
         private readonly TcpClient _client;
-        private bool _connected;
+        private bool _disposed;
         private TcpPipeFraming? _framing;
-        private NetworkStream? _stream;
 
         public TcpServerTransport(TcpClient client)
         {
             _client = client ?? throw new ArgumentNullException(nameof(client));
-            _connected = client.Connected;
+            RemoteEndPoint = client.Client.RemoteEndPoint;
         }
 
-        public EndPoint? RemoteEndPoint => _client.Client.RemoteEndPoint;
+        public EndPoint? RemoteEndPoint { get; }
 
-        public bool IsConnected => _connected && _client.Connected;
+        public bool IsConnected => !_disposed && (_framing?.IsOpen ?? true) && _client.Connected;
 
         public ValueTask ConnectAsync(CancellationToken ct = default)
         {
-            if (_stream is not null)
-                return default;
-
-            _stream = _client.GetStream();
-            _framing = new TcpPipeFraming(_stream, MaxFrameSize);
-            _connected = true;
+            if (_disposed)
+                throw new ObjectDisposedException(nameof(TcpServerTransport));
+            if (_framing is not null)
+                _framing.ThrowIfClosed();
+            else
+                _framing = new TcpPipeFraming(_client.GetStream(), MaxFrameSize);
             return default;
         }
 
         public async ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
         {
-            if (_framing is null)
-                throw new InvalidOperationException("Not connected.");
+            var framing = _framing ?? throw new InvalidOperationException("Not connected.");
 
-            await _framing.SendFrameAsync(frame, ct).ConfigureAwait(false);
+            await framing.SendFrameAsync(frame, ct).ConfigureAwait(false);
         }
 
         public async ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
-            if (_framing is null)
-                throw new InvalidOperationException("Not connected.");
+            var framing = _framing ?? throw new InvalidOperationException("Not connected.");
 
-            return await _framing.ReceiveFrameAsync(ct).ConfigureAwait(false);
+            return await framing.ReceiveFrameAsync(ct).ConfigureAwait(false);
         }
 
         public async ValueTask DisposeAsync()
         {
-            _connected = false;
+            if (_disposed)
+                return;
+            _disposed = true;
+            var framing = _framing;
+            _framing = null;
             try
             {
-                if (_framing is not null)
-                    await _framing.DisposeAsync().ConfigureAwait(false);
+                if (framing is not null)
+                    await framing.DisposeAsync().ConfigureAwait(false);
             }
-            catch
-            {
-            }
-
-            try
-            {
-                _stream?.Dispose();
-            }
-            catch
-            {
-            }
-
-            try
+            finally
             {
                 _client.Dispose();
             }
-            catch
-            {
-            }
-
-            _framing = null;
-            _stream = null;
         }
     }
 }

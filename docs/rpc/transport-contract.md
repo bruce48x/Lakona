@@ -51,6 +51,14 @@ back a partially transmitted frame, or guarantee that the connection is reusable
 Do not retry a business operation merely because its transport operation was
 canceled. RPC request outcomes and business retry policy belong above transport.
 
+TCP checks cancellation before staging the length prefix. A canceled queued
+send or a pre-canceled write leaves the stream usable. Once a frame is being
+written, an interrupted or incomplete flush makes that connection terminal.
+The transport closes the stream before another frame can be written, wakes
+the other I/O direction and preserves the cause for the connection owner.
+Disposal joins active I/O before completing the pipes. Reconnect with a
+fresh transport. A complete request may already have reached the peer.
+
 `IsConnected` reports locally known connection state, not verified peer liveness
 or a promise that the next I/O succeeds. Accepted transports can already report
 connected before initialization. Remote closure can be reported as an empty frame

@@ -36,10 +36,12 @@ public sealed class TcpTransportTests
 
         var clientPayload = new byte[] { 1, 2, 3, 4 };
         await pair.Client.SendFrameAsync(clientPayload);
-        Assert.Equal(clientPayload, (await pair.Server.ReceiveFrameAsync()).ToArray());
+        using var request = await pair.Server.ReceiveFrameAsync();
+        Assert.Equal(clientPayload, request.ToArray());
 
         await pair.Server.SendFrameAsync(ReadOnlyMemory<byte>.Empty);
-        Assert.Empty((await pair.Client.ReceiveFrameAsync()).ToArray());
+        using var response = await pair.Client.ReceiveFrameAsync();
+        Assert.Empty(response.ToArray());
     }
 
     [Fact]
@@ -70,8 +72,10 @@ public sealed class TcpTransportTests
         await pair.Client.SendFrameAsync(new byte[] { 10, 11, 12 });
         await pair.Client.SendFrameAsync(new byte[] { 20, 21 });
 
-        Assert.Equal(new byte[] { 10, 11, 12 }, (await pair.Server.ReceiveFrameAsync()).ToArray());
-        Assert.Equal(new byte[] { 20, 21 }, (await pair.Server.ReceiveFrameAsync()).ToArray());
+        using var first = await pair.Server.ReceiveFrameAsync();
+        using var second = await pair.Server.ReceiveFrameAsync();
+        Assert.Equal(new byte[] { 10, 11, 12 }, first.ToArray());
+        Assert.Equal(new byte[] { 20, 21 }, second.ToArray());
     }
 
     [Fact]
