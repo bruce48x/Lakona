@@ -1,266 +1,209 @@
 # Design Philosophy
 
-Lakona is a C# game server framework for teams that want shared contracts,
-hot-reloadable server logic, actor-owned mutable state, typed RPC, reliable
-push, and explicit cluster routing in one product line.
+Lakona is a C# game server framework built around the idea that game
+developers should be able to share C# code between client and server,
+change game logic without restarting the server or losing live game state,
+and grow from a single process to a distributed cluster while keeping the
+same programming model.
 
-Lakona's game framework is built on two foundations:
+Lakona is built on two foundations:
 
-- a process-local actor runtime exposed through `Lakona.Game.Server.Actors`
-- `Lakona.Rpc` for transport, serialization, bidirectional RPC, and source
-  generation
+- A process-local actor runtime that gives mutable game state a clear owner
+  and a sequential execution model.
+- A typed, bidirectional RPC framework that lets clients and servers share
+  C# interfaces and data types across network boundaries.
 
-Everything above those foundations exists to make game-server work simpler:
-sessions, reliable delivery, cluster routing, standard application HTTP,
-hotfix loading, runtime guardrails, and generated project scaffolding.
-
-## Runtime Design Principles
-
-Lakona is designed for a small runtime core, explicit service boundaries,
-isolated mutable state, fail-fast behavior, and operationally practical hot
-updates. These principles are adapted for the .NET and Unity/Godot ecosystem:
-
-- keep the runtime core small and understandable
-- make process and network boundaries visible
-- isolate mutable game state behind message queues
-- treat hot updates as replaceable behavior over stable state
-- fail loudly on invalid topology, lost state, and unsafe configuration
-- keep framework scope narrow so games own their own business policy
-
-### Complexity Budget
-
-A framework surface should carry active runtime behavior or a clear extension
-contract. Simplification follows the compatibility policy in
-[CONTRIBUTING.md](../CONTRIBUTING.md); internal cleanup does not waive published
-API commitments.
-
-Maintainers should treat the following as active simplification pressure:
-
-- Remove unused internal options and aliases. Evaluate published options and
-  compatibility fields under the contributor compatibility policy before removal.
-- Prefer generated, typed binding over stringly runtime lookup for hotfix
-  callbacks, actor calls, and service dispatch surfaces.
-- Keep process, DI, serializer, cluster, and hotfix-generation boundaries
-  visible. Hidden fallback providers, global service replacement, or ambient
-  scopes must remain isolated and documented until they can be replaced by an
-  explicit boundary.
-- Keep Hotfix dependency resolution layered: generation-local registrations
-  override the stable root provider, while unshadowed stable application
-  services remain available through constructor injection. This is an
-  intentional lifetime composition boundary for paired application assemblies,
-  not an implicit fallback to replace with a second allow-list or service
-  bridge.
-- Keep `LakonaGameServer.RunAsync` as the one-command generated-project entry
-  point, but do not let it accumulate unrelated startup logic directly. New
-  startup responsibilities should be factored behind named composition steps.
-- Source generators may generate multiple runtime products, but their internal
-  implementation should be organized by product boundary so state accessors,
-  RPC service proxies, actor refs, generic actor call helpers, and diagnostics can evolve
-  independently.
-
-`LakonaGameServer.RunAsync` is therefore a thin public facade. The internal
-bootstrapper owns pre-provider discovery, service composition, validation, and
-host construction. The internal node lifecycle owns component startup, initial
-Hotfix loading, dependency ordering, and reverse cleanup. The standard Host
-lifecycle publishes readiness after all hosted services start and closes
-admission before they stop. The runner executes the Host, stops it after a
-startup failure, and disposes the provider. Their order
-remains explicit and testable instead of becoming another extensibility
-contract. Startup, readiness, rollback, and resource ownership are detailed in
-[Hotfix Components](./hotfix/components.md#startup).
-
-Complexity review is separate from runtime correctness. Tests can prove that a
-capability works without proving that the authoring model is minimal. Generated
-starter projects are the strictest user-experience test: if a starter teaches a
-concept, that concept should be worth carrying.
+On these foundations, Lakona provides the infrastructure for running and
+evolving a live game, including sessions, reliable push, cluster routing,
+application HTTP, hot reloading, runtime guardrails, and project scaffolding.
+Game developers retain control over their gameplay, data model, persistence,
+and deployment topology.
 
 ## Core Principles
 
 ### No Assumed Game Type
 
-Lakona must be suitable for any type of game, including MMORPGs, MOBAs,
-minigames, shooters, racing games, and other genres. The framework must not
-assume a particular game's business structure or lifecycle.
+A round-based game might create a room for each match. A persistent world
+might keep a region alive for months as players come and go. Both need a way
+to coordinate changes to shared state, but each has different rules for
+when to create, save, and discard it.
 
-Applications decide the business meaning, granularity, lifetime, and placement
-of Actors, how gameplay progresses, and how business state is persisted and
-recovered. Rooms, matches, world regions, and player shards are application
-choices, not mandatory framework units. Samples and generated starter games
-illustrate possible uses of the infrastructure; their gameplay models do not
-define requirements for other games.
+Lakona leaves those decisions to the game. A room, match, or world region
+in a sample illustrates one way to use the framework. No game has to adopt
+that structure to use Actors, sessions, or RPC.
 
-Framework capabilities should provide reusable infrastructure across game
-types. Architectural simplification must preserve that freedom rather than
-require applications to adopt one genre's organization. Keep the complexity
-budget small: this principle does not justify speculative extension points or
-moving game-specific systems into the framework.
+### Keep the Framework Small
 
-### Simple Core, Explicit Boundaries
+A useful test for a new feature is whether games with different rules can
+use it without inheriting one another's policies. Lakona can route a join
+request to the node that owns a match. The game decides who can join, how
+to balance teams, and where to store the result.
 
-Lakona separates the runtime layers:
+Keep the same separation inside the framework. An Actor mailbox can serialize
+work without knowing how a message crossed the network. RPC can deliver a
+callback without knowing how a Game Session resumes. Each layer should be
+understandable on its own.
 
-```txt
-Application Hotfix behavior
-  -> Lakona game infrastructure: ingress, sessions, reliable push, cluster
-     -> ASP.NET Core and Kestrel: management and application HTTP
-     -> Lakona.Rpc: bidirectional RPC contracts, frames, and transports
-     -> process-local actor runtime: mailbox, lifecycle, call/response
-  -> .NET runtime
-```
+Every option or extension point needs a concrete use. A
+[generated project](./tool/default-experience.md) makes the cost of each
+abstraction visible. Developers can start the server with
+`LakonaGameServer.RunAsync` without learning how the host is built or how
+components start and stop. Keep those responsibilities separate internally
+and preserve [published API commitments](../CONTRIBUTING.md) when simplifying
+the framework.
 
-Lower layers do not know about higher layers. The process-local actor mailbox
-does not know about networking. RPC does not know about game sessions. Lakona
-infrastructure does not contain product-specific gameplay or HTTP rules.
+### Share Code Across Client and Server
 
-### Stable State, Replaceable Behavior
+When both sides of a game need the same definition, developers should be
+able to write it once in C#. This applies to RPC interfaces, messages, and
+callbacks. It can also apply to gameplay code. For example, a client can
+preview a reward using the same calculation the server uses to award it.
 
-Hotfix is not a plugin side path. It is the default authoring model for game
-business logic.
-
-Long-lived state and shared protocol shape stay in stable assemblies: actor
-fields, session ownership, RPC contracts, persistence handles, timers,
-diagnostics, and process lifecycle. Application HTTP declarations and handlers
-live together in `Server.Hotfix`; the initial generation freezes their
-process-local route manifest and stable hosting assigns internal endpoint
-slots. Later Hotfix generations may replace behavior but may not mutate that
-manifest without a process restart.
-
-Stable resource handles and optional component State belong in Server.App.
-Register component-owned stable services through HotfixComponent's optional
-ComponentConfigureServices method before root Build; AddServices remains the
-host-wide composition entry. Business resource
-initialization, operations and graceful closure belong to HotfixComponent in
-Server.Hotfix. Start runs once before consumers and Ready; reload replaces logic
-while preserving State; final Stop uses the latest generation in reverse
-dependency order. No background-task framework or Actor-like mailbox is added.
-See [Hotfix Components](./hotfix/components.md).
-
-`Server.App` and `Server.Hotfix` are paired parts of one application, not a
-host and an untrusted third-party plugin. Hotfix constructors may therefore
-receive stable business interfaces from the root provider without a duplicate
-export list. The current generation provider remains a separate object graph
-because its dependencies have a different lifetime; it resolves first so a
-generation-local registration can deliberately shadow a stable registration.
-Generation scopes and dispatch publication still pin in-flight work to one
-coherent generation and are independent of this dependency-resolution policy.
-
-Do not propose a stable-service bridge or allow-list merely to restate root
-registrations. Such a bridge adds a second source of truth without removing
-either service graph or the generation scope. Reconsider an allow-list only if
-Hotfix becomes an untrusted extension boundary, different tenants require
-service capabilities, or another concrete isolation requirement appears.
-
-This gives live updates without pretending every part of a running process can
-be swapped safely. State shape changes still require a stable deployment and a
-compatibility tag change.
+Sharing a calculation leaves the server in control of the result. The
+server can check the player's eligibility and record the award using data
+and rules that never ship to the client.
 
 ### Actors Own Mutable Game State
 
-Rooms, players, lobbies, matchmaking queues, leaderboards, and schedulers are
-good actor candidates when they own mutable state and need sequential decisions.
+When two players try to take the last seat in a room, one owner must decide
+which request succeeds. A room Actor can check capacity and assign the seat
+in one turn. The next request observes the updated roster.
 
-An actor is a concurrency boundary, not an entity framework object. Actor state
-is stable. Business behavior belongs in hotfix behavior methods that execute
-inside actor turns.
+An Actor processes one mailbox turn at a time. Choose the boundary around
+the decisions that must happen in sequence. A room can own its entire
+roster without making every entry a separate Actor. See
+[Actors and Hotfix Behavior](./actor.md).
 
-### Distributed Calls Must Show Placement Intent
+### Stable State, Replaceable Behavior
 
-Remote cost must not disappear behind local-looking magic. Actor calls use
-generated selectors:
+Changing a room's admission rules should leave its current roster intact.
+Lakona makes this separation the default way to write server logic.
+`Server.App` holds long-lived state and resources. `Server.Hotfix` contains
+the behavior that acts on them.
 
-```csharp
-await actors.Route<RoomActor>(roomId).CallAsync(static behavior => behavior.JoinAsync, request, cancellationToken);
-await actors.Local<RoomActor>(roomId).CallAsync(static behavior => behavior.JoinAsync, request, cancellationToken);
-```
+A turn already in progress finishes under the rules it started with.
+Turns that begin after a reload use the new rules against the same state.
+Changing the layout of that state requires a new stable deployment and an
+updated [BuildTag](./deployment.md). See
+[Actor Turns and Hotfix Generations](./actor.md#actor-turns-and-hotfix-generations).
 
-`Route(id)` is the normal business path and owns directory lookup plus node
-selection. `Local(id)` means this process only after the caller has already
-proven local ownership. The behavior method stays explicit, while placement
-remains visible.
+### Make Process and Network Boundaries Explicit
 
-### Ordered Replay Within One Session Owner
+A call that can cross the network has different costs and failure modes
+from one that stays in the current process. The caller should be able to
+express which kind of call the operation permits.
 
-Exactly-once delivery is the wrong default promise for real-time game servers.
-While the exact gateway owner and its process-local session state survive,
-Lakona reliable push uses monotonically increasing sequence numbers,
-a contiguous receive cursor and bounded replay. The client suppresses duplicate
-admissions. A gap requires refreshing authoritative state. Receipt alone cannot
-prove a business operation completed.
+For an existing room, use `actors.Route<RoomActor>(roomId)` to let Lakona
+locate its owner and make the call locally or remotely. Use
+`actors.Local<RoomActor>(roomId)` only when the caller has already
+established that this process owns the room. Both forms make the choice
+visible at the [call site](./actor.md#calling-actors).
 
-`Accepted` means only that the producer-local bounded queue owns the
-notification. Route failure or loss of the gateway process may still result in
-zero delivery because the built-in queue and replay history are not durable or
-replicated. When that state is lost, the client receives an explicit lost-state
-outcome instead of a false continuity guarantee. Applications re-establish
-business state from authoritative data after state loss. Cross-owner session
-and pending-push recovery is outside the built-in guarantee and is not exposed
-as a pluggable storage capability. See [Sessions](./session.md) for the recovery
-contract.
+### Make Failures Explicit
 
-### Node Is The Deployment Unit
+Reject invalid topology and unsafe configuration before accepting game
+traffic. If a required component fails to start, the node must stay unready
+and report the cause so operators can correct the problem. See
+[Guardrails](./guardrails.md).
 
-A node is one OS process. Each Actor declares its role in code; HotfixComponent
-types may declare a role, and unmarked components run on every node. Each
-process selects the roles it serves through `Lakona:Node:Roles`. One
-development process can select all application roles, while production nodes
-can select different role sets. See
-[Node Roles And Actor Hosting](./configuration.md#node-roles-and-actor-hosting).
+The same principle applies during play. When a gateway loses the state
+needed to resume a session, it must tell the client. Reporting success
+would let the game continue with an incomplete view of the world.
 
-### Framework Scope Is Intentionally Narrow
+### Keep Deployment Flexible
 
-Lakona does not provide:
-
-- account systems or authentication policy
-- matchmaking algorithms
-- room rules or gameplay simulation
-- persistence schema
-- reward models, economies, or inventory systems
-- client rendering, UI, or physics
-
-Those decisions belong to the game. Lakona provides infrastructure and
-guardrails.
+Developers should be able to run a complete game server in one process
+during development and distribute the work across nodes in production.
+A room's admission rules should work in either deployment. The game chooses
+where rooms may run, and the framework locates the owner of each room.
 
 ## Key Decisions
 
 ### Actor Identity
 
-The process-local runtime and cluster-facing actor APIs use the same
-string-backed `ActorId`. Game entities therefore keep one readable identity
-across the local registry, mailbox diagnostics, directory ownership, and remote
-routing, such as `player:alice` or `room:42`.
+The local registry, cluster directory, and diagnostics use the same
+string-backed `ActorId`. Generated selectors combine the Actor name and
+escaped business key as `<actor-name>/<escaped-key-value>`. Developers can
+follow the same logical Actor across nodes and use `ActivationId` to identify
+one particular instance. See [Identity and Keys](./actor.md#identity-and-keys).
 
 ### Hotfix DLLs
 
-Lakona uses .NET `AssemblyLoadContext` instead of Lua or JavaScript. Hotfix
-assemblies can reference stable C# types, use normal debugging tools, and keep
-compile-time checks. The tradeoff is intentional: behavior can reload, state
-layout cannot casually change under a running process.
+Lakona loads C# assemblies into a collectible .NET `AssemblyLoadContext`.
+Developers can use the same compiler, debugger, and stable application
+types when writing reloadable behavior. A retired generation can unload
+once its work finishes and references to it are released.
+
+`Server.App` and `Server.Hotfix` belong to one application, but their
+dependencies have different lifetimes. Each Hotfix generation resolves its
+own services first and can use stable services from the application through
+constructor injection. A separate export list would duplicate those registrations.
+See [Hotfix Architecture](./hotfix/architecture.md#startup-configuration)
+and [Hotfix Components](./hotfix/components.md).
+
+### Typed RPC and Source Generation
+
+`Lakona.Rpc` generates typed clients, server bindings, and notification
+bindings from shared C# contracts at compile time. A change to a method
+signature can surface at affected call sites when developers rebuild.
+Published numeric IDs still identify operations on the wire, so clients
+and servers built at different times depend on stable IDs and compatible
+message formats. See [RPC Architecture](./rpc/architecture.md) and
+[Source Generation](./rpc/source-generation.md).
 
 ### RPC Status
 
-RPC status values describe framework outcomes only. Business failures such as
-login rejection, room full, cooldown not ready, or insufficient inventory space
-belong in business DTOs.
+When two players request the last seat, both RPCs can succeed. One reply
+confirms the reservation and the other says the room is full. Both carry
+`RpcStatus.Ok`. Other status codes let clients handle framework failures
+such as missing methods and server overload consistently across games.
+See the [RPC Status Model](./rpc/status-error-model.md).
 
-### Transport And Serializer Choice
+### Transport and Serializer Choice
 
-Transports and serializers are infrastructure decisions. Gameplay code should
-not care whether a contract is carried over TCP, WebSocket, KCP, JSON, or
-MemoryPack. Client-facing endpoints remain explicit application choices;
-node-to-node cluster RPC is fixed to TCP + MemoryPack by
-`Lakona.Game.Server`. The concrete composition contract belongs to
-[Cluster](./cluster.md#cluster-rpc-composition).
+Games choose transports and serializers for client endpoints. The same
+gameplay contract can serve clients over TCP, WebSocket, or KCP with
+compatible serializers such as JSON or MemoryPack. Within a cluster,
+Lakona controls both ends of each connection and uses TCP with MemoryPack
+so every node speaks the same protocol. See
+[Cluster RPC Composition](./cluster.md#cluster-rpc-composition).
+
+### Session Recovery and Reliable Push
+
+A Game Session can outlive its connection. With Reliable Push enabled, the
+owning gateway retains a bounded history of sequenced notifications. On
+resume, the client reports the highest sequence it has received without a
+gap. The gateway replays the missing notifications in order. The client
+suppresses duplicates.
+
+If the history no longer covers the gap, the gateway returns
+`StateRefreshRequired` instead of replaying a partial history. If the
+owner restarts or the client reconnects to another gateway, the result is
+`StateLost`. In either case the game must recover from authoritative data.
+
+The queue and replay history live in memory. `Accepted` means the producer
+queued a notification locally. Delivery can still fail, and even client
+receipt cannot prove that a business operation completed. See
+[Reliable Push and Resume](./session.md#reliable-push-and-resume).
+
+### Node as the Deployment Unit
+
+Each node is one OS process. Each Actor type declares a role in code.
+A Hotfix component can declare a role or run on every node. Each process
+selects its roles through `Lakona:Node:Roles`. For example, a development
+node can serve both gateway and battle roles, while production can run
+separate groups of gateway and battle nodes. See
+[Node Roles and Actor Hosting](./configuration.md#node-roles-and-actor-hosting).
 
 ### Application HTTP
 
-Standard HTTP request/response ingress is a first-class game-server capability,
-not an RPC transport. `Lakona.Game.Server` uses one ASP.NET Core host and
-Kestrel server for framework Management HTTP and independently configured
-Application HTTP listeners.
+A payment provider can send a webhook and receive a response without
+establishing a Game Session. Lakona handles these requests through a
+separate HTTP interface alongside bidirectional game RPC. HTTP callers
+do not acquire callback or replay capabilities.
 
-Payment providers, operations tools, and other HTTP callers do not implicitly
-create Game Sessions or gain callback, resume, or reliable-push semantics.
-Stable generated binders acquire the current Hotfix generation for each
-application request; all product behavior remains in `Server.Hotfix`.
-Management routes remain isolated under `/_lakona/**`. See
-[Application HTTP](./http.md).
+One ASP.NET Core host serves application and management traffic on separately
+configured listeners. The initial Hotfix generation fixes the application
+routes for the life of the process. Later generations can replace their
+handlers. Framework operations stay under `/_lakona/` on the management
+listener. See [Application HTTP](./http.md).
