@@ -265,9 +265,12 @@ public sealed partial class ActorActivationCatalogTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Failed_create_keeps_exact_claim_until_start_finishes_and_destroy_is_retried(bool cancelCaller)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Failed_create_keeps_exact_claim_until_start_finishes_and_destroy_is_retried(
+        bool cancelCaller, bool exactRetry)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         var dispatcher = new UncancellableStartActorLifecycleDispatcher();
@@ -316,13 +319,22 @@ public sealed partial class ActorActivationCatalogTests
 
         await dispatcher.Finished.Task.WaitAsync(cancellationToken);
         provider.GetRequiredService<ActorRuntimeOptions>().DeactivationTimeout = TimeSpan.FromSeconds(5);
-        await catalog.DestroyExactAsync<HostedTestActor>(
-            actorId, claim.OwnerReference, claim.ActivationId, cancellationToken);
+        if (exactRetry)
+            await catalog.DestroyExactAsync<HostedTestActor>(
+                actorId, claim.OwnerReference, claim.ActivationId, cancellationToken);
+        else
+            await catalog.DestroyAsync<HostedTestActor>(actorId, cancellationToken);
+        Assert.Equal(0, dispatcher.StopCalls);
         Assert.Empty(snapshots.CaptureRecoveryClaims());
         Assert.Equal(ActorActivationState.Invalid, catalog.GetActivationState(actorId));
         Assert.Null(await directory.ResolveAsync(actorId, cancellationToken));
-        Assert.True((await directory.AcquireAsync(
-            actorId, RemoteReference, ActorActivationId.New(), cancellationToken)).Acquired);
+        var replacement = await directory.AcquireAsync(
+            actorId, RemoteReference, ActorActivationId.New(), cancellationToken);
+        Assert.True(replacement.Acquired);
+        await catalog.DestroyExactAsync<HostedTestActor>(
+            actorId, claim.OwnerReference, claim.ActivationId, cancellationToken);
+        Assert.Equal(replacement.Record, await directory.ResolveAsync(actorId, cancellationToken));
+        Assert.Equal(0, dispatcher.StopCalls);
     }
 
     [Fact]

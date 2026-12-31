@@ -215,12 +215,10 @@ internal sealed partial class ActorActivationCatalog :
     private async ValueTask<ActorHostingLocalRetireResult> RetireLocalAsync(
         Type actorType,
         ActorId actorId,
-        Func<object, CancellationToken, ValueTask> stop,
         TimeSpan drainTimeout,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(actorType);
-        ArgumentNullException.ThrowIfNull(stop);
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
 
@@ -231,7 +229,7 @@ internal sealed partial class ActorActivationCatalog :
 
         // A timeout keeps the exact retired cell reserved. A later Destroy retry
         // must prove lifecycle completion before Actor Location can be released.
-        var retired = await cell.RetireAsync(stop, drainTimeout, cancellationToken).ConfigureAwait(false);
+        var retired = await cell.RetireAsync(drainTimeout, cancellationToken).ConfigureAwait(false);
         return new(
             retired ? ActorHostingLocalRetireStatus.Retired : ActorHostingLocalRetireStatus.TimedOut,
             actorId,
@@ -1018,7 +1016,6 @@ internal sealed partial class ActorActivationCatalog :
         }
 
         public async ValueTask<bool> RetireAsync(
-            Func<object, CancellationToken, ValueTask> stop,
             TimeSpan timeout,
             CancellationToken cancellationToken)
         {
@@ -1031,10 +1028,15 @@ internal sealed partial class ActorActivationCatalog :
                 ActorWorkItem work = new(
                     static async (actor, state, ct) =>
                     {
-                        var retire = (ActorRetireState)state;
+                        var cell = (ActorCell)state;
+                        // Failed creation still needs this mailbox barrier, including
+                        // on retries, but never earned a matching ActorStop.
+                        if (!cell._mailbox.HasOpenedAdmission) return null;
+                        var dispatcher = cell._runtime._lifecycleDispatcher;
+                        if (!dispatcher.HasStopHook(cell.ActorType)) return null;
                         try
                         {
-                            await retire.Stop(actor, ct).ConfigureAwait(false);
+                            await dispatcher.StopAsync(cell.ActorType, cell._id, actor, ct).ConfigureAwait(false);
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested)
                         {
@@ -1042,12 +1044,12 @@ internal sealed partial class ActorActivationCatalog :
                         }
                         catch (Exception exception)
                         {
-                            retire.Cell.LogStopFailure(exception);
+                            cell.LogStopFailure(exception);
                         }
 
                         return null;
                     },
-                    new ActorRetireState(this, stop),
+                    this,
                     linkedCts.Token);
                 await _mailbox.CallAsync(
                     work,
@@ -1227,10 +1229,6 @@ internal sealed partial class ActorActivationCatalog :
                 "Actor {ActorId} stop logic failed; cleanup will continue for the exact activation.",
                 _id.Value);
         }
-
-        private readonly record struct ActorRetireState(
-            ActorCell Cell,
-            Func<object, CancellationToken, ValueTask> Stop);
     }
 
     private sealed class ActorTurnScope(ActorCell cell)

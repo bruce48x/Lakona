@@ -248,9 +248,6 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
             actorType,
             actorId,
             registeredRecord,
-            _lifecycleDispatcher.HasStopHook(actorType)
-                ? (actor, ct) => _lifecycleDispatcher.StopAsync(actorType, actorId, actor, ct)
-                : static (_, _) => default,
             nameof(DestroyAsync),
             cancellationToken).ConfigureAwait(false);
     }
@@ -261,7 +258,6 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
         Type actorType,
         ActorId actorId,
         ActorDirectoryRecord? registeredRecord,
-        Func<object, CancellationToken, ValueTask> stop,
         string operation,
         CancellationToken cancellationToken)
     {
@@ -271,7 +267,6 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
             retireResult = await RetireLocalAsync(
                 actorType,
                 actorId,
-                stop,
                 _options.DeactivationTimeout,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -611,7 +606,6 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
                             actorType,
                             actorId,
                             registeredByThisCall ? registeredRecord : null,
-                            static (_, _) => default,
                             strict ? nameof(CreateAsync) : nameof(EnsureAsync),
                             cleanupToken)).ConfigureAwait(false);
                 }

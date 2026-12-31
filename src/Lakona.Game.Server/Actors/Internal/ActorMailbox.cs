@@ -67,13 +67,15 @@ internal sealed class ActorMailbox
 
     internal bool IsStopping => _catalogDraining.IsCancellationRequested || Volatile.Read(ref _stopping) != 0;
 
-    internal bool IsAdmissionOpen => Volatile.Read(ref _admissionOpen) != 0;
+    // Monotonic for this exact activation. Stopping blocks new writes without
+    // erasing whether the startup sequence ever reached business admission.
+    internal bool HasOpenedAdmission => Volatile.Read(ref _admissionOpen) != 0;
 
     internal void OpenAdmission() => Volatile.Write(ref _admissionOpen, 1);
 
     internal ActorTellResult TryPost(ActorWorkItem work)
     {
-        if (IsStopping || !IsAdmissionOpen)
+        if (IsStopping || !HasOpenedAdmission)
         {
             Reject(work, "stopping", "Actor is stopping.");
             return ActorTellResult.ActorUnavailable;
@@ -112,7 +114,7 @@ internal sealed class ActorMailbox
             throw new ArgumentOutOfRangeException(nameof(responseTimeout));
         }
 
-        if ((!IsAdmissionOpen || IsStopping) && !allowStopping)
+        if ((!HasOpenedAdmission || IsStopping) && !allowStopping)
         {
             Reject(work, "stopping", "Actor is stopping.");
             throw new InvalidOperationException($"Actor {_actorId} is stopping.");
