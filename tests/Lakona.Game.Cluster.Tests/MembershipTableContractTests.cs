@@ -448,6 +448,41 @@ public abstract partial class MembershipTableContractTests
     });
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task Replaced_observers_cannot_retire_a_peer_even_after_a_CAS_conflict(
+        bool replacedDuringCommit, bool vote) => RunAsync(async (table, ct) =>
+    {
+        await table.AllocateGenerationAsync(BuildTag, ct);
+        var (target, _, _) = await CreateActiveEntryAsync(table, ct);
+        var intercepted = new BeforeDeathTable(table);
+        var now = new FixedTimeProvider(target.IAmAliveTime.AddHours(1));
+        MembershipTableManager Observer() => new(new NodeId("observer"), NodeIncarnationId.New(),
+            new NodeEndpoint("tcp://127.0.0.1:22001"), new ClusterBuildTag(BuildTag),
+            intercepted, new ClusterMembershipState(), now);
+        var old = Observer();
+        await old.JoinAsync(ct);
+        if (vote) await old.ActivateAsync(null, [], [], ct);
+        var successor = Observer();
+        if (replacedDuringCommit)
+            intercepted.BeforeDeath = async () => await successor.JoinAsync(ct);
+        else
+            await successor.JoinAsync(ct);
+
+        await Assert.ThrowsAsync<ClusterMembershipFencedException>(() => vote
+            ? old.TrySuspectAsync(target.Reference, 1, TimeSpan.FromMinutes(3), ct).AsTask()
+            : old.TryMarkDefunctAsync(target.Reference, TimeSpan.FromMinutes(10), ct).AsTask());
+        Assert.Equal(replacedDuringCommit ? 1 : 0, intercepted.DeathAttempts);
+        var rows = await table.ReadOrCreateAsync(ct);
+        var after = rows.Entries.Single(row => row.Reference == target.Reference);
+        Assert.Equal(MembershipTableStatus.Active, after.Status);
+        Assert.Empty(after.SuspectVotes);
+        Assert.Equal(MembershipTableStatus.Joining, rows.Entries.Single(row => row.Reference == successor.Local).Status);
+    });
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public Task HeartbeatConflictDoesNotPreventVoteBasedDeathOrGracefulStop(bool gracefulStop) => RunAsync(async (table, ct) =>

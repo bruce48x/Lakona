@@ -434,7 +434,8 @@ Refreshes from gossip, probes, directory catch-up and table maintenance all
 apply the same identity check. A confirmed loss closes admission and withdraws
 readiness before the caller sees the failure. The membership worker requests
 host shutdown so application callbacks can wait for the discovering request
-to finish.
+to finish. An observer rechecks its own identity in the same table view used
+to vote or declare a stale peer dead, including after a write conflict.
 
 One Membership service owns two independently progressing, serial asynchronous
 loops: table refresh/heartbeat/defunct cleanup, and peer gossip/probing/suspicion.

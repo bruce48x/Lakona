@@ -203,7 +203,8 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
         var conflicts = 0;
         while (true)
         {
-            var snapshot = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
+            var (snapshot, observer) = await ReadLocalAsync(cancellationToken).ConfigureAwait(false);
+            if (observer.Status == MembershipTableStatus.Stopping) return false;
             var targetEntry = snapshot.Entries.SingleOrDefault(entry => entry.Reference == target);
             if (targetEntry?.Status != MembershipTableStatus.Active)
             {
@@ -229,7 +230,7 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
                 continue;
             }
 
-            var committed = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
+            var (committed, _) = await ReadLocalAsync(cancellationToken).ConfigureAwait(false);
             membership.Publish(new MembershipTableSnapshotProjection(committed));
             return true;
         }
@@ -250,10 +251,9 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
         var conflicts = 0;
         while (true)
         {
-            var snapshot = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
-            var observerEntry = snapshot.Entries.SingleOrDefault(entry => entry.Reference == observer);
+            var (snapshot, observerEntry) = await ReadLocalAsync(cancellationToken).ConfigureAwait(false);
             var targetEntry = snapshot.Entries.SingleOrDefault(entry => entry.Reference == target);
-            if (observerEntry?.Status != MembershipTableStatus.Active || targetEntry?.Status != MembershipTableStatus.Active)
+            if (observerEntry.Status != MembershipTableStatus.Active || targetEntry?.Status != MembershipTableStatus.Active)
             {
                 return false;
             }
@@ -296,7 +296,7 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
                 continue;
             }
 
-            var committed = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
+            var (committed, _) = await ReadLocalAsync(cancellationToken).ConfigureAwait(false);
             membership.Publish(new MembershipTableSnapshotProjection(committed));
             return candidate.Status == MembershipTableStatus.Dead;
         }
