@@ -99,75 +99,9 @@ function Get-MsBuildArgs {
     return @("-m:1", "/nr:false")
 }
 
-function Stop-SampleProcesses {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string[]]$MatchTerms
-    )
-
-    try {
-        if ($IsWindows) {
-            $processes = @(Get-CimInstance Win32_Process | Where-Object {
-                if ([string]::IsNullOrWhiteSpace($_.CommandLine)) {
-                    return $false
-                }
-
-                foreach ($term in $MatchTerms) {
-                    if (-not [string]::IsNullOrWhiteSpace($term) -and $_.CommandLine.IndexOf($term, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                        return $true
-                    }
-                }
-
-                return $false
-            })
-        } elseif ($IsLinux) {
-            $processes = @(Get-Process -Name "dotnet" -ErrorAction SilentlyContinue | Where-Object {
-                $cmdline = $null
-                try {
-                    $cmdPath = "/proc/$($_.Id)/cmdline"
-                    if (Test-Path $cmdPath) {
-                        $cmdline = (Get-Content -Path $cmdPath -Raw -ErrorAction SilentlyContinue) -replace "\0", " "
-                    }
-                } catch { }
-
-                if ([string]::IsNullOrWhiteSpace($cmdline)) {
-                    return $false
-                }
-
-                foreach ($term in $MatchTerms) {
-                    if (-not [string]::IsNullOrWhiteSpace($term) -and $cmdline.IndexOf($term, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                        return $true
-                    }
-                }
-
-                return $false
-            })
-        } else {
-            # macOS: skip process-level matching; Get-CimInstance is Windows-only
-            return
-        }
-    } catch {
-        Write-Warning "Skipping process cleanup: $($_.Exception.Message)"
-        return
-    }
-
-    foreach ($process in $processes) {
-        if ($process.ProcessId -eq $PID) {
-            continue
-        }
-
-        try {
-            Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop
-            Write-Host "==> stopped existing process $($process.ProcessId) for $Sample" -ForegroundColor Yellow
-        } catch {
-            Write-Warning "Failed to stop process $($process.ProcessId): $($_.Exception.Message)"
-        }
-    }
-}
-
+# Servers belong to the foreground terminal that launched them. Other clones
+# and transports share assembly names and may be running at the same time.
 if (-not $SkipBuild) {
-    Stop-SampleProcesses -MatchTerms @($projectPath, $targetDllPath, "$assemblyName.dll", "$assemblyName.exe")
-
     $buildArgs = @($projectPath, "-c", $Configuration, "-v", $Verbosity) + (Get-MsBuildArgs)
     if ($DisableBuildServer) {
         $buildArgs += "--disable-build-servers"
@@ -187,10 +121,6 @@ if (-not $SkipBuild) {
 }
 
 if ($Run) {
-    if ($SkipBuild) {
-        Stop-SampleProcesses -MatchTerms @($projectPath, $targetDllPath, "$assemblyName.dll", "$assemblyName.exe")
-    }
-
     if (-not (Test-Path $targetDllPath)) {
         throw "Built server assembly not found: $targetDllPath"
     }
@@ -207,5 +137,9 @@ if ($Run) {
 
     Write-Host "==> dotnet $($runArgs -join ' ')" -ForegroundColor Cyan
     & dotnet @runArgs
-    exit $LASTEXITCODE
+    $serverExit = $LASTEXITCODE
+    if ($serverExit -ne 0) {
+        Write-Warning "If the port is in use, stop the previous server in its terminal or select a different -Port."
+    }
+    exit $serverExit
 }

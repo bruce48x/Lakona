@@ -16,7 +16,7 @@ The script packs the current Lakona libraries, installs the matching NuGetForUni
 
 ## Updating dependencies
 
-Run the same command after changing a package version or switching branches. Commit the changed manifests with the corresponding source version. Use `-Check` to fail on a stale manifest instead of rewriting it. The script only replaces `Client/Assets/Packages`, which contains disposable NuGet files. Keep Unity's separate `Client/Packages` files in Git.
+Run the same command after changing a package version or switching branches. Commit the changed manifests with the corresponding source version. Use `-Check` to fail on a stale manifest instead of rewriting it. The script only replaces `Client/Assets/Packages`, which contains disposable NuGet files. Keep Unity's separate `Client/Packages` files in Git. Both modes recheck the tracked manifest before swapping caches. If it changed, review the edit and rerun the command.
 
 The project generator and these samples share the package catalog, SDK resolver, archive staging and validation. Tool and Hub projects still include the complete restored dependency snapshot.
 
