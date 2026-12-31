@@ -31,7 +31,6 @@ internal sealed record ClientEndpoint(LakonaTransport Transport, LakonaSerialize
         var root = ClientListenerSettings.Parse(settings);
         var options = root?["Lakona"];
         var endpoints = ClientListenerSettings.List(options?["Endpoints"], "Lakona:Endpoints");
-        var used = endpoints.Select(node => ClientListenerSettings.Port(node?["Port"])).ToHashSet();
         var candidates = endpoints.Select(Parse).OfType<ClientEndpoint>().Where(e =>
             e.Web == web && (request.Port == null || request.Port == e.Port) &&
             (request.Transport == null || request.Transport == e.Transport) &&
@@ -45,14 +44,11 @@ internal sealed record ClientEndpoint(LakonaTransport Transport, LakonaSerialize
             return selected;
         }
 
-        var port = request.Port ?? 20001;
-        if (request.Port == null)
-            while (used.Contains(port) || port is 20080 or 20081) port++;
-        if (port > 65535 || used.Contains(port))
-            throw new ArgumentException("Port in use by an incompatible listener. Choose a different --port.");
         var occupied = endpoints.Select(node => (string?)node?["Transport"]).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var transport = request.Transport ?? (web || !occupied.Contains("websocket") ? LakonaTransport.WebSocket :
             !occupied.Contains("tcp") ? LakonaTransport.Tcp : LakonaTransport.Kcp);
+        var preview = (request.AddEndpoint && web) || plan.Read(Path.Combine(app, "WebPreview.cs")) != null;
+        var port = ClientListenerSettings.SelectPort(options, endpoints, transport, request.Port, preview);
         var target = new ClientEndpoint(transport, request.Serializer ?? LakonaSerializer.Json,
             "127.0.0.1", port, transport == LakonaTransport.WebSocket ? "/ws" : "", web);
 

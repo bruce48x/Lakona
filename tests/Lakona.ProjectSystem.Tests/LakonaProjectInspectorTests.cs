@@ -291,12 +291,12 @@ public sealed class LakonaProjectInspectorTests
     }
 
     [Theory]
-    [InlineData("true", "localhost")]
-    [InlineData("true", "*")]
-    [InlineData("true", "0.0.0.0")]
-    [InlineData("false", "localhost")]
-    [InlineData("true", "192.0.2.11")]
-    public void EndpointPreviewAgreesWithHost(string enabled, string address)
+    [InlineData("true", "localhost", 20002)]
+    [InlineData("true", "*", 20002)]
+    [InlineData("true", "0.0.0.0", 20002)]
+    [InlineData("false", "localhost", 20001)]
+    [InlineData("true", "192.0.2.11", 20001)]
+    public void EndpointPreviewAgreesWithHostAndIncludesActiveBindings(string enabled, string address, int expected)
     {
         using var project = TestProject.Create();
         project.Write("Client/index.html", "");
@@ -320,6 +320,14 @@ public sealed class LakonaProjectInspectorTests
         Assert.Contains("ReliablePush true", web.ListenerPolicy);
         Assert.Contains(Assert.Single(bound.RpcServices), web.ListenerPolicy);
         Assert.Contains(Assert.Single(bound.ExcludeRpcServices), web.ListenerPolicy);
+        var native = request with { Engine = LakonaClientEngine.Console, Transport = LakonaTransport.Tcp };
+        Assert.Equal(expected, adder.Plan(native).Endpoint.Port);
+        Assert.Equal(20001, adder.Plan(native with { Transport = LakonaTransport.Kcp }).Endpoint.Port);
+        if (expected == 20002)
+        {
+            var conflict = Assert.Throws<ArgumentException>(() => adder.Plan(native with { Port = 20001, AddEndpoint = true }));
+            Assert.Contains("Management:Http", conflict.Message);
+        }
     }
 
     [Theory]

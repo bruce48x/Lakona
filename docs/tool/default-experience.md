@@ -62,7 +62,9 @@ The preview reads `Lakona:Endpoints` from App's `appsettings.json`.
 Use `--port` to choose among compatible listeners, `--host` to override
 the client address, and `--transport` or `--serializer` to narrow the
 selection. Check service filters, reliable push, environment overrides,
-port availability and container mappings before connecting. Automatic extension
+port availability and container mappings before connecting. The planner
+checks configured TCP and UDP bindings separately, including HTTP and
+management when either Health or Admin is enabled. Automatic extension
 requires a standard host with unambiguous framework and package references.
 Review conditional references, custom imports and restricted assets manually.
 
