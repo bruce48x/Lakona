@@ -87,6 +87,22 @@ runner's synchronization context.
 | Hotfix | Dispatch, reload, unload, watching, accessors, fallback |
 | Unity samples | EditMode or PlayMode coverage for runtime behavior and shape |
 
+## Extracted server package
+
+Run `python scripts/game/ci/server_package.py --feed artifacts/nuget` after
+packing the release candidates. Use a feed containing the Tool and runtime
+packages from the same checkout. This check installs the packaged CLI in
+an isolated directory, scaffolds a Console project and packs its server for
+the current machine. It compares the restored Lakona packages to the local
+archives and extracts the full package. Four CLI processes concurrently
+install the same new version. Each successful return and a subsequent reinstall
+must preserve the entire verified tree and leave the pointer unchanged. The
+first boot must load the initial version. A live activation then selects the
+new version, which must survive restart. Both starts must report readiness and
+pass the generated client smoke scenario. The test overrides only loopback ports.
+The work directory holds the run's logs. Supply `--dependency-source` for
+each local non-Lakona feed when running offline.
+
 ## Full application host tests
 
 Use the public `LakonaGameServer.BuildAsync` entry point (Game.Server 0.56.0+)

@@ -7,99 +7,102 @@ internal sealed class HotfixPackageInstaller
 {
     public async Task<string> InstallAsync(string zipPath, string root, CancellationToken cancellationToken = default)
     {
+        using var installation = await PrepareAsync(zipPath, root, cancellationToken).ConfigureAwait(false);
+        return await installation.PublishAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<PreparedInstallation> PrepareAsync(
+        string zipPath, string root, CancellationToken cancellationToken)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(zipPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        var operationId = Guid.NewGuid().ToString("N");
-        var staging = Path.Combine(root, "staging", operationId);
+        root = Path.GetFullPath(root);
+        var staging = Path.Combine(root, "staging", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(staging);
         try
         {
-            ZipFile.ExtractToDirectory(zipPath, staging);
-            var manifestPath = Path.Combine(staging, "hotfix.json");
-            await using var stream = File.OpenRead(manifestPath);
-            var manifest = await JsonSerializer.DeserializeAsync<HotfixPackageManifest>(
-                stream,
-                HotfixJson.Context.HotfixPackageManifest,
-                cancellationToken).ConfigureAwait(false)
-                ?? throw new InvalidOperationException("Hotfix package manifest is invalid.");
+            await ZipFile.ExtractToDirectoryAsync(zipPath, staging, cancellationToken).ConfigureAwait(false);
+            var manifest = await ReadManifestAsync(staging, cancellationToken).ConfigureAwait(false);
             HotfixPackageVerifier.ValidateVersionName(manifest.Version);
-
             await HotfixPackageVerifier.VerifyChecksumsAsync(
-                staging,
-                manifest.Assembly,
-                allowReadyMarker: false,
-                cancellationToken).ConfigureAwait(false);
-            var target = Path.Combine(root, "versions", manifest.Version);
-            if (Directory.Exists(target))
-            {
-                if (!File.Exists(Path.Combine(target, "READY")))
-                {
-                    throw new InvalidOperationException($"Installed hotfix version '{manifest.Version}' is missing READY.");
-                }
+                staging, manifest.Assembly, allowReadyMarker: false, cancellationToken).ConfigureAwait(false);
 
+            // READY is private until the verified tree is published in one rename.
+            cancellationToken.ThrowIfCancellationRequested();
+            using (File.Open(Path.Combine(staging, "READY"), FileMode.CreateNew, FileAccess.Write)) { }
+            return new PreparedInstallation(staging, Path.Combine(root, "versions"), manifest);
+        }
+        catch
+        {
+            Directory.Delete(staging, recursive: true);
+            throw;
+        }
+    }
+
+    private static async Task<HotfixPackageManifest> ReadManifestAsync(string directory, CancellationToken token)
+    {
+        await using var stream = File.OpenRead(Path.Combine(directory, "hotfix.json"));
+        return await JsonSerializer.DeserializeAsync(stream, HotfixJson.Context.HotfixPackageManifest, token)
+            .ConfigureAwait(false) ?? throw new InvalidOperationException("Hotfix package manifest is invalid.");
+    }
+
+    internal sealed class PreparedInstallation(string staging, string versions, HotfixPackageManifest manifest) : IDisposable
+    {
+        private bool published;
+
+        public async Task<string> PublishAsync(CancellationToken cancellationToken)
+        {
+            var target = Path.Combine(versions, manifest.Version);
+            cancellationToken.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(versions);
+            if (!Directory.Exists(target))
+            {
                 try
                 {
-                    if (!await SameChecksumsAsync(staging, target, cancellationToken).ConfigureAwait(false))
-                        throw new InvalidOperationException("The same version already exists with different content.");
-
-                    await HotfixPackageVerifier.VerifyChecksumsAsync(
-                        target, manifest.Assembly, allowReadyMarker: true, cancellationToken).ConfigureAwait(false);
+                    // The rename is the commit point. After it succeeds neither
+                    // cancellation nor cleanup can revoke the installed version.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Directory.Move(staging, target);
+                    published = true;
+                    return manifest.Version;
                 }
-                catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+                catch (Exception error) when (
+                    error is IOException or UnauthorizedAccessException && Directory.Exists(target))
                 {
-                    throw new InvalidOperationException($"Cannot reuse installed hotfix version '{manifest.Version}': {ex.Message}", ex);
+                    // A concurrent winner must pass the same checks as a reinstall.
                 }
-
-                return manifest.Version;
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            try
-            {
-                CopyDirectory(staging, target);
-                await File.WriteAllTextAsync(Path.Combine(target, "READY"), "", cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                if (Directory.Exists(target) && !File.Exists(Path.Combine(target, "READY")))
-                {
-                    Directory.Delete(target, recursive: true);
-                }
-
-                throw;
-            }
-
+            await VerifyExistingAsync(target, cancellationToken).ConfigureAwait(false);
             return manifest.Version;
         }
-        finally
+
+        private async Task VerifyExistingAsync(string target, CancellationToken token)
         {
-            if (Directory.Exists(staging))
+            if (!File.Exists(Path.Combine(target, "READY")))
+                throw new InvalidOperationException($"Installed hotfix version '{manifest.Version}' is missing READY.");
+
+            try
             {
-                Directory.Delete(staging, recursive: true);
+                var expected = await File.ReadAllTextAsync(Path.Combine(staging, "checksums.sha256"), token).ConfigureAwait(false);
+                var actual = await File.ReadAllTextAsync(Path.Combine(target, "checksums.sha256"), token).ConfigureAwait(false);
+                if (!StringComparer.Ordinal.Equals(expected, actual))
+                    throw new InvalidOperationException("The same version already exists with different content.");
+
+                await HotfixPackageVerifier.VerifyChecksumsAsync(
+                    target, manifest.Assembly, allowReadyMarker: true, token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException($"Cannot reuse installed hotfix version '{manifest.Version}': {ex.Message}", ex);
             }
         }
-    }
 
-    private static async Task<bool> SameChecksumsAsync(string left, string right, CancellationToken cancellationToken)
-    {
-        var leftText = await File.ReadAllTextAsync(Path.Combine(left, "checksums.sha256"), cancellationToken).ConfigureAwait(false);
-        var rightText = await File.ReadAllTextAsync(Path.Combine(right, "checksums.sha256"), cancellationToken).ConfigureAwait(false);
-        return StringComparer.Ordinal.Equals(leftText, rightText);
-    }
-
-    private static void CopyDirectory(string source, string target)
-    {
-        Directory.CreateDirectory(target);
-        foreach (var directory in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
+        public void Dispose()
         {
-            Directory.CreateDirectory(Path.Combine(target, Path.GetRelativePath(source, directory)));
-        }
-
-        foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
-        {
-            File.Copy(file, Path.Combine(target, Path.GetRelativePath(source, file)), overwrite: false);
+            if (!published && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         }
     }
-
 }

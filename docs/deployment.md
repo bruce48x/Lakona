@@ -222,12 +222,20 @@ lakona-tool hotfix rollback \
   --server http://127.0.0.1:20080
 ```
 
-Install extracts to a staging directory, validates the manifest and SHA-256
-checksums, moves the verified version under `hotfix/versions/`, and writes
-`READY` last. Reinstalling an existing version succeeds only when its `READY`
-file exists, its checksum list matches the incoming package, and its installed
-files pass SHA-256 verification. On a mismatch the installer reports the
-version and reason and leaves the existing directory intact.
+Each install extracts into its own directory under `hotfix/staging/`, checks
+the manifest and SHA-256 checksums, then creates `READY` as its last file.
+A single directory rename publishes the complete tree under `hotfix/versions/`.
+Keep staging and versions on the same filesystem. A canceled or failed attempt
+cleans up its own staging directory. A process crash can leave an unreferenced
+staging directory. Retry the install with a fresh staging directory.
+
+Concurrent installers that find the version already published use the same
+checks as a reinstall. The installed tree must contain `READY`, its checksum
+list must match the incoming package, and every file must pass verification.
+A mismatch leaves the existing directory intact. To replace a damaged tree,
+stop the affected node, move that specific version outside the installation
+root for investigation and reinstall the original archive before restarting.
+Installation never changes the active pointer.
 
 Activate, status, and rollback use the running node's loopback-only HTTP admin
 endpoint. V1 deliberately has no remote upload, public management endpoint, or

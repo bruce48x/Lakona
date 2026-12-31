@@ -7,7 +7,7 @@ using Xunit;
 
 namespace Lakona.ProjectSystem.Tests.Packaging.Hotfix;
 
-public sealed class HotfixPackageWriterTests
+public sealed partial class HotfixPackageWriterTests
 {
     [Fact]
     public async Task PackAsync_reads_the_build_tag_from_shared_props()

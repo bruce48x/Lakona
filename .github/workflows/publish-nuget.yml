@@ -21,6 +21,7 @@ on:
       - ".github/workflows/publish-hub.yml"
       - ".githooks/**"
       - "scripts/run-e2e.ps1"
+      - "scripts/game/ci/server_package.py"
       - "Directory.Build.props"
       - "Directory.Build.targets"
       - "global.json"
@@ -36,6 +37,7 @@ on:
       - ".github/workflows/publish-hub.yml"
       - ".githooks/**"
       - "scripts/run-e2e.ps1"
+      - "scripts/game/ci/server_package.py"
       - "Directory.Build.props"
       - "Directory.Build.targets"
       - "global.json"
@@ -186,6 +188,10 @@ jobs:
           if ($skillFiles.Count -ne $expectedSkillCount) {
             throw "Expected $expectedSkillCount bundled Agent Skills, found $($skillFiles.Count)."
           }
+
+      - name: Boot and exercise the extracted server package
+        if: steps.release_scope.outputs.nuget_required == 'true'
+        run: python3 scripts/game/ci/server_package.py --feed artifacts/nuget
 
       - name: Upload NuGet packages
         if: steps.release_scope.outputs.nuget_required == 'true'

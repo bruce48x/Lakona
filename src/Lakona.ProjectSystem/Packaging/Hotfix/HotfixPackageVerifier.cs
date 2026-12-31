@@ -10,6 +10,7 @@ internal static class HotfixPackageVerifier
             || Path.IsPathRooted(version)
             || version.Contains(Path.DirectorySeparatorChar)
             || version.Contains(Path.AltDirectorySeparatorChar)
+            || version == "."
             || version.Contains("..", StringComparison.Ordinal)
             || version.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
             || !string.Equals(Path.GetFileName(version), version, StringComparison.Ordinal))
