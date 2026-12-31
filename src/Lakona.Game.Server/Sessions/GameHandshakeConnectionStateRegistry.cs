@@ -71,10 +71,9 @@ internal sealed class GameHandshakeConnectionStateRegistry(TimeProvider? clock =
 
 internal sealed class GameHandshakeConnectionLease : IAsyncDisposable
 {
-    private const int Pending = 0;
-    private const int Complete = 1;
-    private const int Closed = 2;
+    private enum Phase { Pending, Complete, TimedOut, Closed }
 
+    private readonly object _gate = new();
     private readonly GameHandshakeConnectionStateRegistry _owner;
     private readonly string _connectionId;
     private readonly SemaphoreSlim _pendingHandshakes;
@@ -83,9 +82,11 @@ internal sealed class GameHandshakeConnectionLease : IAsyncDisposable
     private readonly MonotonicDeadline _deadline;
     private readonly CancellationTokenSource _deadlineCancellation = new();
     private readonly CancellationTokenSource _sessionCancellation = new();
-    private Task? _deadlineTask;
-    private int _disposed;
-    private int _state;
+    private Task _deadlineTask = Task.CompletedTask;
+    private Task? _deadlineCallbacks;
+    private Task? _sessionCallbacks;
+    private Task? _disposal;
+    private volatile Phase _state;
 
     public GameHandshakeConnectionLease(
         GameHandshakeConnectionStateRegistry owner,
@@ -103,7 +104,7 @@ internal sealed class GameHandshakeConnectionLease : IAsyncDisposable
         _deadline = new MonotonicDeadline(clock, timeout);
     }
 
-    public bool IsComplete => Volatile.Read(ref _state) == Complete;
+    public bool IsComplete => _state == Phase.Complete;
 
     public CancellationToken SessionCancellation => _sessionCancellation.Token;
 
@@ -117,40 +118,77 @@ internal sealed class GameHandshakeConnectionLease : IAsyncDisposable
 
     public bool MarkComplete()
     {
-        if (Interlocked.CompareExchange(ref _state, Complete, Pending) == Pending)
+        lock (_gate)
         {
+            if (_state != Phase.Pending)
+                return _state == Phase.Complete;
+
+            // A busy scheduler can delay the timer callback past the actual deadline.
+            if (_deadline.Remaining == TimeSpan.Zero)
+            {
+                Close(Phase.TimedOut);
+                return false;
+            }
+
+            _state = Phase.Complete;
             _pendingHandshakes.Release();
-            _deadlineCancellation.Cancel();
+            _deadlineCallbacks = _deadlineCancellation.CancelAsync();
             return true;
         }
-
-        return Volatile.Read(ref _state) == Complete;
     }
 
-    public async ValueTask DisposeAsync()
+    internal bool TryClose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
+        lock (_gate) return Close(Phase.Closed);
+    }
 
-        TryClose();
+    // Called under _gate. CancelAsync publishes cancellation immediately and
+    // runs user callbacks outside this transition. Disposal joins those callbacks.
+    private bool Close(Phase terminal)
+    {
+        if (_state is Phase.Closed or Phase.TimedOut)
+            return false;
+
+        var pending = _state == Phase.Pending;
+        _state = terminal;
+        _owner.Remove(_connectionId, this);
+        if (pending) _pendingHandshakes.Release();
+        _sessionCallbacks = _sessionCancellation.CancelAsync();
+        _deadlineCallbacks ??= _deadlineCancellation.CancelAsync();
+        return true;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        lock (_gate)
+        {
+            Close(Phase.Closed);
+            return new ValueTask(_disposal ??= DisposeCoreAsync());
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        var cleanup = Task.WhenAll(_deadlineTask, _deadlineCallbacks!, _sessionCallbacks!);
         try
         {
-            if (_deadlineTask is not null)
-                await _deadlineTask.ConfigureAwait(false);
+            await cleanup.ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch when (cleanup.Exception is { InnerExceptions.Count: > 1 } failures)
         {
+            throw failures.Flatten();
         }
-
-        _deadlineCancellation.Dispose();
-        _sessionCancellation.Dispose();
+        finally
+        {
+            _deadlineCancellation.Dispose();
+            _sessionCancellation.Dispose();
+        }
     }
 
     internal void DisposeUnregistered()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
-
+        // The first timer failed to start or the id was already in use.
+        // No token has been handed out and no monitor is running.
         TryClose();
         _deadlineCancellation.Dispose();
         _sessionCancellation.Dispose();
@@ -167,42 +205,26 @@ internal sealed class GameHandshakeConnectionLease : IAsyncDisposable
                 if (next == TimeSpan.Zero) break;
                 await Task.Delay(next, _clock, _deadlineCancellation.Token).ConfigureAwait(false);
             }
+
+            lock (_gate)
+            {
+                if (_state == Phase.Pending) Close(Phase.TimedOut);
+            }
         }
         catch (OperationCanceledException) when (_deadlineCancellation.IsCancellationRequested)
         {
-            return;
         }
-
-        if (Interlocked.CompareExchange(ref _state, Closed, Pending) != Pending)
-            return;
-
-        _pendingHandshakes.Release();
-        _owner.Remove(_connectionId, this);
-        _logger.LogWarning(
-            "Game handshake timed out for RPC connection {ConnectionId}.",
-            _connectionId);
-        _sessionCancellation.Cancel();
-    }
-
-    internal bool TryClose()
-    {
-        var previous = Interlocked.Exchange(ref _state, Closed);
-        if (previous == Closed)
-            return false;
-        if (previous == Pending)
-            _pendingHandshakes.Release();
-
-        _owner.Remove(_connectionId, this);
-        try
+        catch
         {
-            _deadlineCancellation.Cancel();
-            _sessionCancellation.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            return false;
+            // A failed rearm must not strand a connection without a deadline.
+            lock (_gate)
+            {
+                if (_state == Phase.Pending) Close(Phase.Closed);
+            }
+            throw;
         }
 
-        return true;
+        if (_state == Phase.TimedOut)
+            _logger.LogWarning("Game handshake timed out for RPC connection {ConnectionId}.", _connectionId);
     }
 }

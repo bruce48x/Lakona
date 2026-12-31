@@ -46,7 +46,15 @@ internal sealed class GameHandshakeConnectionAdmissionGate : IRpcSessionAdmissio
             _limits.HandshakeTimeout,
             _pendingHandshakes,
             _logger);
+        if (lease.SessionCancellation.IsCancellationRequested)
+            return RejectClosedAsync(lease);
         return new ValueTask<RpcSessionAdmissionResult>(
             RpcSessionAdmissionResult.Allow(lease.SessionCancellation, lease));
+    }
+
+    private static async ValueTask<RpcSessionAdmissionResult> RejectClosedAsync(GameHandshakeConnectionLease lease)
+    {
+        await lease.DisposeAsync().ConfigureAwait(false);
+        return RpcSessionAdmissionResult.Deny("HandshakeClosed");
     }
 }

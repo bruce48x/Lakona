@@ -183,7 +183,10 @@ across RPC connections. Transport choice does not imply this policy.
   active-connection slot after Session cleanup. Use a positive `TimeSpan`.
   Long intervals are scheduled in bounded segments against one monotonic
   deadline. If the initial timer cannot be scheduled, admission fails and the
-  pending slot becomes available again.
+  pending slot becomes available again. A delayed timer callback cannot
+  extend the handshake window. A later timer scheduling failure closes the
+  pending connection. Timeout logging and cancellation callbacks cannot
+  prevent the slot from being released or the Session from being cancelled.
 
 Completing the Game Handshake releases only the pending-handshake budget. The
 connection keeps its active-connection slot until its RPC Session ends. These
