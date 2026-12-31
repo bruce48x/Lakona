@@ -122,10 +122,15 @@ internal sealed class DistributedWorkAdmissionGate : IDistributedWorkAdmissionGa
 
     internal void Open()
     {
+        if (!TryOpen()) throw new InvalidOperationException("Distributed-work admission is permanently fenced.");
+    }
+
+    internal bool TryOpen()
+    {
         SafetyWindow?.Check();
         lock (lifecycleGate)
         {
-            if (fenced) throw new InvalidOperationException("Distributed-work admission is permanently fenced.");
+            if (fenced) return false;
             var current = Volatile.Read(ref packedState);
             if (IsOpenState(current))
             {
@@ -146,6 +151,7 @@ internal sealed class DistributedWorkAdmissionGate : IDistributedWorkAdmissionGa
 
             drainCompletion = null;
             Volatile.Write(ref packedState, Pack(generation + 1, isOpen: true, active: 0));
+            return true;
         }
     }
 

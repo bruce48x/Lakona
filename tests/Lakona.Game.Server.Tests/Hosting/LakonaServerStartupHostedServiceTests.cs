@@ -130,9 +130,74 @@ public sealed class LakonaServerStartupHostedServiceTests
         Assert.Equal([false], observations);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Admission_readiness_and_success_wait_for_every_startup_callback(bool descriptor, bool fail)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failure = new InvalidOperationException("preparation failed");
+        async Task PrepareAsync(CancellationToken ct)
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            if (fail) throw failure;
+        }
+
+        var events = new List<string>();
+        using var loggerProvider = new RecordingLoggerProvider(events);
+        using var host = CreateHost(loggerProvider, afterStartup: services =>
+        {
+            if (descriptor) services.AddSingleton<IClusterNodeDescriptorRefresher>(new DescriptorProbe(PrepareAsync));
+            else services.AddSingleton<IHostedService>(new HostedLifecycleProbe(started: PrepareAsync));
+        });
+        var gate = host.Services.GetRequiredService<DistributedWorkAdmissionGate>();
+        var readiness = host.Services.GetRequiredService<LakonaServerReadinessState>();
+        var startup = host.StartAsync(token);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+            Assert.False(gate.TryEnter(out _));
+            Assert.NotEmpty(readiness.Diagnostics);
+            Assert.Empty(events);
+            release.TrySetResult();
+            if (fail)
+            {
+                Assert.Same(failure, await Record.ExceptionAsync(() => startup));
+                Assert.False(gate.IsOpen);
+                Assert.NotEmpty(readiness.Diagnostics);
+                Assert.Empty(events);
+            }
+            else
+            {
+                await startup;
+                Assert.True(gate.IsOpen);
+                Assert.Empty(readiness.Diagnostics);
+                Assert.Equal(["startup-log"], events);
+            }
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Record.ExceptionAsync(() => startup);
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class DescriptorProbe(Func<CancellationToken, Task> publish) : IClusterNodeDescriptorRefresher
+    {
+        public ValueTask RefreshAsync(CancellationToken cancellationToken) => new(publish(cancellationToken));
+        public ValueTask MarkUnavailableAsync() => ValueTask.CompletedTask;
+    }
+
     private static IHost CreateHost(
         RecordingLoggerProvider loggerProvider,
-        Action<IServiceCollection>? configureServices = null)
+        Action<IServiceCollection>? configureServices = null,
+        Action<IServiceCollection>? afterStartup = null)
     {
         return Host.CreateDefaultBuilder()
             .ConfigureLogging(logging => logging
@@ -148,6 +213,7 @@ public sealed class LakonaServerStartupHostedServiceTests
                 services.AddSingleton<DistributedWorkAdmissionGate>();
                 configureServices?.Invoke(services);
                 services.AddSingleton<IHostedService, LakonaServerStartupHostedService>();
+                afterStartup?.Invoke(services);
             })
             .Build();
     }

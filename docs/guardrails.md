@@ -67,6 +67,11 @@ publication and Startup Actors. Failure reverses successfully activated
 components. Pending, failed and stopping states appear in the normal readiness
 snapshot. See [Hotfix Components](./hotfix/components.md).
 
+During descriptor preparation and hosted startup callbacks,
+`/_lakona/health/ready` returns HTTP 503 and distributed admission stays closed.
+The [cluster startup sequence](./cluster.md#startup-and-shutdown) describes when the
+host can accept new work.
+
 Once all configured RPC listeners are listening, a terminal failure in any one
 of them makes the node NotReady with `LAKONA10154`. Check the affected endpoint
 and the original exception in the server logs. A listener failure before this

@@ -112,6 +112,14 @@ internal static class LakonaGameServerBootstrapper
     private static void ConfigureNodeLifecycle(IServiceCollection services)
     {
         services.AddSingleton<ILakonaNodeLifecycleParticipant, InitialHotfixLifecycleParticipant>();
+
+        // Prepare the public host's complete descriptors after application
+        // services have started. Admission still waits for ApplicationStarted,
+        // including when the host was configured for concurrent startup.
+        var startup = services.Single(d => d.ServiceType == typeof(IHostedService) &&
+            d.ImplementationType == typeof(LakonaServerStartupHostedService));
+        services.Remove(startup);
+        services.Add(startup);
     }
 
     private static WebApplicationBuilder CreateApplicationBuilder(string[] args)

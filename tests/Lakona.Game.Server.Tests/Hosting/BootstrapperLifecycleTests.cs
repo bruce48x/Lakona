@@ -271,6 +271,54 @@ public sealed class BootstrapperLifecycleTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Public_host_keeps_real_HTTP_and_admission_closed_until_final_started_callback(bool fail)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var fixture = new Fixture();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var error = new InvalidOperationException("late startup failure");
+        var observer = new HostedLifecycleProbe(started: async ct =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            if (fail) throw error;
+        });
+        var port = FreePort();
+        var host = await fixture.BuildAsync(port, services => services.AddSingleton<IHostedService>(observer));
+        var admission = host.Services.GetRequiredService<DistributedWorkAdmissionGate>();
+        var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var endpoint = $"http://127.0.0.1:{port}/_lakona/health/ready";
+        var startup = host.StartAsync(token);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
+            Assert.False(lifetime.ApplicationStarted.IsCancellationRequested);
+            Assert.False(admission.TryEnter(out _));
+            using var pending = await client.GetAsync(endpoint, token);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, pending.StatusCode);
+
+            release.TrySetResult();
+            if (fail) Assert.Same(error, await Record.ExceptionAsync(() => startup));
+            else await startup;
+            using var after = await client.GetAsync(endpoint, token);
+            Assert.Equal(fail ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK, after.StatusCode);
+            Assert.Equal(!fail, admission.IsOpen);
+            Assert.Equal(!fail, lifetime.ApplicationStarted.IsCancellationRequested);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Record.ExceptionAsync(() => startup);
+            await StopAndDisposeAsync(host);
+        }
+        Assert.Equal(1, fixture.Probe.Stops);
+    }
+
     [Fact]
     public async Task Later_start_failure_preserves_original_error_when_component_rollback_fails()
     {

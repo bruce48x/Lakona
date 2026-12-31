@@ -748,8 +748,14 @@ Node startup order:
 3. verify two-way connectivity and run recovery participants;
 4. become control-plane `Active` with no business descriptors;
 5. install the Actor Directory view and create role-selected Startup Actors;
-6. open distributed-work admission, publish complete Actor descriptors, and
-   become Ready for client traffic.
+6. prepare and confirm the complete Actor descriptors with admission still
+   closed. The standard host runs this step after the application's hosted
+   startup callbacks when using the default serial order;
+7. after all hosted startup callbacks have succeeded, open admission, become
+   Ready for client traffic and record the startup message. The publication
+   boundary is the [host's ApplicationStarted signal](https://learn.microsoft.com/en-us/dotnet/core/extensions/generic-host#ihostapplicationlifetime).
+   Put required, fallible initialization in hosted startup methods. Callbacks
+   observing the started notification do not participate in startup validation.
 
 `Active` proves that the node participates in cluster coordination. It does not
 mean the node can already execute game requests. The empty-descriptor step

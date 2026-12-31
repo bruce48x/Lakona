@@ -206,6 +206,35 @@ public sealed partial class MembershipTableHostedServiceTests
         await host.StopAsync(token);
     }
 
+    [Fact]
+    public async Task Startup_publishes_nonempty_capabilities_while_local_admission_is_closed()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var storage = new InMemoryMembershipTable();
+        var table = new FailingMembershipTable(storage);
+        using var host = CreateMembershipHost(table);
+        var gate = host.Services.GetRequiredService<DistributedWorkAdmissionGate>();
+        host.Services.GetRequiredService<StartupActorDescriptorCatalog>().Replace(
+            [new StartupActorDescriptor("test", "policy", "build-1")]);
+        var observed = new List<(int Count, bool IsOpen)>();
+        table.AfterUpdate = (row, _) =>
+        {
+            if (row.Status == MembershipTableStatus.Active)
+                observed.Add((row.StartupActors.Count, gate.IsOpen));
+            return ValueTask.CompletedTask;
+        };
+
+        await host.StartAsync(token);
+        try
+        {
+            Assert.Equal([(0, false), (1, false)], observed);
+            Assert.True(gate.IsOpen);
+            var row = Assert.Single((await storage.ReadOrCreateAsync(token)).Entries);
+            Assert.Equal("test", Assert.Single(row.StartupActors).Actor);
+        }
+        finally { await host.StopAsync(CancellationToken.None); }
+    }
+
     private sealed class NoRemoteClients : IClusterClientFactory
     {
         public ValueTask<IRpcClient> GetClientAsync(RouteLocation target, CancellationToken cancellationToken = default) =>
@@ -237,6 +266,7 @@ public sealed partial class MembershipTableHostedServiceTests
         builder.Services.AddSingleton<MembershipProbeHandler>();
         builder.Services.AddSingleton<DistributedWorkAdmissionGate>();
         builder.Services.AddSingleton<LakonaServerReadinessState>();
+        builder.Services.AddSingleton<StartupActorDescriptorCatalog>();
         builder.Services.AddSingleton(new ClusterShutdownStatus());
         builder.Services.AddSingleton(new LocalActorNodeIdentity(new NodeId("server-1")));
         builder.Services.AddSingleton<MembershipTableHostedService>();

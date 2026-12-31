@@ -13,8 +13,9 @@ internal sealed class LakonaServerStartupHostedService(
     LakonaServerReadinessState readiness,
     DistributedWorkAdmissionGate admissionGate,
     ILogger<LakonaServerStartupHostedService> logger,
+    IHostApplicationLifetime lifetime,
     IClusterNodeDescriptorRefresher? descriptorRefresher = null,
-    IHotfixManager? hotfixManager = null) : IHostedLifecycleService
+    IHotfixManager? hotfixManager = null) : IHostedLifecycleService, IDisposable
 {
     private static readonly TimeSpan DistributedWorkDrainTimeout = TimeSpan.FromSeconds(30);
 
@@ -28,35 +29,54 @@ internal sealed class LakonaServerStartupHostedService(
         return Task.CompletedTask;
     }
 
+    private CancellationTokenRegistration started;
+
     public async Task StartedAsync(CancellationToken cancellationToken)
     {
-        admissionGate.Open();
+        // All fallible preparation belongs to StartAsync's failure path. Other
+        // IHostedLifecycleService.StartedAsync calls can still fail after ours.
         try
         {
-            if (descriptorRefresher is not null)
-            {
+            readiness.ListenerFailure?.Throw();
+            if (descriptorRefresher is IStartupDescriptorPublisher publisher)
+                await publisher.PublishForStartupAsync(cancellationToken).ConfigureAwait(false);
+            else if (descriptorRefresher is not null)
                 await descriptorRefresher.RefreshAsync(cancellationToken).ConfigureAwait(false);
-            }
+
+            readiness.ListenerFailure?.Throw();
+            cancellationToken.ThrowIfCancellationRequested();
+            var buildTag = HotfixBuildTag.Get(Assembly.GetEntryAssembly() ?? typeof(LakonaServerStartupHostedService).Assembly);
+            started = lifetime.ApplicationStarted.UnsafeRegister(_ => CommitStartup(buildTag), null);
         }
         catch
         {
-            await admissionGate.CloseAndDrainAsync(
-                DistributedWorkDrainTimeout,
-                CancellationToken.None).ConfigureAwait(false);
+            admissionGate.Fence();
+            readiness.ListenerFailure?.Throw();
             throw;
         }
+    }
 
-        if (!readiness.MarkReady())
+    private void CommitStartup(string buildTag)
+    {
+        // The host signals ApplicationStarted only after all startup stages.
+        // The readiness endpoint checks both local readiness and the open gate.
+        if (lifetime.ApplicationStopping.IsCancellationRequested || !readiness.MarkReady())
         {
-            readiness.ListenerFailure?.Throw();
+            admissionGate.Fence();
             return;
         }
-        var buildTag = HotfixBuildTag.Get(Assembly.GetEntryAssembly() ?? typeof(LakonaServerStartupHostedService).Assembly);
+        if (!admissionGate.TryOpen())
+        {
+            readiness.MarkStopping();
+            return;
+        }
         logger.LogInformation(
             "Lakona server started successfully. NodeId={NodeId}. LakonaBuildTag={LakonaBuildTag}.",
             runtimeOptions.Node.Id,
             buildTag);
     }
+
+    public void Dispose() => started.Unregister();
 
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
