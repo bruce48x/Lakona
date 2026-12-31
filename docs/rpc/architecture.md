@@ -187,11 +187,21 @@ the receive loop waits for the `Overloaded` response before reading again.
 
 ### Session completion
 
-The Session owns its receive loop, keepalive work and in-flight requests.
+The Session owns its receive loop, keepalive work, in-flight requests and
+notification writes, including sends from a channel retained after a request.
 Connection-scoped service activation publishes one instance per registration.
-The Session releases factory-created services after their requests finish.
+The Session releases factory-created services after requests and writes finish.
 Explicitly bound singleton instances remain caller-owned.
 
+- **Notifications.** Typed and raw sends acquire permission before encoding or
+  inspecting the payload. Each send observes both the publisher's cancellation
+  and the connection lifetime. Caller cancellation affects only that send.
+  Shutdown closes admission, cancels queued and active writes and waits for the
+  actual send to return before releasing its frame. Forced abort may interrupt
+  the transport first. It still leaves the write and frame with the Session
+  until the operation exits. Synchronous notifications keep waiting for their
+  send result. A channel retained across a disconnect cannot publish into a
+  later connection.
 - **Peer disconnect.** EOF or a terminal receive error cancels Session work.
   Even if a cancellation callback throws, the Session drains requests before
   releasing scoped services. A prior I/O error remains the disconnect reason

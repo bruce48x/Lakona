@@ -38,7 +38,8 @@ namespace Lakona.Rpc.Server
         private readonly SemaphoreSlim _requestConcurrencyGate;
         private readonly SemaphoreSlim _requestBudget;
 
-        private CancellationTokenSource? _cts;
+        private SessionRun _run = new();
+        internal RpcNotificationWrites NotificationWrites => _run.Notifications;
         private Task? _loop;
         private int _disposed;
         private int _started;
@@ -235,9 +236,11 @@ namespace Lakona.Rpc.Server
             int methodId,
             TArg arg,
             RpcPushMetadata? metadata,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            RpcNotificationWrites? writes = null)
         {
             ThrowIfDisposed();
+            using var write = (writes ?? NotificationWrites).Enter(ct);
             using var writer = RpcEnvelopeCodec.BeginPushPayload(
                 serviceId,
                 methodId,
@@ -250,7 +253,7 @@ namespace Lakona.Rpc.Server
             var payloadLength = writer.PayloadLength;
             using var bytes = RpcEnvelopeCodec.CompletePayload(writer);
             LogNotificationSent(serviceId, methodId, payloadLength, PayloadLogger?.Capture(arg));
-            await SendFrameAsyncSerialized(bytes.Memory, ct).ConfigureAwait(false);
+            await SendFrameAsyncSerialized(bytes.Memory, write.Token).ConfigureAwait(false);
         }
 
         public async ValueTask SendRawNotificationAsync(
@@ -273,12 +276,15 @@ namespace Lakona.Rpc.Server
             ReadOnlyMemory<byte> payload,
             RpcPushMetadata? metadata,
             CancellationToken cancellationToken = default) =>
-            await SendRawNotificationAsync(serviceId, methodId, payload, metadata, cancellationToken, null).ConfigureAwait(false);
+            await SendRawNotificationAsync<object>(serviceId, methodId, payload, metadata, cancellationToken, capture: false).ConfigureAwait(false);
 
-        internal async ValueTask SendRawNotificationAsync(int serviceId, int methodId, ReadOnlyMemory<byte> payload,
-            RpcPushMetadata? metadata, CancellationToken cancellationToken, string? snapshot)
+        internal async ValueTask SendRawNotificationAsync<TPayload>(int serviceId, int methodId, ReadOnlyMemory<byte> payload,
+            RpcPushMetadata? metadata, CancellationToken cancellationToken, bool capture = true,
+            RpcNotificationWrites? writes = null)
         {
             ThrowIfDisposed();
+            using var write = (writes ?? NotificationWrites).Enter(cancellationToken);
+            var snapshot = capture ? CaptureEncodedNotification<TPayload>(payload) : null;
             using var writer = RpcEnvelopeCodec.BeginPushPayload(
                 serviceId,
                 methodId,
@@ -286,10 +292,10 @@ namespace Lakona.Rpc.Server
             writer.Write(payload.Span);
             using var bytes = RpcEnvelopeCodec.CompletePayload(writer);
             LogNotificationSent(serviceId, methodId, payload.Length, snapshot);
-            await SendFrameAsyncSerialized(bytes.Memory, cancellationToken).ConfigureAwait(false);
+            await SendFrameAsyncSerialized(bytes.Memory, write.Token).ConfigureAwait(false);
         }
 
-        internal string? CaptureEncodedNotification<T>(ReadOnlyMemory<byte> bytes)
+        private string? CaptureEncodedNotification<T>(ReadOnlyMemory<byte> bytes)
         {
             if (PayloadLogger?.IsEnabled != true) return null;
             try { return PayloadLogger.Capture(bytes.IsEmpty ? default : _serializer.Deserialize<T>(bytes)); }
@@ -333,17 +339,17 @@ namespace Lakona.Rpc.Server
                 await _transport.ConnectAsync(ct).ConfigureAwait(false);
                 _connection.ResetActivity();
                 RemoteEndPoint ??= ResolveRemoteEndPoint(_transport);
-                _cts = new CancellationTokenSource();
-                var serverCts = _cts;
-                _loop = LoopAsync(serverCts);
+                // A remote close permits another run. Never reopen an old notification
+                // channel or reuse the completed request queue on the next connection.
+                if (_run.Completed)
+                {
+                    _run.Dispose();
+                    _run = new SessionRun();
+                }
+                _loop = LoopAsync(_run);
             }
             catch
             {
-                if (_cts is not null)
-                {
-                    _cts.Dispose();
-                    _cts = null;
-                }
                 _loop = null;
                 Interlocked.Exchange(ref _started, 0);
                 throw;
@@ -378,13 +384,11 @@ namespace Lakona.Rpc.Server
         {
             await StartAsync(ct).ConfigureAwait(false);
 
-            // StartAsync creates a fresh internal CancellationTokenSource unlinked from ct.
-            // Register a callback so that cancelling ct also cancels the internal session loop.
+            // StartAsync uses ct only for connection setup. RunAsync links the entire session.
+            var cancellation = _run.Cancellation;
             using var externalCancellation = ct.Register(() =>
             {
-                var cts = _cts;
-                if (cts is not null)
-                    try { cts.Cancel(); } catch (ObjectDisposedException) { }
+                try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
             });
 
             try
@@ -397,19 +401,28 @@ namespace Lakona.Rpc.Server
             }
         }
 
-        private readonly Channel<(RpcRequestFrame Request, long StartedAt, RpcMethodDescriptor? MetricRoute)> _requests =
-            Channel.CreateUnbounded<(RpcRequestFrame, long, RpcMethodDescriptor?)>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
-
-        private async Task LoopAsync(CancellationTokenSource? serverCts)
+        private sealed class SessionRun : IDisposable
         {
-            if (serverCts is null) return;
+            public CancellationTokenSource Cancellation { get; } = new();
+            public bool Completed { get; set; }
+            public RpcNotificationWrites Notifications { get; }
+            public Channel<(RpcRequestFrame Request, long StartedAt, RpcMethodDescriptor? MetricRoute)> Requests { get; } =
+                Channel.CreateUnbounded<(RpcRequestFrame, long, RpcMethodDescriptor?)>(
+                    new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
 
+            public SessionRun() => Notifications = new RpcNotificationWrites(Cancellation.Token);
+
+            public void Dispose() => Cancellation.Dispose();
+        }
+
+        private async Task LoopAsync(SessionRun run)
+        {
+            var serverCts = run.Cancellation;
             var ct = serverCts.Token;
             var requestLoop = ProcessRequestQueueAsync(ct);
             var keepAliveLoop = _keepAlive.Enabled
                 ? KeepAliveLoopAsync(serverCts)
                 : null;
-            var cancelInflightRequests = false;
 
             try
             {
@@ -426,12 +439,10 @@ namespace Lakona.Rpc.Server
                     }
                     catch (ObjectDisposedException)
                     {
-                        cancelInflightRequests = true;
                         break;
                     }
                     catch (InvalidOperationException) when (!_transport.IsConnected)
                     {
-                        cancelInflightRequests = true;
                         break;
                     }
 
@@ -439,7 +450,6 @@ namespace Lakona.Rpc.Server
                     {
                         if (frame.Length == 0)
                         {
-                            cancelInflightRequests = true;
                             break;
                         }
 
@@ -459,14 +469,13 @@ namespace Lakona.Rpc.Server
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    cancelInflightRequests = true;
                     SetDisconnectReason(ex);
                 }
             }
             finally
             {
-                if (cancelInflightRequests || keepAliveLoop is not null)
-                    CancelSessionLoop(serverCts);
+                var writes = run.Notifications.Close();
+                CancelSessionLoop(serverCts);
 
                 if (keepAliveLoop is not null)
                 {
@@ -486,12 +495,14 @@ namespace Lakona.Rpc.Server
                     }
                 }
 
-                _requests.Writer.TryComplete();
+                run.Requests.Writer.TryComplete();
                 await requestLoop.ConfigureAwait(false);
                 await _inflightRequests.WaitAsync().ConfigureAwait(false);
+                await writes.ConfigureAwait(false);
                 await DisposeScopedServicesAsync().ConfigureAwait(false);
                 var disconnectError = Interlocked.Exchange(ref _disconnectReason, null);
-                ResetRuntimeState(serverCts);
+                run.Completed = true;
+                Interlocked.Exchange(ref _started, 0);
                 Disconnected?.Invoke(disconnectError);
             }
         }
@@ -547,7 +558,7 @@ namespace Lakona.Rpc.Server
                     ct);
             }
 
-            if (!_requests.Writer.TryWrite((req, startedAt, metricRoute)))
+            if (!_run.Requests.Writer.TryWrite((req, startedAt, metricRoute)))
             {
                 req.Dispose();
                 _requestBudget.Release();
@@ -557,7 +568,7 @@ namespace Lakona.Rpc.Server
 
         private async Task ProcessRequestQueueAsync(CancellationToken ct)
         {
-            await foreach (var item in _requests.Reader.ReadAllAsync().ConfigureAwait(false))
+            await foreach (var item in _run.Requests.Reader.ReadAllAsync().ConfigureAwait(false))
             {
                 var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var task = ProcessRequestAsync(item.Request, item.StartedAt, item.MetricRoute, ct, entered);
@@ -664,40 +675,16 @@ namespace Lakona.Rpc.Server
             await _connection.SendAsync(frame, ct).ConfigureAwait(false);
         }
 
-        private void ResetRuntimeState(CancellationTokenSource serverCts)
-        {
-            if (ReferenceEquals(_cts, serverCts))
-            {
-                _cts = null;
-                try
-                {
-                    serverCts.Dispose();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            }
-
-            _loop = null;
-            Interlocked.Exchange(ref _started, 0);
-        }
-
         /// <summary>
         ///     Requests session shutdown and waits for in-flight requests to complete.
         /// </summary>
         public async ValueTask StopAsync()
         {
-            var cts = _cts;
+            Interlocked.Exchange(ref _terminated, 1);
+            var run = _run;
+            var writes = run.Notifications.Close();
             var loop = _loop;
-
-            if (cts is not null)
-                try
-                {
-                    cts.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
+            CancelSessionLoop(run.Cancellation);
 
             if (loop is not null)
                 try
@@ -712,30 +699,16 @@ namespace Lakona.Rpc.Server
                 }
 
             await _inflightRequests.WaitAsync().ConfigureAwait(false);
+            await writes.ConfigureAwait(false);
             await DisposeScopedServicesAsync().ConfigureAwait(false);
-
-            if (cts is not null && ReferenceEquals(_cts, cts))
-            {
-                _cts = null;
-                try
-                {
-                    cts.Dispose();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            }
-
-            _loop = null;
-            Interlocked.Exchange(ref _started, 0);
-            Interlocked.Exchange(ref _terminated, 1);
         }
 
         internal async ValueTask AbortTransportAsync()
         {
+            Interlocked.Exchange(ref _terminated, 1);
             // Signal cancellation immediately; a handler's cancellation callback must not
             // delay closing the transport and waking the remote caller.
-            var cancellation = _cts?.CancelAsync() ?? Task.CompletedTask;
+            var cancellation = _run.Cancellation.CancelAsync();
             try
             {
                 await DisposeOwnedTransportIfNeededAsync().ConfigureAwait(false);
@@ -792,6 +765,7 @@ namespace Lakona.Rpc.Server
             _requestConcurrencyGate.Dispose();
             _requestBudget.Dispose();
             _connection.Dispose();
+            _run.Dispose();
         }
 
         private async ValueTask DisposeOwnedTransportIfNeededAsync()

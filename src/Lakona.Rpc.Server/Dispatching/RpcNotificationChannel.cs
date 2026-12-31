@@ -10,10 +10,12 @@ namespace Lakona.Rpc.Server;
 public sealed class RpcNotificationChannel
 {
     private readonly RpcSession _session;
+    private readonly RpcNotificationWrites _writes;
 
     internal RpcNotificationChannel(RpcSession session)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
+        _writes = session.NotificationWrites;
     }
 
     public ValueTask SendAsync<TPayload>(
@@ -28,7 +30,8 @@ public sealed class RpcNotificationChannel
             methodId,
             payload,
             metadata,
-            cancellationToken);
+            cancellationToken,
+            _writes);
     }
 
     public ValueTask SendRawAsync<TPayload>(
@@ -38,8 +41,8 @@ public sealed class RpcNotificationChannel
         RpcPushMetadata? metadata,
         CancellationToken cancellationToken)
     {
-        return _session.SendRawNotificationAsync(serviceId, methodId, payload, metadata, cancellationToken,
-            _session.CaptureEncodedNotification<TPayload>(payload));
+        return _session.SendRawNotificationAsync<TPayload>(serviceId, methodId, payload, metadata, cancellationToken,
+            writes: _writes);
     }
 
     public ValueTask SendRawAsync(
@@ -49,11 +52,13 @@ public sealed class RpcNotificationChannel
         RpcPushMetadata? metadata = null,
         CancellationToken cancellationToken = default)
     {
-        return _session.SendRawNotificationAsync(
+        return _session.SendRawNotificationAsync<object>(
             serviceId,
             methodId,
             payload,
             metadata,
-            cancellationToken);
+            cancellationToken,
+            capture: false,
+            writes: _writes);
     }
 }
