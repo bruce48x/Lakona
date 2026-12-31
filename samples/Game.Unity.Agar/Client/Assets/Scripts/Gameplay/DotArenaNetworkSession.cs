@@ -149,15 +149,8 @@ namespace SampleClient.Gameplay
             await _battleService.SubmitInputAsync(input).ConfigureAwait(false);
         }
 
-        public async Task SubmitMatchResultAsync(FrameSyncMatchResult result)
-        {
-            if (_battleService == null)
-            {
-                return;
-            }
-
-            await _battleService.SubmitMatchResultAsync(result).ConfigureAwait(false);
-        }
+        public Task SubmitMatchResultAsync(MatchReportSubmission submission, FrameSyncMatchResult result) =>
+            submission.SendAsync(IsRealtimeConnected ? _battleService : null, _realtimeRoomId, _realtimeMatchId, result);
 
         public async Task StartMatchmakingAsync(CancellationToken cancellationToken = default)
         {

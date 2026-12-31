@@ -26,7 +26,7 @@ public sealed class RpcContractSplitTests
             new[] { "StartMatchmakingAsync", "CancelMatchmakingAsync", "GetLeaderboardAsync", "LogoutAsync" },
             RpcMethodNames(typeof(IPlayerService)));
         Assert.Equal(
-            new[] { "AttachRealtimeAsync", "SubmitInputAsync", "SubmitMatchResultAsync" },
+            new[] { "AttachRealtimeAsync", "SubmitInputAsync", "SubmitMatchResultAsync", "ReportMatchResultAsync" },
             RpcMethodNames(typeof(IBattleService)));
     }
 

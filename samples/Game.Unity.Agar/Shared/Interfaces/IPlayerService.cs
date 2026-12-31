@@ -69,6 +69,9 @@ namespace Shared.Interfaces
 
         [RpcMethod(3)]
         ValueTask SubmitMatchResultAsync(FrameSyncMatchResult req);
+
+        [RpcMethod(4)]
+        ValueTask<MatchReportReply> ReportMatchResultAsync(FrameSyncMatchResult req);
     }
 
     [RpcNotificationContract]
@@ -189,6 +192,24 @@ namespace Shared.Interfaces
     {
         [MemoryPackOrder(0)]
         public List<FrameSyncFrame> Frames { get; set; } = new();
+    }
+
+    [MemoryPackable(GenerateType.VersionTolerant)]
+    public partial class MatchReportReply
+    {
+        [MemoryPackOrder(0)]
+        public string RoomId { get; set; } = "";
+        [MemoryPackOrder(1)]
+        public string MatchId { get; set; } = "";
+        [MemoryPackOrder(2)]
+        public MatchReportStatus Status { get; set; }
+    }
+
+    public enum MatchReportStatus
+    {
+        Unknown = 0,
+        Committed = 1,
+        Rejected = 2
     }
 
     [MemoryPackable(GenerateType.VersionTolerant)]

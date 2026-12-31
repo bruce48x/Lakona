@@ -156,6 +156,12 @@ namespace SampleClient.Gameplay.Tests
                         $"{client.PlayerId}:room={client.RealtimeEndpoint?.RoomId},tick={client.LastWorldState?.Tick}," +
                         $"states={client.WorldStateCount},realtime={client.IsRealtimeConnected},ended={client.MatchEnd != null}")));
             await Task.WhenAll(clients.Select(client => client.SubmitMatchResultAsync())).ConfigureAwait(false);
+            foreach (var room in clients.GroupBy(client => client.RealtimeEndpoint?.RoomId))
+            {
+                NUnitAssert.That(room.Any(client => client.ReportState == MatchReportState.Committed), Is.True,
+                    $"Room {room.Key} had no confirmed submission. " +
+                    string.Join(", ", room.Select(client => $"{client.PlayerId}={client.ReportState}")));
+            }
         }
 
         private static Dictionary<string, ExpectedProfile> BuildExpectedProfiles(

@@ -467,7 +467,7 @@ public sealed class AgarHotfixTests
         services.RemoveAll<IClusterMembership>();
         services.AddSingleton<IClusterMembership>(new FixedMembership(CreateDataMembership()));
         await using var provider = services.BuildReadyServiceProvider(cancellationToken);
-        await TestHotfix.LoadCurrentRuntimeAsync(provider, cancellationToken);
+        var hotfix = await TestHotfix.LoadCurrentRuntimeAsync(provider, cancellationToken);
         var hosting = provider.GetRequiredService<ActorActivationCatalog>();
         var runtime = provider.GetRequiredService<IActorRuntime>();
         var userId = new UserId("player-1");
@@ -538,9 +538,52 @@ public sealed class AgarHotfixTests
             Assert.Contains("conflict", conflict.Message, StringComparison.Ordinal);
         }
 
-        var receipt = await ReportAsync(retryOffset ?? 0, rank);
-        Assert.True(receipt.Succeeded, receipt.Message);
-        Assert.Equal(retryOffset.HasValue, receipt.AlreadyApplied);
+        if (retryOffset is { } retry)
+        {
+            var receipt = await ReportAsync(retry, rank);
+            Assert.True(receipt.Succeeded, receipt.Message);
+            Assert.True(receipt.AlreadyApplied);
+        }
+        else
+        {
+            var server = provider.GetRequiredService<ILakonaGameServer>();
+            var session = await server.StartSessionAsync("player-1", "battle-connection-1", cancellationToken);
+            var report = new FrameSyncMatchResult
+            {
+                RoomId = roomId, MatchId = "match-1", Frame = FrameSyncProtocol.RoundFrameCount,
+                Players = [new FrameSyncPlayerResult { PlayerId = "player-1", Rank = rank, IsWinner = rank == 1 }]
+            };
+            async Task<BattleServiceCall<FrameSyncMatchResult>> CreateCallAsync() =>
+                new(report, "battle-connection-1", session, await server.GetSessionItemsAsync(session, cancellationToken),
+                    hotfix.HotfixServices, runtime, server);
+            async Task<MatchReportReply> SendAsync() => await hotfix.Invoker
+                .InvokeAsync<IBattleService, BattleServiceCall<FrameSyncMatchResult>, MatchReportReply>(
+                    4, await CreateCallAsync(), cancellationToken);
+
+            Assert.Equal(MatchReportStatus.Rejected, (await SendAsync()).Status);
+            await SetBattleSessionItemsAsync(server, session, roomId, session.SessionId, cancellationToken);
+            await server.SetSessionItemAsync(session, "matchId", GameSessionItemValue.FromString(report.MatchId), cancellationToken);
+            Assert.Equal(MatchReportStatus.Rejected, (await SendAsync()).Status);
+            var ready = await runtime.AskAsync<RoomActor, RoomSettlementResult>(roomActorId, (actor, _) =>
+                actor.SetReadyAsync(new RoomPlayerReadyRequest
+                {
+                    UserId = "player-1", RoomId = roomId, IsReady = true,
+                    RealtimeSessionId = session.SessionId, UpdatedAtUtc = DateTime.UtcNow
+                }), cancellationToken);
+            Assert.True(ready.Succeeded, ready.Message);
+            if (rank == 1)
+            {
+                var reply = await SendAsync();
+                Assert.Equal(MatchReportStatus.Committed, reply.Status);
+                Assert.Equal((report.RoomId, report.MatchId), (reply.RoomId, reply.MatchId));
+            }
+            else
+            {
+                await hotfix.Invoker.InvokeAsync<IBattleService, BattleServiceCall<FrameSyncMatchResult>>(
+                    3, await CreateCallAsync(), cancellationToken);
+            }
+        }
+
         var persisted = await store.LoadAsync("player-1", cancellationToken);
         Assert.Equal(rank == 1 ? 1 : 0, persisted!.WinCount);
         Assert.Equal(rank == 1 ? 10 : 0, persisted.VictoryPoints);

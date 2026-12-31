@@ -229,31 +229,48 @@ internal sealed class BattleService
             .ConfigureAwait(false);
     }
 
-    public async ValueTask SubmitMatchResultAsync(BattleServiceCall<FrameSyncMatchResult> call)
+    // Method 3 remains a best-effort, void RPC for existing clients.
+    public async ValueTask SubmitMatchResultAsync(BattleServiceCall<FrameSyncMatchResult> call) =>
+        _ = await ReportMatchResultAsync(call).ConfigureAwait(false);
+
+    public async ValueTask<MatchReportReply> ReportMatchResultAsync(BattleServiceCall<FrameSyncMatchResult> call)
     {
         var playerId = call.CurrentSession?.OwnerKey;
         var roomId = call.CurrentSessionItems.GetString(RoomIdSessionItemKey);
+        var matchId = call.CurrentSessionItems.GetString(MatchIdSessionItemKey);
         var realtimeSessionId = call.CurrentSessionItems.GetString(RealtimeSessionIdSessionItemKey);
-        if (string.IsNullOrWhiteSpace(playerId) ||
-            string.IsNullOrWhiteSpace(roomId) ||
-            string.IsNullOrWhiteSpace(realtimeSessionId))
+        var reply = new MatchReportReply
         {
-            return;
-        }
+            RoomId = call.Request.RoomId,
+            MatchId = call.Request.MatchId,
+            Status = MatchReportStatus.Rejected
+        };
+        if (string.IsNullOrWhiteSpace(playerId) ||
+            string.IsNullOrWhiteSpace(roomId) || roomId != call.Request.RoomId ||
+            string.IsNullOrWhiteSpace(matchId) || matchId != call.Request.MatchId ||
+            string.IsNullOrWhiteSpace(realtimeSessionId) || realtimeSessionId != call.CurrentSession?.SessionId)
+            return reply;
 
-        await _actors
-            .Local<RoomActor>(new RoomId(roomId))
-            .CallAsync(
-                static behavior => behavior.SubmitMatchResultAsync,
-                new RoomMatchResultSubmitRequest
+        try
+        {
+            var receipt = await _actors.Local<RoomActor>(new RoomId(roomId))
+                .CallAsync(static behavior => behavior.SubmitMatchResultAsync, new RoomMatchResultSubmitRequest
                 {
                     RoomId = roomId,
                     UserId = playerId,
                     RealtimeSessionId = realtimeSessionId,
                     Result = call.Request,
                     SubmittedAtUtc = DateTime.UtcNow
-                })
-            .ConfigureAwait(false);
+                }).ConfigureAwait(false);
+            reply.Status = receipt.Succeeded ? MatchReportStatus.Committed : MatchReportStatus.Rejected;
+        }
+        catch (ActorNotFoundException)
+        {
+            // Another player may already have settled and closed the room.
+            reply.Status = MatchReportStatus.Unknown;
+        }
+
+        return reply;
     }
 
     private bool IsLocalRuntimeOwner(GatewayEndpointDescriptor? gateway)

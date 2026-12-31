@@ -36,7 +36,7 @@ namespace SampleClient.Gameplay
         private DotArenaWorldSynchronizer? _worldSynchronizer;
         private ArenaSimulation? _localMatch;
         private FrameSyncSimulation? _frameSyncMatch;
-        private bool _frameSyncResultReported;
+        private MatchReportSubmission? _matchSubmission;
         private bool _singlePlayerStartRequested;
         private bool _rematchRequested;
         private bool _returnToLobbyRequested;

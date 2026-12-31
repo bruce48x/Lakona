@@ -29,7 +29,7 @@ namespace SampleClient.Gameplay
             _renderStates.Clear();
             _callbackInbox.Clear();
             _frameSyncMatch = null;
-            _frameSyncResultReported = false;
+            _matchSubmission = null;
             _localWinCount = _sessionMode == SessionMode.Multiplayer ? _localWinCount : 0;
             _lastWorldTick = -1;
             _lastLoggedPlayerCount = -1;

@@ -85,7 +85,7 @@ namespace SampleClient.Gameplay
             }
 
             _frameSyncMatch = new FrameSyncSimulation(start);
-            _frameSyncResultReported = false;
+            _matchSubmission = new MatchReportSubmission();
             ApplyWorldState(_frameSyncMatch.WorldState);
         }
 
@@ -118,15 +118,16 @@ namespace SampleClient.Gameplay
             WorldState worldState,
             MatchEnd matchEnd)
         {
-            if (_sessionMode != SessionMode.Multiplayer ||
-                _frameSyncMatch == null ||
-                _frameSyncResultReported)
+            var submission = _matchSubmission;
+            if (_sessionMode != SessionMode.Multiplayer || _frameSyncMatch == null || submission == null)
             {
                 HandleMatchEnd(matchEnd);
                 return;
             }
 
-            _frameSyncResultReported = true;
+            if (submission.State != MatchReportState.Pending)
+                return;
+
             var settlement = MatchSettlementRules.Settle(worldState);
             var report = new FrameSyncMatchResult
             {
@@ -146,17 +147,24 @@ namespace SampleClient.Gameplay
                 });
             }
 
-            try
+            await NetworkSession.SubmitMatchResultAsync(submission, report);
+            if (!ReferenceEquals(submission, _matchSubmission))
+                return;
+
+            if (submission.State == MatchReportState.Committed)
             {
-                await NetworkSession.SubmitMatchResultAsync(report);
                 if (_stressMode)
-                {
                     Debug.Log($"[Stress] Settlement submitted match={report.MatchId}, frame={report.Frame}, winner={report.WinnerPlayerId}.");
-                }
             }
-            catch (Exception ex)
+            else
             {
-                Debug.LogError($"[DotArena] Match result submission failed: {ex}");
+                Debug.LogWarning($"[DotArena] Match report {submission.State} match={report.MatchId} {submission.Failure?.Message}");
+                PushEvent(submission.State switch
+                {
+                    MatchReportState.NotSent => "Match result not sent",
+                    MatchReportState.Rejected => "Match report rejected",
+                    _ => "Match result unconfirmed"
+                });
             }
 
             HandleMatchEnd(matchEnd);
@@ -244,12 +252,7 @@ namespace SampleClient.Gameplay
                 return;
             }
 
-            if (_sessionMode == SessionMode.Multiplayer &&
-                string.Equals(matchEnd.WinnerPlayerId, _localPlayerId, StringComparison.Ordinal))
-            {
-                _localWinCount += 1;
-            }
-
+            // Local simulation drives presentation. Login and leaderboard replies own account totals.
             PushEvent(matchEnd.WinnerPlayerId == _localPlayerId
                 ? "Victory"
                 : "Round complete");

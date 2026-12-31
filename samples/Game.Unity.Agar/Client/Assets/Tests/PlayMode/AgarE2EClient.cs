@@ -18,7 +18,8 @@ namespace SampleClient.Gameplay.Tests
         private WorldState? _lastWorldState;
         private MatchEnd? _matchEnd;
         private int _worldStateCount;
-        private int _matchResultSubmitted;
+        private readonly MatchReportSubmission _report = new();
+        public MatchReportState ReportState => _report.State;
         private FrameSyncSimulation? _frameSync;
 
         public AgarE2EClient(string account, string password)
@@ -122,11 +123,6 @@ namespace SampleClient.Gameplay.Tests
 
         public async Task SubmitMatchResultAsync()
         {
-            if (Interlocked.Exchange(ref _matchResultSubmitted, 1) != 0)
-            {
-                return;
-            }
-
             WorldState worldState;
             string roomId;
             string matchId;
@@ -134,7 +130,6 @@ namespace SampleClient.Gameplay.Tests
             {
                 if (_matchEnd == null || _lastWorldState == null || _frameSync == null)
                 {
-                    Interlocked.Exchange(ref _matchResultSubmitted, 0);
                     throw new InvalidOperationException($"{PlayerId} cannot submit a match result before MatchEnd.");
                 }
 
@@ -162,7 +157,7 @@ namespace SampleClient.Gameplay.Tests
                 });
             }
 
-            await _session.SubmitMatchResultAsync(report).ConfigureAwait(false);
+            await _session.SubmitMatchResultAsync(_report, report).ConfigureAwait(false);
         }
 
         public Task<LeaderboardReply> GetLeaderboardAsync(int topN)

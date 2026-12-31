@@ -13,6 +13,7 @@
     <ProjectReference Include="..\..\..\..\src\Lakona.Rpc.Serializer.MemoryPack\Lakona.Rpc.Serializer.MemoryPack.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../Client/Assets/Scripts/Gameplay/MatchReportSubmission.cs" Link="Client/MatchReportSubmission.cs" />
     <ProjectReference Include="../../Shared/Shared.csproj" />
     <ProjectReference Include="../../Server/Hotfix/Server.Hotfix.csproj" />
     <ProjectReference Include="../../../../src/Lakona.Rpc.Serializer.Json/Lakona.Rpc.Serializer.Json.csproj" />
