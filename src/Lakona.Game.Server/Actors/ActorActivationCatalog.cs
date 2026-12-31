@@ -601,19 +601,24 @@ internal sealed partial class ActorActivationCatalog :
         {
             if (_disposeTask is null)
             {
-                Volatile.Write(ref _disposeState, 1);
                 _draining.Cancel();
-                ActorCell[] cells = _actors.Values.ToArray();
-                _actors.Clear();
-                _disposeTask = DisposeCoreAsync(cells);
+                _disposeTask = DisposeCoreAsync(_drainTask);
             }
 
             return new ValueTask(_disposeTask);
         }
     }
 
-    private async Task DisposeCoreAsync(ActorCell[] cells)
+    private async Task DisposeCoreAsync(Task? drain)
     {
+        // Only the explicit drain reports lifecycle failures. Disposal must
+        // join the current attempt, then stop any remaining mailboxes once.
+        if (drain is not null)
+            await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+        Volatile.Write(ref _disposeState, 1);
+        ActorCell[] cells = _actors.Values.ToArray();
+        _actors.Clear();
         foreach (ActorCell cell in cells)
         {
             cell.RequestStop();

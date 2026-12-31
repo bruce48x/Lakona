@@ -627,21 +627,30 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
 
     ValueTask IActorActivationLifecycle.DrainAsync(CancellationToken cancellationToken)
     {
+        Task attempt;
         lock (_disposeGate)
         {
-            if (_drainTask is null)
+            ObjectDisposedException.ThrowIf(_disposeTask is not null, this);
+            if (_drainTask is null || _drainTask.IsFaulted || _drainTask.IsCanceled)
             {
-                ThrowIfDisposed();
+                // A previous waiter may have left before observing this failure.
+                // Only a completed, unsuccessful attempt can be replaced.
+                _ = _drainTask?.Exception;
                 _draining.Cancel();
-                _drainTask = DrainCoreAsync(cancellationToken);
+                _drainTask = DrainCoreAsync();
             }
 
-            return new ValueTask(_drainTask);
+            attempt = _drainTask;
         }
+
+        return new ValueTask(attempt.WaitAsync(cancellationToken));
     }
 
-    private async Task DrainCoreAsync(CancellationToken cancellationToken)
+    private async Task DrainCoreAsync()
     {
+        // Publish the shared task before invoking any lifecycle code. All writers
+        // are already fenced, so a fresh snapshot contains only residual work.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var failures = new List<Exception>();
         var activations = _actors
             .Select(static pair => (ActorId: pair.Key, ActorType: pair.Value.ActorType))
@@ -652,13 +661,16 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
         {
             try
             {
+                // The catalog owns each attempt. A waiting host may cancel
+                // without cancelling the next activation's cleanup.
+                using var deadline = new CancellationTokenSource(_options.DeactivationTimeout);
                 await DestroyCoreAsync(
                         activation.ActorType,
                         activation.ActorId,
                         expectedOwner: null,
                         expectedActivation: null,
                         expectedLocalActor: null,
-                        cancellationToken)
+                        deadline.Token)
                     .ConfigureAwait(false);
             }
             catch (Exception exception)

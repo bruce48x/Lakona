@@ -814,7 +814,14 @@ acceptance. A queued message still runs, and an active turn can finish its
 inline same-Actor call. A new write to another Actor is subject to the same
 fence. The framework keeps its lifecycle path available so the catalog can
 retire activations in order and release their exact Directory claims while
-cluster transport is available. Final disposal does not rerun lifecycle hooks.
+cluster transport is available.
+
+Concurrent drain callers share a single attempt. Each caller may cancel its
+own wait. The catalog gives each activation a separate cooperative
+`DeactivationTimeout` for cleanup and continues with the remaining activations
+after a failure. A later explicit drain retries the remaining claims. Final
+disposal waits for the current attempt and stops any remaining mailboxes
+without rerunning lifecycle hooks.
 
 Continue with the owning authority for deeper mechanics:
 
