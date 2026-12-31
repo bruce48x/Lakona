@@ -17,6 +17,10 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
     private JoinedIdentity? local;
     private volatile bool fenced;
 
+    // The observer only closes local admission and signals the host. It must
+    // never drain or run application callbacks on a membership caller's stack.
+    internal event Action<ClusterMembershipFencedException>? Fenced;
+
     private sealed record JoinedIdentity(NodeReference Reference, long Generation);
 
     public MembershipTableManager(
@@ -171,8 +175,8 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
     public ValueTask<bool> UpdateIAmAliveAsync(CancellationToken cancellationToken = default) =>
         table.TryUpdateIAmAliveAsync(Local, timeProvider.GetUtcNow(), cancellationToken);
 
-    public ValueTask<MembershipTableSnapshot> ReadTableAsync(CancellationToken cancellationToken = default) =>
-        ReadExactAsync(cancellationToken);
+    public async ValueTask<MembershipTableSnapshot> ReadTableAsync(CancellationToken cancellationToken = default) =>
+        (await ReadLocalAsync(cancellationToken).ConfigureAwait(false)).Snapshot;
 
     public ValueTask<int> CleanupDefunctAsync(
         TimeSpan retention,
@@ -347,6 +351,7 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
     private ClusterMembershipFencedException Fence(ClusterMembershipFencedException exception)
     {
         fenced = true;
+        Fenced?.Invoke(exception);
         return exception;
     }
 

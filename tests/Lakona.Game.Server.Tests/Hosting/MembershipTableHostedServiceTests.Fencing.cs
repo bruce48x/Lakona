@@ -15,6 +15,45 @@ namespace Lakona.Game.Server.Hosting;
 
 public sealed partial class MembershipTableHostedServiceTests
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task A_replacement_between_write_and_confirmation_invalidates_activation(int replaceAt)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var storage = new InMemoryMembershipTable();
+        var table = new FailingMembershipTable(storage);
+        using var host = CreateMembershipHost(table);
+        var services = host.Services;
+        var previous = services.GetRequiredService<MembershipTableManager>();
+        var replacement = NewManager(storage, "server-1");
+        var activations = 0;
+        table.AfterUpdate = async (entry, ct) =>
+        {
+            if (entry.Status == MembershipTableStatus.Active && ++activations == replaceAt)
+                await replacement.JoinAsync(ct);
+        };
+
+        if (replaceAt < 3)
+            await Assert.ThrowsAsync<ClusterMembershipFencedException>(() => host.StartAsync(token));
+        else
+        {
+            await host.StartAsync(token);
+            var refresher = services.GetRequiredService<IClusterNodeDescriptorRefresher>();
+            await Assert.ThrowsAsync<ClusterMembershipFencedException>(() => refresher.RefreshAsync(token).AsTask());
+        }
+
+        Assert.Equal(replaceAt, activations);
+        var rows = await storage.ReadOrCreateAsync(token);
+        Assert.Equal(MembershipTableStatus.Dead, rows.Entries.Single(x => x.Reference == previous.Local).Status);
+        Assert.Equal(MembershipTableStatus.Joining, rows.Entries.Single(x => x.Reference == replacement.Local).Status);
+        Assert.True(services.GetRequiredService<IClusterMembership>().Current.View.Value < rows.Version.Value);
+        Assert.NotEmpty(services.GetRequiredService<LakonaServerReadinessState>().Diagnostics);
+        Assert.False(services.GetRequiredService<DistributedWorkAdmissionGate>().TryEnter(out _));
+        await host.StopAsync(token);
+    }
+
     [Fact]
     public async Task A_later_descriptor_and_an_unrelated_join_are_valid_confirmation()
     {
@@ -51,6 +90,126 @@ public sealed partial class MembershipTableHostedServiceTests
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
         await Assert.ThrowsAsync<ClusterMembershipFencedException>(() => manager.ActivateAsync(null, [], [], timeout.Token).AsTask());
         Assert.Equal(MembershipTableStatus.Stopping, Assert.Single((await storage.ReadOrCreateAsync(token)).Entries).Status);
+    }
+
+    [Theory]
+    [InlineData("gossip")]
+    [InlineData("unknown-member")]
+    [InlineData("directory")]
+    [InlineData("refresh")]
+    [InlineData("concurrent")]
+    [InlineData("periodic")]
+    public async Task Loss_observed_on_any_refresh_fences_before_return_and_stops_outside_the_request(string path)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var storage = new InMemoryMembershipTable();
+        var time = new MembershipTestTimeProvider();
+        using var host = CreateMembershipHost(storage, time);
+        await host.StartAsync(token);
+        var services = host.Services;
+        var previous = services.GetRequiredService<MembershipTableManager>();
+        var gate = services.GetRequiredService<DistributedWorkAdmissionGate>();
+        var readiness = services.GetRequiredService<LakonaServerReadinessState>();
+        var lifetime = services.GetRequiredService<IHostApplicationLifetime>();
+        var probes = services.GetRequiredService<MembershipProbeHandler>();
+        var refresher = services.GetRequiredService<IClusterMembershipRefresher>();
+        using var directory = new DistributedActorDirectory(services.GetRequiredService<IClusterMembership>(),
+            new NoRemoteClients(), new LocalActorNodeIdentity(previous.Local.Node), membershipRefresher: refresher);
+        await time.WaitForDelayAsync(TimeSpan.FromSeconds(120));
+        var other = await NewManager(storage, "server-1").JoinAsync(token);
+        var rows = await storage.ReadOrCreateAsync(token);
+        Assert.Empty(readiness.Diagnostics);
+        Assert.True(gate.TryEnter(out var work));
+
+        var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var registration = lifetime.ApplicationStopping.Register(() =>
+        {
+            stopping.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10), token);
+        });
+        async Task RefreshAsync()
+        {
+            switch (path)
+            {
+                case "gossip":
+                    await probes.HandleGossipAsync(new MembershipGossipRequest
+                    {
+                        Cluster = rows.Cluster.Value, MembershipVersion = rows.Version.Value,
+                        SourceNodeId = other.Node.Value, SourceIncarnation = other.Incarnation.Value
+                    }, token);
+                    break;
+                case "unknown-member":
+                    await probes.HandleAsync(new MembershipProbeRequest
+                    {
+                        Cluster = rows.Cluster.Value, TargetNodeId = previous.Local.Node.Value,
+                        TargetIncarnation = previous.Local.Incarnation.Value,
+                        SourceNodeId = other.Node.Value, SourceIncarnation = other.Incarnation.Value
+                    }, token);
+                    break;
+                case "directory":
+                    await directory.EnsureViewAsync(rows.Version, token);
+                    break;
+                default:
+                    await refresher.RefreshAsync(token);
+                    break;
+            }
+        }
+
+        try
+        {
+            if (path == "periodic")
+            {
+                time.Advance(TimeSpan.FromSeconds(120));
+                await stopping.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            }
+            else
+            {
+                var requests = Enumerable.Range(0, path == "concurrent" ? 8 : 1).Select(_ => Task.Run(async () =>
+                {
+                    await Assert.ThrowsAsync<ClusterMembershipFencedException>(RefreshAsync);
+                    Assert.False(gate.IsOpen);
+                    Assert.NotEmpty(readiness.Diagnostics);
+                }, token));
+                await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(5), token);
+            }
+            Assert.False(gate.TryEnter(out _));
+            Assert.NotEmpty(readiness.Diagnostics);
+            Assert.Throws<InvalidOperationException>(gate.Open);
+            await stopping.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        }
+        finally
+        {
+            gate.Exit(work);
+            release.Set();
+        }
+
+        await host.StopAsync(token);
+        Assert.Equal(MembershipTableStatus.Joining,
+            (await storage.ReadOrCreateAsync(token)).Entries.Single(x => x.Reference == other).Status);
+    }
+
+    [Fact]
+    public async Task An_unavailable_read_is_not_proof_of_replacement()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var table = new FailingMembershipTable(new InMemoryMembershipTable());
+        using var host = CreateMembershipHost(table);
+        await host.StartAsync(token);
+        var manager = host.Services.GetRequiredService<MembershipTableManager>();
+        table.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.RefreshAsync(token).AsTask());
+        table.Fail = false;
+        await manager.RefreshAsync(token);
+        Assert.True(host.Services.GetRequiredService<DistributedWorkAdmissionGate>().IsOpen);
+        Assert.Empty(host.Services.GetRequiredService<LakonaServerReadinessState>().Diagnostics);
+        await host.StopAsync(token);
+    }
+
+    private sealed class NoRemoteClients : IClusterClientFactory
+    {
+        public ValueTask<IRpcClient> GetClientAsync(RouteLocation target, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("No outbound requests are expected while catching up.");
     }
 
     private static MembershipTableManager NewManager(IMembershipTable table, string name, ClusterMembershipState? state = null) =>

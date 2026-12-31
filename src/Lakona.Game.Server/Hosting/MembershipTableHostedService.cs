@@ -4,6 +4,7 @@ using Lakona.Game.Cluster.Rpc;
 using Lakona.Game.Cluster.Rpc.Membership;
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Configuration;
+using Lakona.Game.Server.Health;
 using Lakona.Game.Server.Hotfix;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -19,6 +20,9 @@ internal sealed class MembershipTableHostedService : BackgroundService
     private readonly IMembershipProbeTransport probes;
     private readonly DistributedWorkAdmissionGate admissionGate;
     private readonly ClusterRecoveryBarrier recovery;
+    private readonly LakonaServerReadinessState? readiness;
+    private readonly TaskCompletionSource<ClusterMembershipFencedException> identityLost =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly IServiceProvider services;
     private readonly IHostApplicationLifetime? lifetime;
     private readonly ILogger<MembershipTableHostedService> logger;
@@ -47,7 +51,8 @@ internal sealed class MembershipTableHostedService : BackgroundService
         IServiceProvider services,
         ILogger<MembershipTableHostedService> logger,
         IHostApplicationLifetime? lifetime = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        LakonaServerReadinessState? readiness = null)
     {
         this.runtime = runtime;
         this.manager = manager;
@@ -64,6 +69,8 @@ internal sealed class MembershipTableHostedService : BackgroundService
         safetyWindow = new MembershipTableSafetyWindow(this.timeProvider,
             TimeSpan.FromSeconds(runtime.Cluster.Membership.IAmAliveSeconds), admissionGate, OnSafetyWindowExpired);
         admissionGate.SafetyWindow = safetyWindow;
+        this.readiness = readiness;
+        manager.Fenced += OnIdentityLost;
     }
 
     public override async Task StartAsync(CancellationToken cancellationToken)
@@ -189,12 +196,12 @@ internal sealed class MembershipTableHostedService : BackgroundService
         var peerTask = RunWorkerAsync(CommunicateWithPeersAsync, peerBudget.Token);
         try
         {
-            var completed = await Task.WhenAny(tableTask, peerTask).ConfigureAwait(false);
+            var completed = await Task.WhenAny(tableTask, peerTask, identityLost.Task).ConfigureAwait(false);
             await completed.ConfigureAwait(false);
             // Stopping withdraws this node before Actor cleanup. Table maintenance
             // must remain available during that phase, even though probes have ended.
             if (completed == peerTask && peerToken.IsCancellationRequested && !budget.IsCancellationRequested)
-                await tableTask.ConfigureAwait(false);
+                await Task.WhenAny(tableTask, identityLost.Task).Unwrap().ConfigureAwait(false);
         }
         finally
         {
@@ -203,7 +210,21 @@ internal sealed class MembershipTableHostedService : BackgroundService
                 if (!budget.IsCancellationRequested)
                 {
                     admissionGate.Fence();
+                    readiness?.MarkStopping();
+                    if (identityLost.Task.IsCompletedSuccessfully)
+                    {
+                        // Leave the worker's completion stack before running user
+                        // stopping callbacks, even with an inline timer provider.
+                        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                        CancelMembershipOperations();
+                    }
                     lifetime?.StopApplication();
+                    if (identityLost.Task.IsCompletedSuccessfully)
+                    {
+                        var cause = await identityLost.Task.ConfigureAwait(false);
+                        logger.LogCritical(cause, "This node incarnation lost membership and will stop.");
+                        ClusterDiagnostics.RecordMembershipLifecycle("fenced");
+                    }
                 }
             }
             finally
@@ -218,14 +239,16 @@ internal sealed class MembershipTableHostedService : BackgroundService
     {
         try { await worker(token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (ClusterMembershipFencedException exception)
-        {
-            logger.LogCritical(exception, "This node incarnation is Dead in the membership table and will stop.");
-            ClusterDiagnostics.RecordMembershipLifecycle("fenced");
-            admissionGate.Fence();
-            try { lifetime?.StopApplication(); }
-            finally { CancelMembershipOperations(); }
-        }
+        catch (ClusterMembershipFencedException exception) { OnIdentityLost(exception); }
+    }
+
+    private void OnIdentityLost(ClusterMembershipFencedException exception)
+    {
+        // Every caller observes the closed gate before receiving its error.
+        // Only the background owner runs cancellation and host callbacks.
+        admissionGate.Fence();
+        readiness?.MarkStopping();
+        identityLost.TrySetResult(exception);
     }
 
     private async Task MaintainTableAsync(CancellationToken stoppingToken)
@@ -335,6 +358,7 @@ internal sealed class MembershipTableHostedService : BackgroundService
     public override void Dispose()
     {
         admissionGate.Fence();
+        manager.Fenced -= OnIdentityLost;
         safetyWindow.Dispose();
         CancelMembershipOperations();
         CancelPeerOperations();

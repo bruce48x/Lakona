@@ -430,6 +430,12 @@ least the committed row version. Unrelated changes and newer descriptors from
 that same incarnation can advance the view. Shutdown confirms `Stopping` and
 then `Dead` separately.
 
+Refreshes from gossip, probes, directory catch-up and table maintenance all
+apply the same identity check. A confirmed loss closes admission and withdraws
+readiness before the caller sees the failure. The membership worker requests
+host shutdown so application callbacks can wait for the discovering request
+to finish.
+
 One Membership service owns two independently progressing, serial asynchronous
 loops: table refresh/heartbeat/defunct cleanup, and peer gossip/probing/suspicion.
 If shutdown cancels the queued background task before either loop starts, there
