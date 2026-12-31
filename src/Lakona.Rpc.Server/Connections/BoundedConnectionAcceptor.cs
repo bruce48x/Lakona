@@ -73,6 +73,7 @@ internal sealed class BoundedConnectionAcceptor : IRpcConnectionAcceptor
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        ExceptionDispatchInfo? cleanupFailure = null;
         try
         {
             _disposeCts.Cancel();
@@ -80,17 +81,20 @@ internal sealed class BoundedConnectionAcceptor : IRpcConnectionAcceptor
         catch (ObjectDisposedException)
         {
         }
+        catch (Exception exception)
+        {
+            cleanupFailure = ExceptionDispatchInfo.Capture(exception);
+        }
 
         // Disposing the concrete listener is the forced-unblock path for an
         // AcceptAsync implementation that cannot observe cancellation promptly.
-        ExceptionDispatchInfo? cleanupFailure = null;
         try
         {
             await _inner.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            cleanupFailure = ExceptionDispatchInfo.Capture(exception);
+            cleanupFailure ??= ExceptionDispatchInfo.Capture(exception);
         }
 
         try

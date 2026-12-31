@@ -233,7 +233,9 @@ contract places it after Session work, transport release and admission release.
 The listener reports an unexpected accept failure and its original exception
 through `OnListenerFailed` before disposal and Session drain. The first accept
 can fail before `OnListeningAsync`. The host still owns buffered connections
-and Session cleanup.
+and Session cleanup. After cleanup, `RunAsync` propagates the original listener
+error even if the observer requested shutdown. An accept cancellation or
+closed channel is a normal stop only when shutdown was already requested.
 
 1. The host stops admission and disposes the acceptor. It then starts a
    shared Session shutdown deadline, configured by `UseShutdownTimeout`

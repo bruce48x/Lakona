@@ -12,12 +12,22 @@ namespace Lakona.Rpc.Tests;
 public class RpcServerHostBuilderTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RunAsync_WhenAcceptorFails_CleansUpAndPreservesError(bool ignoreReceiveCancellation)
+    [InlineData(false, "io")]
+    [InlineData(true, "io")]
+    [InlineData(true, "closed")]
+    [InlineData(true, "canceled")]
+    public async Task RunAsync_WhenAcceptorFails_CleansUpAndPreservesError(bool ignoreReceiveCancellation, string kind)
     {
         var transport = new BlockingTransport(ignoreReceiveCancellation);
-        var acceptor = new FailingConnectionAcceptor(transport);
+        var acceptor = new FailingConnectionAcceptor(transport)
+        {
+            Error = kind switch
+            {
+                "closed" => new System.Threading.Channels.ChannelClosedException(),
+                "canceled" => new OperationCanceledException("Unexpected accept cancellation."),
+                _ => new IOException("Acceptor failed.")
+            }
+        };
         var observer = new RecordingSessionLifecycleObserver();
         using var cts = new CancellationTokenSource();
         var host = RpcServerHostBuilder.Create()
@@ -33,7 +43,7 @@ public class RpcServerHostBuilderTests
             await transport.ReceiveStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
             acceptor.Fail.TrySetResult();
 
-            var error = await Assert.ThrowsAsync<IOException>(() => run.WaitAsync(TimeSpan.FromSeconds(2)));
+            var error = await Record.ExceptionAsync(() => run.WaitAsync(TimeSpan.FromSeconds(2)));
 
             Assert.Same(acceptor.Error, error);
             Assert.Equal(1, transport.DisposeCount);
@@ -62,7 +72,7 @@ public class RpcServerHostBuilderTests
         var host = RpcServerHostBuilder.Create()
             .UseSerializer(new JsonRpcSerializer())
             .UseAcceptor(_ => new ValueTask<IRpcConnectionAcceptor>(
-                new HoldingSingleConnectionAcceptor(transport, "admission")))
+                new QueueConnectionAcceptor(transport, "admission")))
             .UseSessionAdmissionGate(new LeaseAdmissionGate(lease))
             .UseSessionAdmissionGate(gate)
             .UseSessionLifecycleObserver(observer)
@@ -95,7 +105,7 @@ public class RpcServerHostBuilderTests
     {
         private bool _accepted;
         public string ListenAddress => "test://failing";
-        public IOException Error { get; } = new("Acceptor failed.");
+        public required Exception Error { get; init; }
         public TaskCompletionSource Fail { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async ValueTask<RpcAcceptedConnection> AcceptAsync(CancellationToken ct = default)
@@ -401,7 +411,7 @@ public class RpcServerHostBuilderTests
         using var cts = new CancellationTokenSource();
         var host = RpcServerHostBuilder.Create()
             .UseSerializer(new JsonRpcSerializer())
-            .UseAcceptor(new HoldingSingleConnectionAcceptor(serverTransport, "logging-client"))
+            .UseAcceptor(new QueueConnectionAcceptor(serverTransport, "logging-client"))
             .UseLoggerFactory(loggerFactory)
             .ConfigureServices(registry => registry.RegisterRaw(
                 1,
@@ -441,7 +451,7 @@ public class RpcServerHostBuilderTests
         using var hostCts = new CancellationTokenSource();
         var host = RpcServerHostBuilder.Create()
             .UseSerializer(new JsonRpcSerializer())
-            .UseAcceptor(new HoldingSingleConnectionAcceptor(serverTransport, "gate-failure-client"))
+            .UseAcceptor(new QueueConnectionAcceptor(serverTransport, "gate-failure-client"))
             .UseLoggerFactory(loggerFactory)
             .UseSessionRequestGate(new ThrowOnceRequestGate())
             .ConfigureServices(registry => registry.RegisterRaw(
@@ -487,7 +497,7 @@ public class RpcServerHostBuilderTests
     public async Task RunAsync_NotifiesSessionLifecycleObserverOncePerConnection()
     {
         var observer = new RecordingSessionLifecycleObserver();
-        var acceptor = new SingleConnectionAcceptor(new EmptyFrameTransport(), "client-a");
+        var acceptor = new QueueConnectionAcceptor(new EmptyFrameTransport(), "client-a");
         using var cts = new CancellationTokenSource();
 
         var host = RpcServerHostBuilder.Create()
@@ -694,7 +704,7 @@ public class RpcServerHostBuilderTests
 
         var host = RpcServerHostBuilder.Create()
             .UseSerializer(new JsonRpcSerializer())
-            .UseAcceptor(new HoldingSingleConnectionAcceptor(blockingServerTransport, "overload-client"))
+            .UseAcceptor(new QueueConnectionAcceptor(blockingServerTransport, "overload-client"))
             .UseLimits(limits =>
             {
                 limits.MaxConcurrentRequestsPerSession = 1;
@@ -753,7 +763,7 @@ public class RpcServerHostBuilderTests
         using var cts = new CancellationTokenSource();
         var host = RpcServerHostBuilder.Create()
             .UseSerializer(serializer)
-            .UseAcceptor(new HoldingSingleConnectionAcceptor(trackingServerTransport, "stuck-handler"))
+            .UseAcceptor(new QueueConnectionAcceptor(trackingServerTransport, "stuck-handler"))
             .UseShutdownTimeout(shutdownTimeout)
             .UseSessionLifecycleObserver(observer)
             .ConfigureServices(registry => registry
@@ -804,7 +814,7 @@ public class RpcServerHostBuilderTests
         using var cts = new CancellationTokenSource();
         var host = RpcServerHostBuilder.Create()
             .UseSerializer(new JsonRpcSerializer())
-            .UseAcceptor(new HoldingSingleConnectionAcceptor(trackingServerTransport, "cooperative-handler"))
+            .UseAcceptor(new QueueConnectionAcceptor(trackingServerTransport, "cooperative-handler"))
             .UseShutdownTimeout(TimeSpan.FromSeconds(2))
             .ConfigureServices(registry => registry.RegisterRaw(
                 1,
@@ -844,7 +854,7 @@ public class RpcServerHostBuilderTests
         using var cts = new CancellationTokenSource();
         var host = RpcServerHostBuilder.Create()
             .UseSerializer(serializer)
-            .UseAcceptor(new HoldingSingleConnectionAcceptor(delayedServerTransport, "stalled-abort"))
+            .UseAcceptor(new QueueConnectionAcceptor(delayedServerTransport, "stalled-abort"))
             .UseShutdownTimeout(shutdownTimeout)
             .UseSessionLifecycleObserver(observer)
             .ConfigureServices(registry => registry
@@ -1064,78 +1074,26 @@ public class RpcServerHostBuilderTests
         }
     }
 
-    private sealed class SingleConnectionAcceptor : IRpcConnectionAcceptor
-    {
-        private readonly RpcAcceptedConnection _connection;
-        private int _accepted;
-
-        public SingleConnectionAcceptor(ITransport transport, string displayName)
-        {
-            _connection = new RpcAcceptedConnection(transport, displayName);
-        }
-
-        public string ListenAddress => "test://single";
-
-        public ValueTask<RpcAcceptedConnection> AcceptAsync(CancellationToken ct = default)
-        {
-            if (Interlocked.Exchange(ref _accepted, 1) == 0)
-                return ValueTask.FromResult(_connection);
-
-            return ValueTask.FromCanceled<RpcAcceptedConnection>(ct.IsCancellationRequested ? ct : new CancellationToken(true));
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            return default;
-        }
-    }
-
     private sealed class QueueConnectionAcceptor(params RpcAcceptedConnection[] connections) : IRpcConnectionAcceptor
     {
         private readonly Queue<RpcAcceptedConnection> _connections = new(connections);
 
+        public QueueConnectionAcceptor(ITransport transport, string displayName)
+            : this(new RpcAcceptedConnection(transport, displayName)) { }
+
         public string ListenAddress => "test://queue";
-
-        public ValueTask<RpcAcceptedConnection> AcceptAsync(CancellationToken ct = default)
-        {
-            if (_connections.Count > 0)
-                return new ValueTask<RpcAcceptedConnection>(_connections.Dequeue());
-
-            return ValueTask.FromCanceled<RpcAcceptedConnection>(
-                ct.IsCancellationRequested ? ct : new CancellationToken(true));
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            return default;
-        }
-    }
-
-    private sealed class HoldingSingleConnectionAcceptor : IRpcConnectionAcceptor
-    {
-        private readonly RpcAcceptedConnection _connection;
-        private int _accepted;
-
-        public HoldingSingleConnectionAcceptor(ITransport transport, string displayName)
-        {
-            _connection = new RpcAcceptedConnection(transport, displayName);
-        }
-
-        public string ListenAddress => "test://holding-single";
 
         public async ValueTask<RpcAcceptedConnection> AcceptAsync(CancellationToken ct = default)
         {
-            if (Interlocked.Exchange(ref _accepted, 1) == 0)
-                return _connection;
+            if (_connections.TryDequeue(out var next))
+                return next;
 
+            // No more fixture connections means idle, not an independent listener failure.
             await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-            return default!;
+            throw new InvalidOperationException();
         }
 
-        public ValueTask DisposeAsync()
-        {
-            return default;
-        }
+        public ValueTask DisposeAsync() => default;
     }
 
     private sealed class ChannelConnectionAcceptor : IRpcConnectionAcceptor

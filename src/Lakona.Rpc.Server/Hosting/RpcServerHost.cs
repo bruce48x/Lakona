@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 using System.Threading.Channels;
 using Lakona.Rpc.Core;
@@ -86,7 +87,13 @@ public sealed class RpcServerHost
                 _limits.MaxPendingAcceptedConnections,
                 _logger,
                 listenerCts.Token,
-                exception => NotifyListenerFailed(listener, exception));
+                exception =>
+                {
+                    // Record the acceptor's original error before an observer can request
+                    // shutdown or the channel can translate it into a cancellation.
+                    Interlocked.CompareExchange(ref runError, exception, null);
+                    NotifyListenerFailed(listener, exception);
+                });
             _logger.LogInformation(
                 "RPC server listening on {ListenAddress}.",
                 listener.ListenAddress);
@@ -99,11 +106,11 @@ public sealed class RpcServerHost
                 {
                     connection = await acceptor.AcceptAsync(listenerCts.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (listenerCts.IsCancellationRequested)
                 {
                     break;
                 }
-                catch (ChannelClosedException)
+                catch (ChannelClosedException) when (listenerCts.IsCancellationRequested)
                 {
                     break;
                 }
@@ -126,8 +133,7 @@ public sealed class RpcServerHost
         }
         catch (Exception exception)
         {
-            runError = exception;
-            throw;
+            Interlocked.CompareExchange(ref runError, exception, null);
         }
         finally
         {
@@ -138,19 +144,17 @@ public sealed class RpcServerHost
             }
             catch (Exception disposalError)
             {
-                if (runError is null)
-                {
-                    runError = disposalError;
-                    throw;
-                }
-
-                _logger.LogError(disposalError, "RPC listener disposal failed after the host run failed.");
+                if (Interlocked.CompareExchange(ref runError, disposalError, null) is not null)
+                    _logger.LogError(disposalError, "RPC listener disposal failed after the host run failed.");
             }
             finally
             {
                 await StopSessionsAsync(sessionCts, connectionTasks, runError).ConfigureAwait(false);
             }
         }
+
+        if (runError is not null)
+            ExceptionDispatchInfo.Throw(runError);
     }
 
     private async Task StopSessionsAsync(CancellationTokenSource cts, TrackedTaskCollection connectionTasks, Exception? runError)
