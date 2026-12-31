@@ -1,37 +1,32 @@
 # Packaging and Deployment
 
-Packaging build and publish commands disable persistent build servers and
-MSBuild node reuse. This ensures their redirected output pipes close when the
-command exits, including on Linux where retained worker handles can otherwise
-leave packaging waiting indefinitely.
+Choose the package by what the running process must replace. A full
+package starts a new host. A Hotfix package supplies another generation
+of behavior to an existing host.
 
-## Purpose
+| Change | Package and action |
+| --- | --- |
+| First deployment, new App build, or changed stable types and dependencies | [Pack the full server](#full-server), extract a new release directory, and start it. |
+| Compatible service, Actor Behavior, or timer code | [Pack Hotfix](#hotfix-only), then [install and activate](#hotfix-installation-and-activation) on each node. |
+| New route, changed component set, or initialization that runs only at startup | Plan a restart. Check [Hotfix boundaries](hotfix/architecture.md#decide-whether-to-reload-or-restart) before choosing the artifact. |
+| Incompatible BuildTag | Deploy matching host and Hotfix packages into an isolated Membership environment. |
 
-This document defines Lakona server packaging, package identity, artifact
-layout, installation, activation, rollback, and multi-node rollout. Tooling and
-Hotfix architecture documents link here instead of duplicating these
-contracts.
-
-Lakona produces two deployment artifacts:
-
-- a **full package** for a first deployment or stable-host replacement;
-- a **Hotfix package** for updating reloadable server behavior.
-
-Packaging is implemented by `Lakona.ProjectSystem` and exposed through both
-`lakona-tool` and Lakona Hub. Hub and Tool must not implement different package
-rules.
+Lakona Tool and Hub both use `Lakona.ProjectSystem`. Package once in
+the developer or CI workspace. Promote the same immutable artifact
+to nodes with the same target platform and stable release.
 
 ## Package Identity
 
-Package identity has two independent parts:
+Two values in an archive name answer different questions.
 
 | Part | Owner | Format | Purpose |
 | --- | --- | --- | --- |
-| BuildTag | user | 1–64 ASCII letters or digits | Declares stable App/Hotfix compatibility |
-| Version | tooling | UTC `yyyyMMdd-HHmmssZ` | Uniquely identifies one packaging attempt |
+| BuildTag | Application team | 1–64 ASCII letters or digits | Which stable release can load this code? |
+| Version | Packager | UTC `yyyyMMdd-HHmmssZ` | Which packaged generation should this node select? |
 
-The user configures only the broad compatibility identity in
-`Server/BuildTag.props`:
+### BuildTag Compatibility
+
+Set the tag in `Server/BuildTag.props`.
 
 ```xml
 <Project>
@@ -46,57 +41,88 @@ Symbols, whitespace, and non-ASCII letters are invalid. Both
 `Server/App/Server.App.csproj` and `Server/Hotfix/Server.Hotfix.csproj` import
 this one file. `LakonaBuildTag` is the only accepted property name.
 
-`Server/BuildTag.props` is a deployment compatibility control, not one of the
-routine code-editing areas in a generated project. Change it only when the
-stable App and Hotfix compatibility boundary deliberately changes.
+Change this deployment setting only when the stable compatibility
+boundary changes. Two operations check it.
 
-The package version is generated automatically from the packaging process's
-UTC clock, to whole-second precision. Users do not configure it and the pack
-commands do not accept a package-version option. For example:
+- A process joining a Membership Table must match its exact BuildTag.
+- A running process activating Hotfix checks the manifest against the
+  stable host assembly metadata.
 
-```txt
-20260730-153045Z
-```
-
-BuildTag changes are deliberate compatibility boundaries. It is checked twice:
-
-- a server process cannot join a Membership Table whose exact BuildTag differs;
-- a running process cannot activate a Hotfix whose manifest BuildTag differs
-  from the stable host's assembly metadata.
-
-There are no compatibility ranges or per-Actor overrides. Nodes with different
-BuildTags must run in separate environments and use separate Membership storage.
-The generated package Version is not this boundary: different package or
-Hotfix versions may coexist during a rolling update when the BuildTag is equal.
+There are no compatibility ranges or per-Actor overrides. Different tags
+require separate environments and Membership storage. Nodes with the same
+tag may run different compatible Hotfix versions during rollout.
 
 Membership metadata created before BuildTag admission has no compatibility
 identity. Lakona will not guess one while live rows remain. Stop that old
 cluster and start this release with fresh Membership storage (or an empty
-schema) once; later deployments with the same BuildTag can roll normally.
+schema) once. Later deployments with the same BuildTag can roll normally.
+
+### Package Version
+
+The packager reads its UTC clock to whole-second precision, for example
+`20260730-153045Z`. Neither pack command accepts a version override.
+A timestamp can repeat. Both writers stage and validate the zip before
+moving it to the final path. An existing file or directory at that exact
+path causes a visible failure. The writer preserves the existing target
+and never invents a numeric suffix.
 
 ## Creating Packages
 
-The default output directory for both commands is `Server/Build`.
-
-Canonical names are:
+Run the commands from the project root. Both default to `Release` and
+write to `Server/Build`. The timestamp in each canonical name is the
+generated Version.
 
 ```txt
 Server.Full-{BuildTag}-{Timestamp}-{RID}.zip
 Server.Hotfix-{BuildTag}-{Timestamp}.zip
 ```
 
-Create a complete, self-contained Linux x64 package:
+### Full Server
+
+Build a self-contained Linux x64 server with an installed initial Hotfix.
 
 ```bash
 lakona-tool server pack --runtime linux-x64
 ```
 
-The full package is RID-specific, untrimmed, and contains the published stable
-host plus an installed initial Hotfix:
+For a `Release1` build at 15:30:45 UTC on July 30, 2026, the result is
+`Server/Build/Server.Full-Release1-20260730-153045Z-linux-x64.zip`.
 
-```txt
-Server/Build/Server.Full-Release1-20260730-153045Z-linux-x64.zip
+`--runtime` is required. The stable publish is RID-specific and untrimmed.
+Full packaging does not enable single-file publishing, NativeAOT, or Docker
+image creation.
+
+### Hotfix Only
+
+After editing compatible Hotfix code, publish a later generation against
+the same stable release.
+
+```bash
+lakona-tool hotfix pack
 ```
+
+For example, a build at 16:15 UTC produces
+`Server/Build/Server.Hotfix-Release1-20260730-161500Z.zip`. The
+[activation example](#hotfix-installation-and-activation) uses this
+second version to update the full package above.
+
+| Option | `server pack` | `hotfix pack` |
+| --- | --- | --- |
+| `--project` | Stable host, default `Server/App/Server.App.csproj` | Hotfix project, default `Server/Hotfix/Server.Hotfix.csproj` |
+| `--hotfix-project` | Initial Hotfix, default `Server/Hotfix/Server.Hotfix.csproj` | Use `--project` for the Hotfix project. |
+| `--configuration` | `Release` | `Release` |
+| `--output` | `Server/Build` | `Server/Build` |
+
+### Lakona Hub
+
+Lakona Hub exposes the same operation from the **Package** button beside
+**Open server**. Its BuildTag field immediately saves each valid edit to
+`Server/BuildTag.props`. Invalid input preserves the last saved value. Invalid
+input or a save failure blocks packaging. Editing is disabled during packaging.
+Select the artifact output directory (default `Server/Build`). Hub generates
+the version automatically.
+
+### Publish Outputs and Dependencies
 
 Hotfix packaging uses a fresh, framework-dependent SDK publish output and
 includes its resolved runtime dependencies, publish content, satellite assemblies,
@@ -108,49 +134,21 @@ dependency manifests and omits runtime assets and their symbols/host metadata
 when the same relative path has identical contents in both publishes. This covers
 managed dependencies, satellite resources, and native assets without deleting
 ordinary publish content or different files which happen to share a name.
-Full packaging reuses its host publish and publishes Hotfix for the same RID;
-standalone Hotfix packaging first publishes the selected App to a temporary
+Full packaging reuses its host publish and publishes Hotfix for the same RID.
+Standalone Hotfix packaging first publishes the selected App to a temporary
 framework-dependent directory using the same configuration. That App dependency
-baseline must match the deployed stable host; changing it requires a full release.
+baseline must match the deployed stable host. Changing it requires a full release.
 The Hotfix dependency manifest remains intact so private dependencies can resolve.
 Shared host and contract assemblies still resolve through the runtime's
 host assembly policy, including the host's third-party runtime dependencies.
-Package-local copies never override host-owned assemblies; a missing or
+Package-local copies never override host-owned assemblies. A missing or
 incompatible host dependency fails loading instead of creating a second type
 identity. Hotfix-only dependencies remain local to their reloadable generation.
 
-`--runtime` is required. `--configuration` defaults to `Release`;
-`--project`, `--hotfix-project`, and `--output` may override their defaults.
-The full-package path defaults to `Server/App/Server.App.csproj`, and the
-initial Hotfix path defaults to `Server/Hotfix/Server.Hotfix.csproj`.
-Publishing is always self-contained and does not enable trimming, single-file,
-NativeAOT, or Docker image creation.
-
-Create a follow-up Hotfix package:
-
-```bash
-lakona-tool hotfix pack
-```
-
-The output name identifies the artifact kind and BuildTag:
-
-```txt
-Server/Build/Server.Hotfix-Release1-20260730-153045Z.zip
-```
-
-Lakona Hub exposes the same operation from the **Package** button beside
-**Open server**. Its BuildTag field immediately saves each valid edit to
-`Server/BuildTag.props`. Invalid input preserves the last saved value; invalid
-input or a save failure blocks packaging. Editing is disabled during packaging.
-The dialog lets the user select the artifact output directory (defaulting to
-`Server/Build`), and does not ask for a package version. The shared ProjectSystem
-packager starts build child processes without creating a separate console
-window, whether packaging is initiated by Hub or `lakona-tool`.
-
-Both writers stage and validate the zip before moving it to its final path. If
-that exact file or directory already exists, packaging fails, preserves the
-existing target, and does not overwrite it or invent a numeric suffix. A
-whole-second timestamp collision is therefore visible instead of ambiguous.
+Hub and Tool launch build child processes without a separate console
+window. Packaging disables persistent build servers and MSBuild node
+reuse so redirected output pipes close on exit. Retained worker handles
+can otherwise leave a command waiting indefinitely on Linux.
 
 ## Full Package Layout
 
@@ -177,13 +175,15 @@ hotfix/
       READY
 ```
 
+### Manifests and Integrity Checks
+
 Platform-specific and optional publish files may differ. The stable manifest
 records the package version, UTC build time, RID, configuration, entry
 assembly, BuildTag, initial Hotfix version, and producing tool version. Both
 server and Hotfix manifests record the CLI or Hub assembly's full informational
-version in `toolVersion`, including commit metadata when available. This is
-provenance, not a deployment compatibility condition. Direct packager callers
-can supply their application assembly to `LakonaProjectPackager`; the parameterless
+version in `toolVersion`, including commit metadata when available. The value records
+provenance. It does not affect deployment compatibility. Direct packager callers
+can supply their application assembly to `LakonaProjectPackager`. The parameterless
 constructor retains its legacy shared-component version behavior. The initial
 Hotfix manifest and stable manifest must have the same BuildTag.
 
@@ -191,6 +191,8 @@ Hotfix manifest and stable manifest must have the same BuildTag.
 after validation completes. Full-package validation verifies the entry
 assembly, manifests, checksums, active Hotfix version, BuildTag agreement,
 and the packaged Hotfix configuration.
+
+### Development Watcher
 
 `server pack` changes `Lakona:Hotfix:DebugWatcher` from `On` to `Off` in
 the staged copy of `appsettings.json`. The source project and the original
@@ -201,25 +203,67 @@ or use `Off`. If an environment variable or command-line argument enables the
 watcher after deployment, the host detects `lakona-server.json` and fails before
 loading a loose DLL. Use the development build for file watching.
 
+## Runtime Configuration
+
+Extract the full package into a new release directory. Keep the last
+working directory until the rollout is accepted. On Linux, run the
+following command from the extracted directory to select the node's
+environment.
+
+```bash
+DOTNET_ENVIRONMENT=battle1 ./Server.App
+```
+
+The host reads `appsettings.json`, then
+`appsettings.{Environment}.json`, then environment variables, then command-line
+arguments. Keep ordinary node topology in centrally managed environment files
+or configuration-management templates. Keep secrets in the deployment
+platform's secret store or protected environment injection, never in the
+package or repository.
+
+Process supervision is separate from packaging. `systemd` is the recommended
+Debian service supervisor. Hotfix activation leaves the service running. Stable-host
+replacement can switch the release directory and restart the unit. If another supervisor is chosen, it must provide equivalent
+restart policy, logging, shutdown, and boot behavior.
+
+PostgreSQL, MySQL, and Redis are external infrastructure whether they store
+application data or Lakona Membership. Their topology, backup, persistence,
+security, and lifecycle remain outside Lakona package artifacts. A three-node
+Lakona deployment may select any matching Membership Adapter or use separate
+stores for Membership and business data, but those services must be operated
+and validated independently.
+
+Enable local admin and health routes in
+[management HTTP configuration](configuration.md#management-http) if
+using the workflow below. Verify [readiness](guardrails.md#readiness-scope)
+before serving traffic. For per-process logs, metrics, traces, dashboards,
+and alerts, see [cluster monitoring](observability.md#opentelemetry-setup).
+
 ## Hotfix Installation and Activation
 
-Packaging happens in a developer or CI workspace. Installation and activation
-are node-local operations after normal deployment automation copies the zip to
-the node:
+Copy the Hotfix zip to the target node using the normal deployment
+system. The CLI provides no remote upload or cluster-wide rollout command.
+The following steps assume the running server reads
+`/srv/agar/current/hotfix/current.txt` and serves the local admin routes
+on `http://127.0.0.1:20080`.
+
+| Operation | What changes |
+| --- | --- |
+| Install | Publishes a verified directory under `hotfix/versions/`. Traffic is unaffected. |
+| Activate | Validates the installed package and selects its generation on this process. |
+| Status | Reads the selected versions, loaded generation, and operation diagnostics. |
+| Rollback | Activates the version named by `previous.txt`. |
+
+### Install the Archive
+
+`--root` defaults to `hotfix` relative to the current directory. Point it
+at the running deployment's Hotfix store. The path below assumes the zip
+has already been copied into the working directory.
 
 ```bash
 lakona-tool hotfix install \
-  Server.Hotfix-Release1-20260730-153045Z.zip \
+  Server.Hotfix-Release1-20260730-161500Z.zip \
   --root /srv/agar/current/hotfix
-
-lakona-tool hotfix activate 20260730-153045Z \
-  --server http://127.0.0.1:20080
-
-lakona-tool hotfix status \
-  --server http://127.0.0.1:20080
-
-lakona-tool hotfix rollback \
-  --server http://127.0.0.1:20080
 ```
 
 Each install extracts into its own directory under `hotfix/staging/`, checks
@@ -241,109 +285,118 @@ The package root reserves `hotfix.json` and `checksums.sha256` for the packager
 and `READY` for the installer, including case variants. Nested application
 assets such as `data/READY` are ordinary checksummed files.
 
-Activate, status, and rollback use the running node's loopback-only HTTP admin
-endpoint. V1 deliberately has no remote upload, public management endpoint, or
-built-in cluster rollout command.
+### Check and Activate
 
-Use `hotfix activate <version> --expected-current-version <current-version>`
-to activate only if the node still selects the expected current version. Omitting
-the option leaves this check optional; supplying it requires a nonblank value.
-The activate command validates all arguments before sending a request. Missing
-values (including for `--server`), unknown or repeated options, and extra
-positional arguments produce a usage error and exit code 1 without contacting
-the node. An option cannot serve as another option's value.
+Status, activation, and rollback use a running node's HTTP admin routes.
+The CLI accepts only loopback server URLs. Activation and rollback require
+a host that reads `current.txt` from the same store. A development host
+loading a loose DLL cannot switch package versions this way.
 
-Activation changes `previous.txt` only when selecting a different version.
-After the expected-current-version check, package checksums and BuildTag checks,
-an activation whose target matches both `current.txt` and the published runtime
-version returns success without validation loading, republishing a generation,
-or changing either pointer. Repeated activation therefore preserves the last
-different version for rollback, whether or not the request repeats an OperationId.
-Use the explicit reload operation when the current version must be loaded again.
+```bash
+lakona-tool hotfix status --server http://127.0.0.1:20080
+```
 
-If `current.txt` already selects the target but the runtime has a different
-version, activation still validates and loads that target, preserving the existing
-rollback pointer. Failed or canceled activation before publication restores any
-pointers it changed. Cancellation while returning status after successful
-publication leaves the published version and its rollback target intact; a repeat
-activation confirms that version without advancing the rollback pointer.
+Read `currentPointerVersion` before activating. If the node still selects
+the original `20260730-153045Z` release, guard against another deployment
+changing it between the check and activation.
+
+```bash
+lakona-tool hotfix activate 20260730-161500Z \
+  --expected-current-version 20260730-153045Z \
+  --server http://127.0.0.1:20080
+```
+
+`--expected-current-version` is optional. A supplied value must be
+nonblank. A mismatch stops activation before package validation. Missing
+values (including `--server`), repeated or unknown options, and extra
+positional arguments cause a usage error and exit code 1 before contacting
+the node. One option cannot serve as another option's value.
+
+### Verify Publication
+
+Run `hotfix status` again. Check `currentPointerVersion` and
+`loadedVersion` against `20260730-161500Z`. Expect `previousPointerVersion`
+to name `20260730-153045Z`. Review `lastOperationWarnings`, check
+readiness, and run an application smoke test. The selected version on disk
+and the loaded version in memory answer different questions.
+
+| If activation is interrupted or repeated | What to expect |
+| --- | --- |
+| The target matches both `current.txt` and the published version | After checking the optional precondition, package integrity, and BuildTag, activation returns success without loading a validation candidate, republishing, or changing either pointer. |
+| The target matches `current.txt` but the runtime differs | Activation validates and reloads the target, preserving `previous.txt`. |
+| A different version fails or is canceled before publication | The node restores the pointers it changed. |
+| Publication succeeds but the caller loses the status response | The new runtime and rollback target remain in place. Check status before retrying. |
+
+The precondition compares against the **current pointer**, so a retry
+with the old expected version can fail even after a successful update.
+An already active version remains idempotent regardless of `OperationId`.
+To deliberately reload the selected generation, use the explicit
+`POST /_lakona/hotfix/reload` admin operation.
+
+### Roll Back if Necessary
+
+If verification fails, stop the rollout. To return this node to the
+previous version, run the rollback command and check its status.
+
+```bash
+lakona-tool hotfix rollback --server http://127.0.0.1:20080
+lakona-tool hotfix status --server http://127.0.0.1:20080
+```
+
+Rollback uses the same activation path. A change of version writes
+the old `current.txt` value to `previous.txt`. A second rollback can
+therefore switch back to the version just rejected. If no previous
+version exists, install and activate a known-good version explicitly.
+For a stable-host rollback, switch back to the previous full release
+directory and restart the service.
+
+### Diagnose an Operation
 
 Expected activation, rollback, and reload failures return HTTP 400 with an
 `error` message and a structured `diagnostic`. Its `code`, `stage`
 (`request`, `package`, `validation`, or `reload`), `candidateVersion`, `message`,
 `remediation`, and `diagnostics` explain the failed attempt. `correlationId`
 matches the Hotfix admin warning in server logs. Stages identify the admin
-operation boundary; `reload` includes loading and publication failures.
+operation boundary. `reload` includes loading and publication failures.
 
 The CLI prints these details and exits with code 1. For example, a dependency
-cycle retains its type chain; a BuildTag mismatch identifies both tags and tells
+cycle retains its type chain. A BuildTag mismatch identifies both tags and tells
 the operator to build against the running stable release or deploy a matching
 full package. Unrecognized responses from older servers retain their original
 body. Unexpected route exceptions still use the generic local-admin error and
-server-side logging; cancellation continues to propagate.
+server-side logging. Cancellation continues to propagate.
 
-`loadedVersion` and `dispatchTableVersion` describe the published generation at
-the time of the diagnostic, separately from the rejected candidate. They do not
-assert application health. Status retains `lastOperationFailure` for the latest
-expected admin failure in this process, including validation failures that do
-not update the manager snapshot. A successful activate, rollback, or reload
-clears it. This is not a persistent deployment history or watcher-attempt log.
-Successful admin operations also return `lastOperationWarnings`, retained by
-status until the next expected failure or successful operation replaces them.
-These include dependency coverage warnings from validation and reload, so a
-successful command does not imply that opaque factory dependencies were checked.
+`loadedVersion` and `dispatchTableVersion` describe the published
+generation at the time of the diagnostic. They do not establish health.
+`lastOperationFailure` retains the latest expected admin failure in this
+process, including validation failures that leave the manager snapshot
+unchanged. A successful activation, rollback, or reload clears it.
+
+`lastOperationWarnings` carries dependency coverage warnings and other
+diagnostics from validation and reload. A successful operation can leave
+opaque factories unchecked. Test those paths before proceeding. A later
+expected failure clears warnings. A new publication replaces them. An
+already-active confirmation can retain the earlier warnings. These fields
+provide neither persistent history nor a watcher-attempt log.
 
 ## Three-Node Rollout
 
-Build the full or Hotfix artifact once and promote that immutable file through
-all three nodes. Do not rebuild separately per node. Node-specific runtime
-configuration and secrets are deployment inputs, not package identity.
+Use a rolling update only within the same BuildTag and with compatible
+adjacent generations. Node-specific settings and secrets stay outside
+the artifact. Verify the artifact checksum in the deployment system,
+then update one node at a time.
 
-A production rollout should:
+1. Drain new traffic from the node.
+2. Extract the full package to a versioned directory or install the
+   Hotfix archive into the existing release.
+3. For a full deployment, switch the `current` link atomically and start
+   the replacement host. For Hotfix, activate the installed version
+   through loopback.
+4. Verify the published version, readiness, and application behavior.
+   On failure, stop and roll back before continuing.
+5. Return the node to traffic and repeat with the same artifact on the
+   remaining nodes.
 
-1. verify the artifact checksum in the deployment system;
-2. drain one node from new traffic;
-3. install the same package on that node;
-4. start the full package or activate the Hotfix through loopback;
-5. wait for readiness and application smoke checks;
-6. return the node to traffic;
-7. repeat for the remaining nodes;
-8. stop and roll back before continuing when validation fails.
-
-Keep at least the previous stable directory and Hotfix version until the
-rollout is accepted. For full deployments, use versioned release directories
-and an atomically switched `current` link. For Hotfix rollback, use the
-node-local rollback command.
-
-## Runtime Configuration
-
-Set up metrics, traces, logs, dashboards, and alerting using the
-[cluster monitoring guide](./observability.md#opentelemetry-setup). Each game
-process exports through the standard OpenTelemetry SDK to the monitoring tier.
-
-The same artifact runs on every node. Select node-specific configuration with
-`DOTNET_ENVIRONMENT`, for example:
-
-```bash
-DOTNET_ENVIRONMENT=battle1 ./Server.App
-```
-
-The host reads `appsettings.json`, then
-`appsettings.{Environment}.json`, then environment variables, then command-line
-arguments. Keep ordinary node topology in centrally managed environment files
-or configuration-management templates. Keep secrets in the deployment
-platform's secret store or protected environment injection, never in the
-package or repository.
-
-Process supervision is separate from packaging. `systemd` is the recommended
-Debian service supervisor; Hotfix activation does not require restarting the
-service, while stable-host replacement can switch the release directory and
-restart the unit. If another supervisor is chosen, it must provide equivalent
-restart policy, logging, shutdown, and boot behavior.
-
-PostgreSQL, MySQL, and Redis are external infrastructure whether they store
-application data or Lakona Membership. Their topology, backup, persistence,
-security, and lifecycle remain outside Lakona package artifacts. A three-node
-Lakona deployment may select any matching Membership Adapter or use separate
-stores for Membership and business data, but those services must be operated
-and validated independently.
+Retain the previous stable directory and Hotfix version until the
+rollout is accepted. For the effect of a host restart on connected
+clients, see [Reconnection and State Loss](cluster.md#reconnection-and-state-loss).
