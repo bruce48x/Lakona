@@ -238,7 +238,7 @@ public sealed class TransactionalOutputWriterTests
                 [],
                 []);
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            var exception = await Assert.ThrowsAsync<LakonaProjectCreationException>(() =>
                 new GenerationExecutor(new TransactionalOutputWriter()).ExecuteAsync(plan, TestContext.Current.CancellationToken));
 
             Assert.Contains("LAKONA50003", exception.Message, StringComparison.Ordinal);
