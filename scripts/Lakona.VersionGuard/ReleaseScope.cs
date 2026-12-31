@@ -21,9 +21,21 @@ internal static class ReleaseScope
         else
         {
             var baseline = repository.ReadCommit(ResolveRevision(repository, before, "base"));
+            ValidateUpgrade(baseline, candidate);
             changes = candidate.ChangedPathsFrom(baseline, repository);
         }
         return Select(changes, ProjectSystemReleaseInputs.Read(candidate));
+    }
+
+    private static void ValidateUpgrade(RepositorySnapshot baseline, RepositorySnapshot candidate)
+    {
+        var errors = ReleaseUpgradePolicy.Packages(
+            PackageProjectReader.Read(baseline), PackageProjectReader.Read(candidate)).ToList();
+        if (baseline.Projects.ContainsKey(HubVersionProjectReader.ProjectPath) &&
+            ReleaseUpgradePolicy.Check("Lakona.Hub", HubVersionProjectReader.Read(baseline),
+                HubVersionProjectReader.Read(candidate)) is { } message)
+            errors.Add(message);
+        if (errors.Count != 0) throw new InvalidDataException(string.Join(Environment.NewLine, errors));
     }
 
     private static string ResolveRevision(GitRepositoryReader repository, string revision, string role)

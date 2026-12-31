@@ -33,15 +33,7 @@ jobs:
           if ('${{ github.ref }}' -ne 'refs/heads/main') {
             throw 'Lakona Hub releases must be published from main.'
           }
-          $node = Select-Xml -Path 'src/Lakona.Hub/Lakona.Hub.csproj' -XPath '/Project/PropertyGroup/Version' |
-            Select-Object -First 1
-          if ($null -eq $node) {
-            throw 'Lakona.Hub.csproj does not declare a Version.'
-          }
-          $version = $node.Node.InnerText.Trim()
-          if ($version -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?$') {
-            throw "Invalid Hub version in Lakona.Hub.csproj: $version"
-          }
+          $version = & ./scripts/hub/Get-HubReleaseVersion.ps1
           "value=$version" >> $env:GITHUB_OUTPUT
           "tag=hub-v$version" >> $env:GITHUB_OUTPUT
 

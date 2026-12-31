@@ -98,7 +98,8 @@ public sealed class HubReleaseWorkflowSourceTests
         Assert.DoesNotContain("  push:", workflow, StringComparison.Ordinal);
         Assert.DoesNotContain("workflow_dispatch:", workflow, StringComparison.Ordinal);
         Assert.Contains("Lakona Hub releases must be published from main", workflow, StringComparison.Ordinal);
-        Assert.Contains("Select-Xml -Path 'src/Lakona.Hub/Lakona.Hub.csproj'", workflow, StringComparison.Ordinal);
+        Assert.Contains("fetch-depth: 0", workflow, StringComparison.Ordinal);
+        Assert.Contains("$version = & ./scripts/hub/Get-HubReleaseVersion.ps1", workflow, StringComparison.Ordinal);
         Assert.Contains("Reject an already-published version", workflow, StringComparison.Ordinal);
         Assert.Contains("Bump src/Lakona.Hub/Lakona.Hub.csproj", workflow, StringComparison.Ordinal);
         Assert.Contains("dotnet test tests/Lakona.Hub.Tests/Lakona.Hub.Tests.csproj", workflow, StringComparison.Ordinal);
@@ -118,6 +119,8 @@ public sealed class HubReleaseWorkflowSourceTests
 
         Assert.Contains("publish-nuget:", pipeline, StringComparison.Ordinal);
         Assert.Contains("environment: release", pipeline, StringComparison.Ordinal);
+        var validate = pipeline.IndexOf("./scripts/hub/Get-HubReleaseVersion.ps1", StringComparison.Ordinal);
+        Assert.True(validate >= 0 && validate < pipeline.IndexOf("dotnet pack", StringComparison.Ordinal));
         Assert.Contains(
             "dotnet pack \"$project\" --artifacts-path artifacts/release-packages --no-build --no-restore -c Release",
             pipeline,

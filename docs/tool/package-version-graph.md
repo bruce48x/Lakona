@@ -417,6 +417,13 @@ during development. The manual NuGet wrapper also accepts
 `-Base <revision> -Head <revision>`. When only `-Base` is supplied, the
 head defaults to `HEAD`. A literal `WORKTREE` includes local files.
 
+Staged, worktree and development checks apply the
+[upgrade policy](../contributing/nuget-publishing.md#upgrade-and-retry-policy)
+after determining required bumps. The prepared tool uses the .NET SDK's
+`NuGet.Versioning` comparer. An explicit comparison of two historical
+commits checks the dependency graph in the requested direction and can run
+backwards. Automatic publication checks version order independently.
+
 The repository tests and manual NuGet wrapper support paired
 `LAKONA_VERSION_GUARD_BASE` and `LAKONA_VERSION_GUARD_HEAD` overrides.
 The Hub repository test uses `LAKONA_HUB_VERSION_GUARD_BASE` and

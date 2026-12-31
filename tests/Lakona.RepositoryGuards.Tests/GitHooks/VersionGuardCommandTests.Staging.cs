@@ -67,7 +67,7 @@ public sealed partial class VersionGuardCommandTests
     public void Unmerged_index_cannot_be_used_as_a_commit_snapshot()
     {
         using var repository = CreateRepository();
-        repository.WriteFile(Hub, Package("Lakona.Hub", "1.0.3"));
+        repository.WriteFile(Hub, HubProject("1.0.3"));
         repository.Commit("Alternative Hub version", TestContext.Current.CancellationToken);
         var merge = repository.CreateProcess("git");
         foreach (var arg in new[] { "read-tree", "-m", "HEAD~2", "HEAD", "HEAD~1" })

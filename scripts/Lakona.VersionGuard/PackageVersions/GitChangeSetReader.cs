@@ -20,6 +20,7 @@ internal sealed class GitChangeSetReader
     public GitChangeSetReader(GitRepositoryReader repository, GuardRange range)
     {
         this.repository = repository;
+        RequireUpgrade = range.Mode != GuardMode.Commits;
         head = repository.ResolveCommit(range.Head ?? "HEAD");
         Candidate = range.Mode switch
         {
@@ -34,6 +35,7 @@ internal sealed class GitChangeSetReader
     }
 
     public RepositorySnapshot Candidate { get; }
+    public bool RequireUpgrade { get; }
 
     public GitChangeSet Read(VersionGuardScope? scope = null)
     {

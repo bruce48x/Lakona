@@ -428,8 +428,11 @@ version.
 Relevant release inputs are Hub source, Lakona.ProjectSystem source, Hub
 packaging scripts and workflow, and repository-level .NET build inputs. The Hub
 version guard requires `<Version>` to change whenever one of these inputs
-changes. Existing tags and Releases are immutable release boundaries: never
-replace their assets with a different build.
+changes. Hub publishes a stable three-part version higher than every existing
+stable `hub-v` tag. Both release workflows run this check, including before
+packing NuGet dependencies. Local preview builds stay outside that channel.
+Existing tags and releases are immutable. For rollback, reinstall a known-good
+artifact. A corrected release needs a higher version.
 
 The release targets Windows x64, Linux x64, macOS x64, and macOS arm64,
 covering the three desktop operating-system families. Every artifact is a

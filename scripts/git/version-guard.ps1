@@ -45,6 +45,7 @@ function Get-GuardOutputFingerprint([string] $Directory) {
     $paths = '.dll', '.deps.json', '.runtimeconfig.json' | ForEach-Object {
         Join-Path $Directory "Lakona.VersionGuard$_"
     }
+    $paths += Join-Path $Directory 'NuGet.Versioning.dll'
     Get-GuardFingerprint $paths $Directory
 }
 

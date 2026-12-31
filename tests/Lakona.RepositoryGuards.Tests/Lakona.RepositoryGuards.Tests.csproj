@@ -6,6 +6,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <Import Project="../../scripts/Lakona.VersionGuard/NuGetVersioning.props" />
   <ItemGroup>
     <ProjectReference Include="../../scripts/Lakona.VersionGuard/Lakona.VersionGuard.csproj" />
   </ItemGroup>

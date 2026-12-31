@@ -22,7 +22,21 @@ affected package version before pushing. Publishing uses `--skip-duplicate`, so
 an unchanged published version can make CI succeed while silently skipping the
 changed package.
 
-Rules:
+### Upgrade and retry policy
+
+When a release version changes it must advance in NuGet's package order.
+For example, `1.2.0-preview.2` precedes `1.2.0-preview.10`, which precedes
+`1.2.0`. Adding build metadata or a trailing zero does not advance the
+version. The local guard compares declared versions, and automatic releases
+also compare the two ends of the push. These checks do not query nuget.org.
+
+Retry a failed upload with the same immutable artifacts. Duplicate skipping
+allows unchanged packages in the release set to be retried. It cannot make a
+rebuilt package with different contents replace a published version. Give a
+corrected build a higher version. Operational rollback selects an existing
+known-good artifact and leaves its published identity intact.
+
+### Before committing
 
 - Bump `<Version>` in every modified release package project, including small
   bug fixes.

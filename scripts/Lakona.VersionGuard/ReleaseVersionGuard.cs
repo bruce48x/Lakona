@@ -25,6 +25,8 @@ internal static class ReleaseVersionGuard
             changes.ChangedPaths, ProjectSystemReleaseInputs.Read(comparison.Candidate));
 
         var failures = packages.Failures.Select(f => $"{f.PackageId} {f.CurrentVersion}: {f.Reason}").ToList();
+        if (comparison.RequireUpgrade)
+            failures.AddRange(ReleaseUpgradePolicy.Packages(baseline, candidate));
         if (!tool.Succeeded)
             failures.Add($"Bump Lakona.Tool {tool.HeadVersion} because ProjectSystem inputs changed: {string.Join(", ", tool.ChangedInputs)}");
 
@@ -42,6 +44,8 @@ internal static class ReleaseVersionGuard
             "Lakona Hub", comparison.Candidate.Root, baseline, candidate, changes.ChangedPaths, inputs);
 
         var failures = new List<string>();
+        if (comparison.RequireUpgrade && ReleaseUpgradePolicy.Check("Lakona.Hub", baseline, candidate) is { } error)
+            failures.Add(error);
         if (!hub.Succeeded || !consumer.Succeeded)
         {
             var paths = hub.ChangedInputs.Union(consumer.ChangedInputs, StringComparer.Ordinal).Order(StringComparer.Ordinal);

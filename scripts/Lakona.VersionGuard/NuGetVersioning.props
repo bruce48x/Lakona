@@ -1,0 +1,7 @@
+<Project>
+  <ItemGroup>
+    <!-- Both executable hosts need an explicit runtime dependency in their deps.json.
+         Use the SDK's comparer without adding package restore to the Git hook. -->
+    <Reference Include="NuGet.Versioning" HintPath="$(MSBuildBinPath)/NuGet.Versioning.dll" Private="true" />
+  </ItemGroup>
+</Project>

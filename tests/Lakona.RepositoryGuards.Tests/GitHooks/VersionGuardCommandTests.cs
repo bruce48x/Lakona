@@ -43,7 +43,7 @@ public sealed partial class VersionGuardCommandTests
         Assert.Equal(baseline, repository.Head);
 
         repository.Stage(Tool, Package("Lakona.Tool", "1.0.2"));
-        repository.Stage(Hub, Package("Lakona.Hub", "1.0.2"));
+        repository.Stage(Hub, HubProject("1.0.2"));
         var accepted = repository.Commit("With bump", TestContext.Current.CancellationToken);
         var range = Run(repository, Graph, "-Base", baseline, "-Head", accepted);
         Assert.True(range.ExitCode == 0, range.StandardError + range.StandardOutput);
@@ -74,7 +74,7 @@ public sealed partial class VersionGuardCommandTests
         var prepared = Run(repository, Host, "-Prepare");
         Assert.True(prepared.ExitCode == 0, prepared.StandardError + prepared.StandardOutput);
         repository.Stage("src/Lakona.Hub/界面.cs", "staged");
-        repository.WriteFile(Hub, Package("Lakona.Hub", "1.0.2"));
+        repository.WriteFile(Hub, HubProject("1.0.2"));
         var missing = Run(repository, Check);
         Assert.True(missing.ExitCode == 1, missing.StandardError + missing.StandardOutput);
         Assert.Contains("界面.cs", missing.StandardError);
@@ -85,8 +85,8 @@ public sealed partial class VersionGuardCommandTests
         var alternate = Path.Combine(repository.Root, ".git", "partial");
         File.Copy(Path.Combine(repository.Root, ".git", "index"), alternate);
         var before = File.ReadAllBytes(alternate);
-        repository.Stage(Hub, Package("Lakona.Hub", "1.0.2"));
-        repository.WriteFile(Hub, Package("Lakona.Hub", "1.0.1"));
+        repository.Stage(Hub, HubProject("1.0.2"));
+        repository.WriteFile(Hub, HubProject("1.0.1"));
         repository.WriteFile("src/Lakona.ProjectSystem/Lakona.ProjectSystem.csproj", "not XML");
         repository.WriteFile("src/Lakona.Tool/Untracked.cs", "not staged");
         var accepted = Run(repository, Check);
@@ -117,7 +117,7 @@ public sealed partial class VersionGuardCommandTests
         repository.Stage("docs/moved.cs", "unchanged");
         var first = new GitChangeSetReader(repository.Reader, GuardRange.Staged);
         Assert.Equal(2, Run(repository, Check).ExitCode);
-        repository.Stage(Hub, Package("Lakona.Hub", "1.0.2"));
+        repository.Stage(Hub, HubProject("1.0.2"));
         var second = new GitChangeSetReader(repository.Reader, GuardRange.Staged);
         var failure = Assert.Single(ReleaseVersionGuard.Hub(first).Failures);
         Assert.Contains("旧名.cs", failure);
@@ -158,10 +158,10 @@ public sealed partial class VersionGuardCommandTests
             repository.WriteFile("src/Lakona.ProjectSystem/Lakona.ProjectSystem.csproj", "<Project/>");
             repository.WriteFile("src/Lakona.Hub/旧名.cs", "unchanged");
             repository.WriteFile(Tool, Package("Lakona.Tool", "1.0.0"));
-            repository.WriteFile(Hub, Package("Lakona.Hub", "1.0.0"));
+            repository.WriteFile(Hub, HubProject("1.0.0"));
             repository.Commit("Initial", TestContext.Current.CancellationToken);
             repository.WriteFile(Tool, Package("Lakona.Tool", "1.0.1"));
-            repository.WriteFile(Hub, Package("Lakona.Hub", "1.0.1"));
+            repository.WriteFile(Hub, HubProject("1.0.1"));
             repository.Commit("Version anchors", TestContext.Current.CancellationToken);
             return repository;
         }
@@ -171,6 +171,9 @@ public sealed partial class VersionGuardCommandTests
             throw;
         }
     }
+
+    private static string HubProject(string version) =>
+        $"<Project><PropertyGroup><IsPackable>false</IsPackable><Version>{version}</Version></PropertyGroup></Project>";
 
     private static string Package(string name, string version) =>
         $"<Project><PropertyGroup><PackageId>{name}</PackageId><Version>{version}</Version></PropertyGroup></Project>";
