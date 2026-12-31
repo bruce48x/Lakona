@@ -1,6 +1,3 @@
-using Lakona.VersionGuard.PackageVersions;
-using Lakona.VersionGuard.ProjectSystemConsumers;
-
 namespace Lakona.VersionGuard.HubVersions;
 
 internal static class HubVersionGuard
@@ -19,13 +16,6 @@ internal static class HubVersionGuard
         ".github/workflows/publish-hub.yml",
         ".github/workflows/publish-nuget.yml"
     };
-
-    internal static VersionGuardScope CreateScope(ProjectSystemReleaseInputs projectSystemInputs) => new(
-        HubVersionProjectReader.ProjectPath,
-        "LAKONA_HUB_VERSION_GUARD_BASE",
-        "LAKONA_HUB_VERSION_GUARD_HEAD",
-        "Hub version guard",
-        path => IsReleaseInputPath(path) || projectSystemInputs.Contains(path));
 
     public static HubVersionGuardResult Evaluate(
         string repositoryRoot,

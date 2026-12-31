@@ -5,6 +5,8 @@ using System.Xml.Linq;
 
 namespace Lakona.VersionGuard.PackageVersions;
 
+internal sealed record GitEdit(string Commit, string Path, GitFile? Before, GitFile? After);
+
 // Only query operations are exposed. Git's own optional index updates are disabled.
 internal sealed class GitRepositoryReader(string root, IReadOnlyDictionary<string, string?>? environment = null)
 {
@@ -18,9 +20,90 @@ internal sealed class GitRepositoryReader(string root, IReadOnlyDictionary<strin
     public string ResolveCommit(string revision) =>
         Run("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").Trim();
 
-    public string[] History(string commit, string projectPath) =>
-        Run("log", "--format=%H", commit, "--", projectPath)
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    public IEnumerable<GitEdit> ProjectEdits(string head, IEnumerable<string> paths)
+    {
+        var records = Run(["log", "--first-parent", "--diff-merges=first-parent", "--root",
+            "--no-renames", "--no-abbrev", "--raw", "--format=%H", "-z", head, "--",
+            .. paths.Select(path => ":(literal)" + path)]);
+        return ParseEdits(records, head.Length);
+    }
+
+    // Send the exact commit pairs to one Git process. A raw diff has one
+    // NUL-delimited path per edit, even when a path resembles a commit ID.
+    public Dictionary<string, HashSet<string>> ChangesSince(
+        string head, IEnumerable<string> bases, bool worktree)
+    {
+        var changes = bases.Distinct(StringComparer.Ordinal)
+            .ToDictionary(commit => commit, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        var input = string.Concat(changes.Keys.Select(commit => $"{commit} {head}\n"));
+        var output = Read(input, ["diff-tree", "--stdin", "--always", "-r", "-z",
+            "--no-renames", "--no-abbrev", "--raw", "--ignore-submodules=none"]);
+        var missing = changes.Keys.ToHashSet(StringComparer.Ordinal);
+        var tracked = worktree ? TrackedChanges(head).ToHashSet(StringComparer.Ordinal) : [];
+        var overlaps = new Dictionary<string, List<GitEdit>>(StringComparer.Ordinal);
+        foreach (var edit in ParseEdits(Utf8.GetString(output), head.Length, missing))
+        {
+            changes[edit.Commit].Add(edit.Path);
+            if (!tracked.Contains(edit.Path)) continue;
+            if (!overlaps.TryGetValue(edit.Commit, out var edits))
+                overlaps.Add(edit.Commit, edits = []);
+            edits.Add(edit);
+        }
+        if (missing.Count != 0) throw new InvalidDataException("Incomplete Git comparison.");
+        if (!worktree) return changes;
+
+        // The local file may undo a committed change. Ask Git once per
+        // distinct historical file state, including its mode or absence.
+        var untracked = UntrackedFiles();
+        var differs = new Dictionary<(string Path, GitFile? File), bool>();
+        foreach (var (commit, paths) in changes)
+        {
+            paths.UnionWith(tracked);
+            if (overlaps.TryGetValue(commit, out var edits))
+            {
+                HashSet<string>? direct = null;
+                foreach (var edit in edits)
+                {
+                    var key = (edit.Path, edit.After);
+                    if (!differs.TryGetValue(key, out var changed))
+                    {
+                        direct ??= TrackedChanges(commit).ToHashSet(StringComparer.Ordinal);
+                        differs[key] = changed = direct.Contains(edit.Path);
+                    }
+                    if (!changed) paths.Remove(edit.Path);
+                }
+            }
+            paths.UnionWith(untracked);
+        }
+        return changes;
+    }
+
+    private static IEnumerable<GitEdit> ParseEdits(string output, int idLength, HashSet<string>? missing = null)
+    {
+        if (output.Length != 0 && output[^1] != '\0') throw new InvalidDataException("Truncated Git diff.");
+        var records = Paths(output);
+        string? commit = null;
+        for (var i = 0; i < records.Length; i++)
+        {
+            var record = records[i].TrimStart('\n');
+            if (!record.StartsWith(':'))
+            {
+                if (record.Length != idLength || !record.All(char.IsAsciiHexDigit) ||
+                    missing is not null && !missing.Remove(record))
+                    throw new InvalidDataException("Malformed project history commit.");
+                commit = record;
+                continue;
+            }
+
+            if (commit is null || ++i >= records.Length ||
+                record.Split(' ') is not [var oldMode, var newMode, var oldId, var newId, var status] ||
+                status is not ("A" or "D" or "M" or "T"))
+                throw new InvalidDataException("Malformed project history record.");
+            yield return new GitEdit(commit, records[i],
+                status == "A" ? null : new GitFile(oldMode[1..], oldId),
+                status == "D" ? null : new GitFile(newMode, newId));
+        }
+    }
 
     public string? FirstParent(string commit) =>
         Run("rev-list", "--parents", "-n", "1", commit)
@@ -87,8 +170,12 @@ internal sealed class GitRepositoryReader(string root, IReadOnlyDictionary<strin
     }
 
     public IEnumerable<string> WorkingTreeChanges(string baseline) =>
-        Paths(Run("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", baseline, "--"))
-            .Concat(Paths(Run("ls-files", "--others", "--exclude-standard", "-z")));
+        TrackedChanges(baseline).Concat(UntrackedFiles());
+
+    private string[] TrackedChanges(string baseline) =>
+        Paths(Run("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", baseline, "--"));
+
+    private string[] UntrackedFiles() => Paths(Run("ls-files", "--others", "--exclude-standard", "-z"));
 
     private RepositorySnapshot Snapshot(string name, Dictionary<string, GitFile> files)
     {
@@ -101,7 +188,7 @@ internal sealed class GitRepositoryReader(string root, IReadOnlyDictionary<strin
         return new RepositorySnapshot(Root, name, files, () => ReadProjects(files));
     }
 
-    private Dictionary<string, XDocument> ReadProjects(Dictionary<string, GitFile> files)
+    internal Dictionary<string, XDocument> ReadProjects(Dictionary<string, GitFile> files)
     {
         var projects = files.Where(pair => RepositorySnapshot.IsProject(pair.Key)).ToArray();
         var result = new Dictionary<string, XDocument>(StringComparer.Ordinal);

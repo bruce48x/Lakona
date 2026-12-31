@@ -32,7 +32,7 @@ internal static class PackageProjectReader
         return projects;
     }
 
-    private static string? ReadProperty(XDocument document, string name)
+    internal static string? ReadProperty(XDocument document, string name)
     {
         return document.Root?
             .Elements("PropertyGroup")

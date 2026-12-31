@@ -181,43 +181,33 @@ A comparison of two explicit commits reads paths, versions and ProjectSystem
 inputs from those commits. Development checks can also include tracked
 and untracked, non-ignored working tree inputs.
 
-Development base/head resolution:
+In development, each package and Hub use the first-parent commit that
+introduced their current version. A project edit that keeps its version
+does not reset the boundary. A new project starts at its first commit.
+A merge uses the result seen by the target branch. Local selection needs
+neither release tags nor access to NuGet.
 
-- If explicit `LAKONA_VERSION_GUARD_BASE` and `LAKONA_VERSION_GUARD_HEAD`
-  overrides are present, use them.
-- Otherwise find the most recent commit where
-  `src/Lakona.Tool/Lakona.Tool.csproj` changed its `<Version>` value.
-- If package-relevant changes exist after that latest Tool version anchor, use
-  the latest Tool version anchor commit as `base`.
-- If no package-relevant changes exist after the latest Tool version anchor,
-  use the previous Tool version anchor commit as `base`, falling back to the
-  latest anchor's first parent when there is no previous anchor.
-- Use `HEAD` as `head` for a clean working tree.
-- Use the working tree as `head` when tracked or untracked local changes are
-  present.
+The candidate is `HEAD` in a clean checkout and the working tree when there
+are tracked or untracked edits. An explicit pair of revisions selects a
+single comparison for every project. The commit hook always compares the
+index to its pinned `HEAD`.
 
 ```mermaid
 flowchart TD
-    S["Resolve comparison range"] --> O{"Both explicit base and<br/>head overrides present?"}
-    O -- "Yes" --> OV["base and head = explicit overrides"]
-    O -- "No" --> A{"Reliable latest Tool<br/>version anchor found?"}
-    A -- "No" --> F["Fail with actionable base-override guidance"]
-    A -- "Yes" --> C{"Package-relevant changes exist<br/>after latest Tool anchor?"}
-    C -- "Yes" --> BL["base = latest Tool anchor"]
-    C -- "No" --> BP["base = previous Tool anchor<br/>or latest anchor first parent"]
-
-    BL --> H
-    BP --> H
-    H -- "Yes" --> WT["head = working tree"]
-    H -- "No" --> GH["head = HEAD"]
+    C["Select candidate"] --> F{"Explicit range or staged check?"}
+    F -- Yes --> S["Use the same base for every project"]
+    F -- No --> A["Find each project's last version change"]
+    A --> G["Group projects by version commit"]
+    S --> E["Evaluate the full graph in each range"]
+    G --> E
+    E --> V["Report each target only in its own range"]
 ```
 
-This keeps package-only changes after a completed Tool release anchored after
-that committed Tool version anchor, so a missing new Tool bump is still
-reported. When
-the latest Tool bump is the current release boundary, the guard falls back to
-the previous Tool anchor so the current Tool bump and the package changes that
-caused it stay in the same comparison range.
+A testing package released as `1.0.1` needs another bump if its packed
+README changes later. An unrelated Tool bump cannot hide the change.
+A subsequent bump to `1.0.2` covers the README change. A retry from the
+same tree needs no further bump. The staged check still requires
+affected changes and their bumps together.
 
 For each package node:
 
@@ -257,10 +247,7 @@ flowchart TD
     U -- "No" --> A["Add consumer to required set<br/>and work queue"]
     U -- "Yes" --> M
     A --> M
-    W -- "Yes" --> T{"Any required package other<br/>than Lakona.Tool?"}
-    T -- "Yes" --> TA["Require Lakona.Tool release anchor"]
-    T -- "No" --> V["Compare required set with versionChanged"]
-    TA --> V
+    W -- "Yes" --> V["Compare required targets with versionChanged"]
     V --> F["Report every required package<br/>whose version did not change"]
 ```
 
@@ -268,10 +255,11 @@ The transitive walk is required. If `B` changes, `A -> B` must bump. Once `A`
 bumps, `C -> A` must also bump so `C`'s `.nuspec` points at the new `A`
 version.
 
-`Lakona.Tool` is the repository release anchor. If any package in the required
-set other than `Lakona.Tool` changes, `Lakona.Tool` must also change version.
-This keeps generated project package constants aligned with each repository
-release and gives the guard a stable local comparison anchor for the next run.
+`Lakona.Tool` and Hub also evaluate the same ProjectSystem inputs,
+including files in `skills/`. Adding, modifying, moving or deleting a
+public skill requires new versions of both consumers. Repository-only
+skills in `.agents/skills/` do not ship. Packages outside the consumer
+graph can advance independently.
 
 The guard reports all failures in one run. A failure message shows:
 
@@ -391,9 +379,9 @@ The guard must be fast enough to run on every development finish pass:
 
 - It must not restore, build, pack, or query NuGet.
 - It reads only project files, relevant repository metadata, and `git
-  ls-files`, `git ls-tree` and `git cat-file` output.
-- Its expected cost is proportional to package projects plus dependency edges
-  plus the Git file lists and changed paths.
+  ls-files`, `git log`, `git ls-tree`, `git diff` and `git cat-file` output.
+- Projects sharing a version commit share a change list and graph check.
+  Staged checks skip the history walk entirely.
 - For the current repository size, the target runtime is under one second after
   the guard is loaded.
 
@@ -440,10 +428,9 @@ project therefore validates the package graph before the workflow reaches
 `dotnet pack`. A missing required bump fails the test job and prevents stale
 dependency metadata from being packed or published.
 
-Full history is required so the guard can resolve the latest
-`Lakona.Tool` version anchor and its predecessor. CI relies on the default
-anchor. Explicit base/head overrides remain limited to maintainer diagnostics
-and unusual repository-history repairs.
+CI checks out full history to resolve each version boundary. Missing or
+shallow history fails automatic selection. Maintainers can supply two
+known revisions for an explicit diagnostic comparison.
 
 ## Maintenance Rules
 

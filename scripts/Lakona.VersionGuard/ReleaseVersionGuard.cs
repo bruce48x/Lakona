@@ -16,35 +16,58 @@ internal static class ReleaseVersionGuard
 {
     public static CheckResult Packages(GitChangeSetReader comparison)
     {
-        var changes = comparison.Read();
-        var baseline = PackageProjectReader.Read(changes.Baseline);
-        var candidate = PackageProjectReader.Read(changes.Candidate);
-        var packages = PackageVersionGuard.Evaluate(baseline, candidate, changes.ChangedPaths);
-        var tool = ProjectSystemConsumerVersionGuard.Evaluate(
-            "Lakona.Tool", comparison.Candidate.Root, ToolVersion(baseline), ToolVersion(candidate),
-            changes.ChangedPaths, ProjectSystemReleaseInputs.Read(comparison.Candidate));
+        var candidate = PackageProjectReader.Read(comparison.Candidate);
+        var baseline = PackageProjectReader.Read(comparison.VersionBaseline);
+        var previous = baseline.ToDictionary(p => p.PackageId, StringComparer.OrdinalIgnoreCase);
+        var toolVersion = ToolVersion(candidate);
+        var failures = new List<string>();
+        var bases = new List<string>();
+        foreach (var group in candidate.GroupBy(project => comparison.Read(project.ProjectPath)))
+        {
+            var changes = group.Key;
+            bases.Add(changes.BaseCommit);
+            var members = group.Select(project => project.PackageId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // Evaluate the full graph so changes to an older dependency still reach
+            // its consumers. Each target's verdict belongs only to its own range.
+            var packages = PackageVersionGuard.Evaluate(baseline, candidate, changes.ChangedPaths);
+            failures.AddRange(packages.Failures.Where(f => members.Contains(f.PackageId))
+                .Select(f => $"{f.PackageId} {f.CurrentVersion}: {f.Reason} (base {changes.BaseCommit})"));
+            if (comparison.RequireUpgrade)
+            {
+                foreach (var package in group)
+                {
+                    var prior = comparison.PreviousVersion(package.ProjectPath,
+                        previous.GetValueOrDefault(package.PackageId)?.Version, package.Version);
+                    if (ReleaseUpgradePolicy.Check(package.PackageId, prior, package.Version) is { } error)
+                        failures.Add(error);
+                }
+            }
 
-        var failures = packages.Failures.Select(f => $"{f.PackageId} {f.CurrentVersion}: {f.Reason}").ToList();
-        if (comparison.RequireUpgrade)
-            failures.AddRange(ReleaseUpgradePolicy.Packages(baseline, candidate));
-        if (!tool.Succeeded)
-            failures.Add($"Bump Lakona.Tool {tool.HeadVersion} because ProjectSystem inputs changed: {string.Join(", ", tool.ChangedInputs)}");
+            if (!members.Contains("Lakona.Tool")) continue;
+            var tool = ProjectSystemConsumerVersionGuard.Evaluate(
+                "Lakona.Tool", comparison.Candidate.Root, ToolVersion(baseline), toolVersion,
+                changes.ChangedPaths, ProjectSystemReleaseInputs.Read(comparison.Candidate));
+            if (!tool.Succeeded)
+                failures.Add($"Bump Lakona.Tool {tool.HeadVersion} because ProjectSystem inputs changed: {string.Join(", ", tool.ChangedInputs)}");
+        }
 
-        return new CheckResult("packages", changes.Baseline.Name, changes.Candidate.Name, failures);
+        var label = bases.Count == 1 ? bases[0] : $"{bases.Count} package version boundaries";
+        return new CheckResult("packages", label, comparison.Candidate.Name, failures);
     }
 
     public static CheckResult Hub(GitChangeSetReader comparison)
     {
         var inputs = ProjectSystemReleaseInputs.Read(comparison.Candidate);
-        var changes = comparison.Read(HubVersionGuard.CreateScope(inputs));
-        var baseline = HubVersionProjectReader.Read(changes.Baseline);
+        var changes = comparison.Read(HubVersionProjectReader.ProjectPath);
+        var baseline = HubVersionProjectReader.Read(comparison.VersionBaseline);
         var candidate = HubVersionProjectReader.Read(changes.Candidate);
         var hub = HubVersionGuard.Evaluate(comparison.Candidate.Root, baseline, candidate, changes.ChangedPaths);
         var consumer = ProjectSystemConsumerVersionGuard.Evaluate(
             "Lakona Hub", comparison.Candidate.Root, baseline, candidate, changes.ChangedPaths, inputs);
 
         var failures = new List<string>();
-        if (comparison.RequireUpgrade && ReleaseUpgradePolicy.Check("Lakona.Hub", baseline, candidate) is { } error)
+        var prior = comparison.PreviousVersion(HubVersionProjectReader.ProjectPath, baseline, candidate);
+        if (comparison.RequireUpgrade && ReleaseUpgradePolicy.Check("Lakona.Hub", prior, candidate) is { } error)
             failures.Add(error);
         if (!hub.Succeeded || !consumer.Succeeded)
         {
@@ -52,7 +75,7 @@ internal static class ReleaseVersionGuard
             failures.Add($"Bump {HubVersionProjectReader.ProjectPath} ({candidate}) because Hub inputs changed: {string.Join(", ", paths)}");
         }
 
-        return new CheckResult("hub", changes.Baseline.Name, changes.Candidate.Name, failures);
+        return new CheckResult("hub", changes.BaseCommit, changes.Candidate.Name, failures);
     }
 
     private static string ToolVersion(IReadOnlyList<PackageProject> projects) =>

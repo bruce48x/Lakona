@@ -50,9 +50,11 @@ public sealed class HubVersionGuardTests
         var inputs = ProjectSystemReleaseInputs.Create(
             "src/Lakona.Game.Server/Lakona.Game.Server.csproj");
 
-        var scope = HubVersionGuard.CreateScope(inputs);
-
-        Assert.True(scope.IsRelevantPath("src/Lakona.Game.Server/Lakona.Game.Server.csproj"));
+        var path = "src/Lakona.Game.Server/Lakona.Game.Server.csproj";
+        var result = ProjectSystemConsumerVersionGuard.Evaluate(
+            "Lakona Hub", RepositoryRoot.Find(), "1.0.0", "1.0.0", [path], inputs);
+        Assert.False(result.Succeeded);
+        Assert.Equal(path, Assert.Single(result.ChangedInputs));
     }
 
     [Fact]

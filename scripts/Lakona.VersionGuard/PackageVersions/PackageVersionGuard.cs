@@ -26,9 +26,11 @@ internal static class PackageVersionGuard
                 work.Enqueue((project.ProjectPath, project.ProjectPath));
         }
 
+        var propagated = new HashSet<string>(StringComparer.Ordinal);
         while (work.Count > 0)
         {
             var (propagationSource, rootCause) = work.Dequeue();
+            if (!propagated.Add(propagationSource)) continue;
             foreach (var consumerPath in graph.ConsumersOf(propagationSource))
             {
                 if (required.Add(consumerPath))
