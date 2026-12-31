@@ -132,14 +132,8 @@ internal sealed class DistributedActorDirectory :
     {
         if (stoppingToken.IsCancellationRequested)
             throw new ActorDirectoryUnavailableException("Actor Directory is stopping.");
-        while (membership.Current.View.CompareTo(requiredView) < 0)
-        {
-            if (membershipRefresher is not null)
-                await membershipRefresher.RefreshAsync(cancellationToken).ConfigureAwait(false);
-            if (membership.Current.View.CompareTo(requiredView) >= 0) break;
-            await membership.WaitForChangeAsync(membership.Current.View, cancellationToken)
-                .ConfigureAwait(false);
-        }
+        if (membership.Current.View.CompareTo(requiredView) < 0)
+            await WaitForRequiredViewAsync(requiredView, cancellationToken).ConfigureAwait(false);
 
         await installGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -172,6 +166,34 @@ internal sealed class DistributedActorDirectory :
         finally
         {
             installGate.Release();
+        }
+    }
+
+    private async ValueTask WaitForRequiredViewAsync(
+        MembershipViewId requiredView,
+        CancellationToken cancellationToken)
+    {
+        // Only callers behind the required view need a stop-aware subscription.
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stoppingToken);
+        try
+        {
+            while (true)
+            {
+                if (membershipRefresher is not null)
+                    await membershipRefresher.RefreshAsync(pending.Token).ConfigureAwait(false);
+
+                // WaitForChange requires a strictly newer view. Checking one view
+                // and subscribing after another can skip the final publication.
+                var observed = membership.Current.View;
+                if (observed.CompareTo(requiredView) >= 0) return;
+                var next = await membership.WaitForChangeAsync(observed, pending.Token).ConfigureAwait(false);
+                if (next.View.CompareTo(requiredView) >= 0) return;
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new ActorDirectoryUnavailableException("Actor Directory is stopping.");
         }
     }
 

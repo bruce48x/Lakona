@@ -12,7 +12,7 @@ using Xunit;
 
 namespace Lakona.Game.Server.Tests.Cluster.Actors;
 
-public sealed class DistributedActorDirectoryTests
+public sealed partial class DistributedActorDirectoryTests
 {
     [Theory]
     [InlineData("ack", false)]
