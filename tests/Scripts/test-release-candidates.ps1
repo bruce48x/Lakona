@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 . (Join-Path $repoRoot 'scripts/nuget/ReleaseCandidates.ps1')
 . (Join-Path $repoRoot 'scripts/nuget/CandidateRestore.ps1')
+. (Join-Path $repoRoot 'scripts/nuget/ReleaseChannel.ps1')
 
 function Assert-CandidateError([string] $Reason, [scriptblock] $Action) {
     try { & $Action | Out-Null }
@@ -90,6 +91,118 @@ try {
     Assert-CandidateError 'Restored asset' { Assert-LakonaCandidateRestore $manifest $project $cache 'Lakona.Test' }
     Copy-Item -LiteralPath $changed -Destination $cached -Force
     Assert-CandidateError 'did not select' { Assert-LakonaCandidateRestore $manifest $project $cache 'Lakona.Test' }
+
+    # A fake V3 source exercises duplicate, failure and delayed-registration
+    # outcomes without pushing packages or depending on a live service.
+    & {
+        function Invoke-RestMethod {
+            [CmdletBinding()]
+            param($Uri, [int] $TimeoutSec)
+            return @{ resources = @(@{ '@type' = 'PackageBaseAddress/3.0.0'; '@id' = 'https://feed.invalid/content/' }) }
+        }
+        $registry = @{ status = 404; archive = $archive; requests = 0 }
+        function Invoke-WebRequest {
+            [CmdletBinding()]
+            param($Uri, $OutFile, [switch] $PassThru, [switch] $SkipHttpErrorCheck, [int] $TimeoutSec)
+            if ($Uri -cne 'https://feed.invalid/content/lakona.test/1.2.3/lakona.test.1.2.3.nupkg') {
+                throw "Unexpected content address $Uri."
+            }
+            $registry.requests++
+            if ($registry.status -eq 200) { Copy-Item -LiteralPath $registry.archive -Destination $OutFile -Force }
+            return @{ StatusCode = $registry.status }
+        }
+        function Start-Sleep([int] $Seconds) { $registry.status = 200 }
+
+        $endpoint = Get-LakonaContentEndpoint 'https://feed.invalid/v3/index.json'
+        $release = New-LakonaReleaseFeed $root $feed "$root/new" $endpoint 'revision' '' "$root/check"
+        $digest = (Get-FileHash "$root/new/candidates.json").Hash
+        $tested = Get-VerifiedRelease "$root/new" 'revision' $digest
+        if (!$tested.packages[0].publish) { throw 'Fresh package was skipped.' }
+        Assert-CandidateError 'tested manifest' { Get-VerifiedRelease "$root/new" 'revision' 'other' }
+        Assert-CandidateError 'No publication decision' {
+            Get-VerifiedRelease $feed 'revision' (Get-FileHash "$feed/candidates.json").Hash
+        }
+        Assert-CandidateError 'did not confirm' {
+            Confirm-LakonaPublication $release "$root/new" "$root/timeout" $endpoint ([TimeSpan]::Zero)
+        }
+        $registry.status = 503
+        Assert-CandidateError 'HTTP 503' {
+            New-LakonaReleaseFeed $root $feed "$root/offline" $endpoint 'revision' '' "$root/error"
+        }
+        $registry.status = 404
+        $registry.requests = 0
+        Confirm-LakonaPublication $release "$root/new" "$root/delay" $endpoint
+        if ($registry.requests -ne 2) { throw 'Expected a second registration check.' }
+        $signed = Join-Path $root 'signed.nupkg'
+        Write-TestPackage $signed $metadata 'contents' '.signature.p7s'
+        $registry.archive = $signed
+        $prior = New-LakonaReleaseFeed $root $feed "$root/reuse" $endpoint 'revision' '' "$root/match"
+        if ($prior.packages[0].publish -or $prior.packages[0].sha256 -ne (Get-FileHash $signed).Hash) {
+            throw 'Did not select the actual published archive for restore.'
+        }
+        Confirm-LakonaPublication $release "$root/new" "$root/duplicate" $endpoint
+        foreach ($different in @($wrong, $changed, $extra)) {
+            $registry.archive = $different
+            $case = [IO.Path]::GetFileNameWithoutExtension($different)
+            Assert-CandidateError 'Different content' {
+                New-LakonaReleaseFeed $root $feed "$root/$case-pre" $endpoint 'revision' '' "$root/$case-get"
+            }
+            Assert-CandidateError 'Different content' {
+                Confirm-LakonaPublication $release "$root/new" "$root/$case-post" $endpoint
+            }
+        }
+        Copy-Item -LiteralPath $changed -Destination "$root/new/extra.nupkg"
+        Assert-CandidateError 'Unexpected archive' { Get-VerifiedRelease "$root/new" 'revision' $digest }
+    }
+
+    # Simulate a dependency rebuilt at a later revision with unchanged sources.
+    # The binary exception only applies after both history checks succeed.
+    & {
+        $origin = 'a' * 40
+        $revision = 'b' * 40
+        $base = 'c' * 40
+        $provenance = @{ commits = @(); changed = 0; guard = 0; guardExit = 0 }
+        function git {
+            if ($args[2] -eq 'merge-base') {
+                $provenance.commits += $args[-1]
+                $global:LASTEXITCODE = 0
+            } elseif ($args[3] -eq 'diff') {
+                $global:LASTEXITCODE = $provenance.changed
+            } else { throw "Unexpected Git invocation $args." }
+        }
+        [void](New-Item -ItemType Directory -Path "$root/scripts/git")
+        @'
+param($RepositoryRoot, $Scope, $Mode, $Base, $Head)
+if ($Scope -ne 'packages' -or $Mode -ne 'commits' -or $Base -ne $origin -or $Head -ne $revision) {
+    throw 'Unexpected guard arguments.'
+}
+$provenance.guard++
+exit $provenance.guardExit
+'@ | Set-Content "$root/scripts/git/version-guard.ps1"
+        $fresh = Get-LakonaArchive $archive
+        $old = Get-LakonaArchive $changed
+        $fresh.Metadata = $metadata.Replace('</metadata>', "<repository commit='$revision' /></metadata>")
+        $old.Metadata = $metadata.Replace('</metadata>', "<repository commit='$origin' /></metadata>")
+        $target = Join-Path $project 'nested.csproj'
+        $verified = @{}
+        Assert-LakonaPriorRelease $fresh $old $target $root $revision $base $verified
+        if ($provenance.guard -ne 1 -or ($provenance.commits -join ',') -cne "$base,$revision") {
+            throw 'Both release tips and package inputs must be verified.'
+        }
+        $provenance.changed = 1
+        Assert-CandidateError 'Project declaration' {
+            Assert-LakonaPriorRelease $fresh $old $target $root $revision $base $verified
+        }
+        $provenance.changed = 0
+        $provenance.guardExit = 1
+        Assert-CandidateError 'Release inputs changed' {
+            Assert-LakonaPriorRelease $fresh $old $target $root $revision $base @{}
+        }
+        $old.Metadata = $fresh.Metadata
+        Assert-CandidateError 'Different content' {
+            Assert-LakonaPriorRelease $fresh $old $target $root $revision $base @{}
+        }
+    }
 
     Move-Item -LiteralPath $archive -Destination (Join-Path $feed 'same-count.nupkg')
     Assert-CandidateError 'Missing candidate' { Write-LakonaCandidateManifest $plan $root $feed 'revision' }

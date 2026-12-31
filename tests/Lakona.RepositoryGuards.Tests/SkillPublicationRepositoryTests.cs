@@ -50,7 +50,10 @@ public sealed class SkillPublicationRepositoryTests
         Assert.Contains(@"..\..\skills\**\*", project, StringComparison.Ordinal);
         Assert.Contains("Lakona.ProjectSystem.SkillPack/", project, StringComparison.Ordinal);
         Assert.Contains("Smoke test packed Lakona.Tool Skill Pack", workflow, StringComparison.Ordinal);
-        Assert.Contains("SkillSmoke/.agents/skills", workflow, StringComparison.Ordinal);
+        Assert.Contains("./scripts/nuget/Test-ReleaseFeed.ps1", workflow, StringComparison.Ordinal);
+        var smoke = File.ReadAllText(Path.Combine(repositoryRoot, "scripts", "nuget", "Test-ReleaseFeed.ps1"));
+        Assert.Contains("Assert-LakonaGeneratedSkills", smoke, StringComparison.Ordinal);
+        Assert.Contains("SkillSmoke/.agents/skills", smoke, StringComparison.Ordinal);
         Assert.Contains("BundledSkillNames", hubSmoke, StringComparison.Ordinal);
         Assert.Contains(".agents\", \"skills", hubSmoke, StringComparison.Ordinal);
     }

@@ -62,6 +62,7 @@ jobs:
     outputs:
       nuget_required: ${{ steps.release_scope.outputs.nuget_required }}
       hub_required: ${{ steps.release_scope.outputs.hub_required }}
+      candidate_manifest: ${{ steps.candidates.outputs.manifest }}
     defaults:
       run:
         working-directory: ${{ github.workspace }}
@@ -133,56 +134,20 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File scripts/test.ps1
 
-      - name: Build Release packages
+      - name: Build and verify Release packages
+        id: candidates
         if: steps.release_scope.outputs.nuget_required == 'true'
-        run: |
-          set -euo pipefail
-          while IFS= read -r project; do
-            echo "==> dotnet build $project"
-            dotnet build "$project" --artifacts-path artifacts/release-packages --disable-build-servers -c Release -m:1 /nr:false /p:UseSharedCompilation=false
-          done < <(find src -maxdepth 2 -name "*.csproj" -print | sort)
-
-      - name: Pack NuGet packages
-        if: steps.release_scope.outputs.nuget_required == 'true'
-        run: |
-          set -euo pipefail
-          rm -rf artifacts/nuget
-          mkdir -p artifacts/nuget
-          while IFS= read -r project; do
-            echo "==> dotnet pack $project"
-            dotnet pack "$project" --artifacts-path artifacts/release-packages --no-build --no-restore -c Release -o artifacts/nuget
-          done < <(find src -maxdepth 2 -name "*.csproj" -print | sort)
+        shell: pwsh
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: ./scripts/nuget/New-ReleaseFeed.ps1 -Revision $env:GITHUB_SHA -FeedDir artifacts/nuget -Previous $env:BEFORE_SHA
 
       - name: Smoke test packed Lakona.Tool Skill Pack
         if: steps.release_scope.outputs.nuget_required == 'true'
         shell: pwsh
-        run: |
-          $version = ([xml](Get-Content 'src/Lakona.Tool/Lakona.Tool.csproj')).Project.PropertyGroup.Version
-          $toolRoot = Join-Path $PWD 'artifacts/tool-skill-smoke/bin'
-          $projectRoot = Join-Path $PWD 'artifacts/tool-skill-smoke/projects'
-          dotnet tool install Lakona.Tool `
-            --tool-path $toolRoot `
-            --add-source (Join-Path $PWD 'artifacts/nuget') `
-            --version $version
-          if ($LASTEXITCODE -ne 0) { throw 'Could not install the packed Lakona.Tool.' }
-
-          & (Join-Path $toolRoot 'lakona-tool') new `
-            --name SkillSmoke `
-            --output $projectRoot `
-            --client-engine console `
-            --transport kcp `
-            --serializer memorypack
-          if ($LASTEXITCODE -ne 0) { throw 'The packed Lakona.Tool could not create a project.' }
-
-          $skillFiles = Get-ChildItem `
-            (Join-Path $projectRoot 'SkillSmoke/.agents/skills') `
-            -Recurse `
-            -Filter 'SKILL.md'
-          $expectedSkillCount = (Get-ChildItem 'skills' -Directory |
-            Where-Object { Test-Path (Join-Path $_.FullName 'SKILL.md') }).Count
-          if ($skillFiles.Count -ne $expectedSkillCount) {
-            throw "Expected $expectedSkillCount bundled Agent Skills, found $($skillFiles.Count)."
-          }
+        run: >-
+          ./scripts/nuget/Test-ReleaseFeed.ps1 -Revision $env:GITHUB_SHA
+          -FeedDir artifacts/nuget -ManifestHash '${{ steps.candidates.outputs.manifest }}'
 
       - name: Boot and exercise the extracted server package
         if: steps.release_scope.outputs.nuget_required == 'true'
@@ -210,6 +175,12 @@ jobs:
       id-token: write
 
     steps:
+      - name: Checkout the release verifier
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nuget
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
         with:
@@ -221,18 +192,25 @@ jobs:
           name: nuget-packages-${{ github.sha }}
           path: artifacts/nuget
 
+      - name: Verify the tested packages before login
+        shell: pwsh
+        run: >-
+          ./scripts/nuget/Publish-ReleaseFeed.ps1 -VerifyOnly -Revision $env:GITHUB_SHA
+          -FeedDir artifacts/nuget -ManifestHash '${{ needs.tests.outputs.candidate_manifest }}'
+
       - name: NuGet login
         uses: NuGet/login@v1
         id: login
         with:
           user: ${{ secrets.NUGET_USER || vars.NUGET_USER }}
 
-      - name: Push NuGet packages
-        run: |
-          dotnet nuget push "artifacts/nuget/*.nupkg" \
-            --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" \
-            --source https://api.nuget.org/v3/index.json \
-            --skip-duplicate
+      - name: Push NuGet packages and confirm their contents
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: >-
+          ./scripts/nuget/Publish-ReleaseFeed.ps1 -Revision $env:GITHUB_SHA
+          -FeedDir artifacts/nuget -ManifestHash '${{ needs.tests.outputs.candidate_manifest }}'
 
   publish-hub:
     needs: [tests, publish-nuget]

@@ -210,14 +210,25 @@ def host_rid() -> str:
     return f"{system}-{arch}"
 
 
+def verify_install(package: Path, candidate: Path) -> None:
+    require(candidate.is_file() and package.read_bytes() == candidate.read_bytes(),
+            f"Restore did not consume the release candidate for {package.name}")
+    with zipfile.ZipFile(candidate) as archive:
+        for name in archive.namelist():
+            if name.startswith(("tools/", "lib/", "runtimes/")) and not name.endswith("/"):
+                installed = package.parent / name
+                require(installed.is_file() and installed.read_bytes() == archive.read(name),
+                        f"Installed file {name} differs from {package.name}")
+
+
 def verify_candidates(cache: Path, feed: Path) -> None:
     packages = sorted(cache.glob("lakona.*/*/*.nupkg"))
     require(len(packages) > 0, "No restored Lakona packages found")
     available = {p.name.lower(): p for p in feed.glob("*.nupkg")}
     for package in packages:
         candidate = available.get(package.name.lower())
-        require(candidate is not None and package.read_bytes() == candidate.read_bytes(),
-                f"Restore did not consume the release candidate for {package.name}")
+        require(candidate is not None, f"Unexpected restored package {package.name}")
+        verify_install(package, candidate)
     for name in ("server", "client"):
         require(any(p.parent.parent.name.lower() == f"lakona.game.{name}" for p in packages),
                 f"Missing game {name} package")
@@ -249,6 +260,9 @@ def main() -> None:
     tools = work / "tools"
     run(["dotnet", "tool", "install", "Lakona.Tool", "--version", version, "--tool-path", tools,
          "--configfile", config], work, env, work / "install-tool.log")
+    tool_package = feed / f"Lakona.Tool.{version}.nupkg"
+    installed, = (p for p in (tools / ".store").rglob("*.nupkg") if p.name.lower() == tool_package.name.lower())
+    verify_install(installed, tool_package)
     tool = tools / ("lakona-tool.exe" if os.name == "nt" else "lakona-tool")
     project = work / "Arena"
     run([tool, "new", "--name", project.name, "--output", work, "--client-engine", "console",

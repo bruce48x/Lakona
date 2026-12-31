@@ -121,11 +121,15 @@ public sealed class HubReleaseWorkflowSourceTests
         Assert.Contains("publish-nuget:", pipeline, StringComparison.Ordinal);
         Assert.Contains("environment: release", pipeline, StringComparison.Ordinal);
         var validate = pipeline.IndexOf("./scripts/hub/Get-HubReleaseVersion.ps1", StringComparison.Ordinal);
-        Assert.True(validate >= 0 && validate < pipeline.IndexOf("dotnet pack", StringComparison.Ordinal));
-        Assert.Contains(
-            "dotnet pack \"$project\" --artifacts-path artifacts/release-packages --no-build --no-restore -c Release",
-            pipeline,
-            StringComparison.Ordinal);
+        var stage = pipeline.IndexOf("./scripts/nuget/New-ReleaseFeed.ps1", StringComparison.Ordinal);
+        var smoke = pipeline.IndexOf("./scripts/nuget/Test-ReleaseFeed.ps1", StringComparison.Ordinal);
+        var verify = pipeline.IndexOf("./scripts/nuget/Publish-ReleaseFeed.ps1 -VerifyOnly", StringComparison.Ordinal);
+        var login = pipeline.IndexOf("uses: NuGet/login", StringComparison.Ordinal);
+        var publish = pipeline.LastIndexOf("./scripts/nuget/Publish-ReleaseFeed.ps1", StringComparison.Ordinal);
+        Assert.True(validate >= 0 && validate < stage && stage < smoke);
+        Assert.True(smoke < verify && verify < login && login < publish);
+        Assert.Contains("candidate_manifest: ${{ steps.candidates.outputs.manifest }}", pipeline, StringComparison.Ordinal);
+        Assert.Equal(2, pipeline.Split("-ManifestHash '${{ needs.tests.outputs.candidate_manifest }}'").Length - 1);
         Assert.Contains("publish-hub:", pipeline, StringComparison.Ordinal);
         Assert.Contains("needs: [tests, publish-nuget]", pipeline, StringComparison.Ordinal);
         Assert.Contains("needs.publish-nuget.result == 'success'", pipeline, StringComparison.Ordinal);

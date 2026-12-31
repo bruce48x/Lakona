@@ -129,10 +129,12 @@ starting the cluster. `ProjectReference` and `NuGetOrg` still run the source Too
 
 Run `python scripts/game/ci/server_package.py --feed artifacts/nuget` after
 packing the release candidates. Use a feed containing the Tool and runtime
-packages from the same checkout. This check installs the packaged CLI in
-an isolated directory, scaffolds a Console project and packs its server for
-the current machine. It compares the restored Lakona packages to the local
-archives and extracts the full package. Four CLI processes concurrently
+packages selected by the [release workflow](nuget-publishing.md#what-gets-published).
+The workflow first installs the exact Tool in a clean store, compares each
+generated skill file to the repository and verifies server and client restores.
+The separate extraction check compares the installed Tool and restored runtime
+files to the selected archives, generates a Console project, packs its server
+for the current machine and extracts the full package. Four CLI processes concurrently
 install the same new version. Each successful return and a subsequent reinstall
 must preserve the entire verified tree and leave the pointer unchanged. The
 first boot must load the initial version. A live activation then selects the
