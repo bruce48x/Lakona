@@ -65,6 +65,12 @@ internal sealed class TemporaryGitRepository : TemporaryDirectory
 
     public string WriteTree() => Git(TestContext.Current.CancellationToken, "write-tree").Trim();
 
+    public string AnnotateHead(string tag)
+    {
+        Git(TestContext.Current.CancellationToken, "tag", "-a", tag, "-m", "Fixture tag");
+        return Git(TestContext.Current.CancellationToken, "rev-parse", "--verify", $"refs/tags/{tag}").Trim();
+    }
+
     public void Remove(string path)
     {
         Resolve(path);

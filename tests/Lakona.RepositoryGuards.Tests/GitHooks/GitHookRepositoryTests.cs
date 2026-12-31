@@ -245,6 +245,96 @@ public sealed class GitHookRepositoryTests
         Assert.DoesNotContain("Validating blog-only push", result.StandardOutput);
     }
 
+    [Fact]
+    public void Pre_push_validates_each_distinct_commit_and_never_reuses_a_different_heads_stamps()
+    {
+        using var fixture = GitHookFixture.Create(e2eExitCode: 0);
+        fixture.Stage("src/identity", "base");
+        fixture.CommitAll();
+        var baseline = fixture.Repository.Head;
+        fixture.Stage("src/identity", "older");
+        fixture.CommitAll();
+        var older = fixture.Repository.Head;
+        var tag = fixture.Repository.AnnotateHead("v1");
+        Assert.NotEqual(older, tag);
+        fixture.Stage("src/identity", "current");
+        fixture.CommitAll();
+        var current = fixture.Repository.Head;
+
+        var head = $"refs/heads/main {current} refs/heads/main {baseline}";
+        var other = $"refs/heads/other {older} refs/heads/other {baseline}";
+        var prime = fixture.RunPushUpdates(head);
+        AssertPowerShellSucceeded(prime);
+        Assert.Contains("Tests saw current", prime.StandardOutput);
+
+        var mixed = fixture.RunPushUpdates(head, other, $"refs/tags/v1 {tag} refs/tags/v1 {new string('0', 40)}");
+        AssertPowerShellSucceeded(mixed);
+        Assert.Contains("Reusing repository test result", mixed.StandardOutput);
+        Assert.Equal(1, mixed.StandardOutput.Split("Tests saw older").Length - 1);
+        Assert.Equal(1, mixed.StandardOutput.Split("E2E saw older").Length - 1);
+        Assert.DoesNotContain("Tests saw current", mixed.StandardOutput);
+        var retry = fixture.RunPushUpdates(other);
+        AssertPowerShellSucceeded(retry);
+        Assert.Contains("Reusing local package E2E result", retry.StandardOutput);
+        Assert.DoesNotContain("Tests saw", retry.StandardOutput);
+        Assert.Equal(current, fixture.Repository.Head);
+    }
+
+    [Fact]
+    public void Pre_push_keeps_uncommitted_files_out_of_validation_and_preserves_them()
+    {
+        using var fixture = GitHookFixture.Create(e2eExitCode: 0);
+        fixture.Stage("src/identity", "committed");
+        fixture.CommitAll();
+        var tip = fixture.Repository.Head;
+        fixture.Stage("src/identity", "draft");
+        File.WriteAllText(Path.Combine(fixture.Root, "untracked.txt"), "untracked");
+
+        var result = fixture.RunPushUpdates($"refs/heads/new {tip} refs/heads/new {new string('0', 40)}");
+
+        AssertPowerShellSucceeded(result);
+        Assert.Contains("Tests saw committed", result.StandardOutput);
+        Assert.Contains("E2E saw committed", result.StandardOutput);
+        Assert.DoesNotContain("draft", result.StandardOutput);
+        Assert.Equal("draft", File.ReadAllText(Path.Combine(fixture.Root, "src", "identity")).Trim());
+        Assert.Equal("untracked", File.ReadAllText(Path.Combine(fixture.Root, "untracked.txt")));
+    }
+
+    [Theory]
+    [InlineData("test.ps1", 0)]
+    [InlineData("run-e2e.ps1", 1)]
+    public void Pre_push_rejects_tree_drift_and_never_caches_the_affected_phase(string script, int successfulPhases)
+    {
+        using var fixture = GitHookFixture.Create(e2eExitCode: 0);
+        fixture.Stage("scripts/" + script, """
+            param([string]$RepositoryRoot, [string]$Feed, [switch]$FindAvailablePort, [int]$Port)
+            Set-Content (Join-Path $PSScriptRoot '../changed.txt') 'changed during validation'
+            exit 0
+            """);
+        fixture.CommitAll();
+        var tip = fixture.Repository.Head;
+
+        var result = fixture.RunPushUpdates($"refs/heads/main {tip} refs/heads/main {new string('0', 40)}");
+
+        Assert.NotEqual(0, result.ExitCode);
+        var cache = Path.Combine(fixture.Root, ".git", "lakona-validation");
+        Assert.Equal(successfulPhases, Directory.Exists(cache) ? Directory.GetFiles(cache, "*.ok").Length : 0);
+        if (successfulPhases == 0) Assert.DoesNotContain("LocalFeed E2E invoked", result.StandardOutput);
+    }
+
+    [Fact]
+    public void Pre_push_refuses_an_unknown_commit_and_never_validates_HEAD_for_a_deletion()
+    {
+        using var fixture = GitHookFixture.Create(e2eExitCode: 0);
+        fixture.CommitAll();
+        var unknown = fixture.RunPushUpdates($"refs/heads/main {new string('1', 40)} refs/heads/main {fixture.Repository.Head}");
+        Assert.NotEqual(0, unknown.ExitCode);
+        Assert.DoesNotContain("Repository tests invoked", unknown.StandardOutput);
+        var deleted = fixture.RunPushUpdates($"(delete) {new string('0', 40)} refs/heads/main {fixture.Repository.Head}");
+        AssertPowerShellSucceeded(deleted);
+        Assert.DoesNotContain("Repository tests invoked", deleted.StandardOutput);
+    }
+
     private static void AssertPowerShellSucceeded(FixtureProcess result) =>
         Assert.True(
             result.ExitCode == 0,
@@ -327,6 +417,9 @@ public sealed class GitHookRepositoryTests
                 $$"""
                 param([string] $RepositoryRoot)
                 Write-Host "Repository tests invoked"
+                if (Test-Path (Join-Path $RepositoryRoot 'src/identity')) {
+                    Write-Host "Tests saw $(Get-Content (Join-Path $RepositoryRoot 'src/identity'))"
+                }
                 exit {{repositoryTestExitCode}}
                 """);
 
@@ -338,6 +431,9 @@ public sealed class GitHookRepositoryTests
                 param([string] $Feed, [switch] $FindAvailablePort)
                 if ($Feed -ne "LocalFeed") { exit {{E2EFailureExitCode + 1}} }
                 Write-Host "LocalFeed E2E invoked"
+                if (Test-Path (Join-Path $PSScriptRoot '../src/identity')) {
+                    Write-Host "E2E saw $(Get-Content (Join-Path $PSScriptRoot '../src/identity'))"
+                }
                 Write-Host "Automatic port selection: $FindAvailablePort"
                 exit {{e2eExitCode}}
                 """);

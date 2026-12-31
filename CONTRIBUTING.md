@@ -86,8 +86,15 @@ a temporary checkout of each distinct pushed branch tip. It examines the
 commits in every branch update. For a new branch it uses the destination's
 default branch as the baseline when that branch is a known ancestor.
 
-For mixed changes, tags, or an unverified range, the hook takes the full path.
-It runs the repository tests with isolated build artifacts, then
+For mixed changes, tags, or an unverified range, the hook takes the full path
+for each distinct pushed commit. Annotated tags resolve to their commits.
+Deletions have no new tree to validate. The hook runs in the current checkout
+only when it is clean and matches that commit. Otherwise it checks out the
+commit in a temporary clone. Each successful phase can be reused for 12 hours
+for that commit and toolchain. A changed checkout during validation fails the
+phase and prevents caching its result.
+
+The hook runs the repository tests with isolated build artifacts, then
 runs the default local-package E2E smoke test before contacting the remote. The
 E2E packs the local NuGet packages, scaffolds and builds a Godot + WebSocket +
 MemoryPack project from that feed, then verifies a real RPC round trip. A failed
