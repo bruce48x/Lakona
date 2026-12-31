@@ -1,5 +1,6 @@
 using Lakona.Game.Cluster;
 using Lakona.Game.Server.Actors;
+using Lakona.Game.Server.Observability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -36,9 +37,9 @@ internal sealed partial class MembershipTableHostedService
         finally
         {
             var result = Shutdown.Current;
-            logger.LogInformation(
+            DiagnosticSink.Write(() => logger.LogInformation(
                 "Cluster withdrawal. NodeId={NodeId} Reason={Reason} AdmissionClosed={AdmissionClosed} Drain={Drain} Stopping={Stopping} Dead={Dead}",
-                runtime.Node.Id, result.Reason, result.AdmissionClosed, result.Drain, result.Stopping, result.Dead);
+                runtime.Node.Id, result.Reason, result.AdmissionClosed, result.Drain, result.Stopping, result.Dead));
         }
     }
 
@@ -110,20 +111,24 @@ internal sealed partial class MembershipTableHostedService
         }
         catch (Exception exception)
         {
-            logger.LogWarning(exception, "Distributed work drain failed. Membership withdrawal was skipped.");
+            DiagnosticSink.Write(() => logger.LogWarning(exception, "Distributed work drain failed. Membership withdrawal was skipped."));
             return MembershipPublication.NotAttempted;
         }
         Shutdown.RecordStopping(MembershipPublication.Unknown);
         try
         {
-            await ObserveTableOperationAsync("stopping", () => manager.MarkStoppingAsync(token)).ConfigureAwait(false);
-            Shutdown.RecordStopping(MembershipPublication.Confirmed);
-            services.GetService<LocalActorNodeIdentity>()?.ConfirmStopping(manager.Local);
+            await ObserveTableOperationAsync("stopping", async () =>
+            {
+                await manager.MarkStoppingAsync(token).ConfigureAwait(false);
+                // Commit the evidence before completion listeners can observe it.
+                Shutdown.RecordStopping(MembershipPublication.Confirmed);
+                services.GetService<LocalActorNodeIdentity>()?.ConfirmStopping(manager.Local);
+            }).ConfigureAwait(false);
             ClusterDiagnostics.RecordMembershipLifecycle("stopping");
         }
-        catch (Exception exception)
+        catch (Exception exception) when (Shutdown.Current.Stopping == MembershipPublication.Unknown)
         {
-            logger.LogWarning(exception, "Could not publish the cluster node's Stopping state.");
+            DiagnosticSink.Write(() => logger.LogWarning(exception, "Could not publish the cluster node's Stopping state."));
         }
         return Shutdown.Current.Stopping;
     }
@@ -134,13 +139,16 @@ internal sealed partial class MembershipTableHostedService
         Shutdown.RecordDead(MembershipPublication.Unknown);
         try
         {
-            await ObserveTableOperationAsync("dead", () => manager.MarkDeadAsync(token)).ConfigureAwait(false);
-            Shutdown.RecordDead(MembershipPublication.Confirmed);
+            await ObserveTableOperationAsync("dead", async () =>
+            {
+                await manager.MarkDeadAsync(token).ConfigureAwait(false);
+                Shutdown.RecordDead(MembershipPublication.Confirmed);
+            }).ConfigureAwait(false);
             ClusterDiagnostics.RecordMembershipLifecycle("dead");
         }
-        catch (Exception exception)
+        catch (Exception exception) when (Shutdown.Current.Dead == MembershipPublication.Unknown)
         {
-            logger.LogWarning(exception, "Could not publish graceful cluster shutdown.");
+            DiagnosticSink.Write(() => logger.LogWarning(exception, "Could not publish graceful cluster shutdown."));
         }
         return Shutdown.Current.Dead;
     }

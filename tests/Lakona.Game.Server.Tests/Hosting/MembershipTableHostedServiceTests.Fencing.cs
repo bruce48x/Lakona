@@ -9,6 +9,7 @@ using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Health;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace Lakona.Game.Server.Hosting;
@@ -245,7 +246,8 @@ public sealed partial class MembershipTableHostedServiceTests
         new(new NodeId(name), NodeIncarnationId.New(), new NodeEndpoint("tcp://127.0.0.1:21001"),
             new ClusterBuildTag("TestBuild1"), table, state ?? new ClusterMembershipState());
 
-    private static IHost CreateMembershipHost(IMembershipTable table, TimeProvider? time = null)
+    private static IHost CreateMembershipHost(
+        IMembershipTable table, TimeProvider? time = null, ILogger<MembershipTableHostedService>? logger = null)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         var membership = new ClusterMembershipState();
@@ -259,6 +261,7 @@ public sealed partial class MembershipTableHostedServiceTests
             }
         });
         if (time is not null) builder.Services.AddSingleton(time);
+        if (logger is not null) builder.Services.AddSingleton(logger);
         builder.Services.AddSingleton<IClusterMembership>(membership);
         builder.Services.AddSingleton(NewManager(table, "server-1", membership));
         builder.Services.AddSingleton<IClusterMembershipRefresher>(sp => sp.GetRequiredService<MembershipTableManager>());

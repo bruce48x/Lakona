@@ -27,8 +27,8 @@ namespace Lakona.Game.Cluster
         private static readonly Counter<long> ActorRequestProofFailureCounter = Meter.CreateCounter<long>(
             "lakona.game.cluster.actor_request.proof_failure");
 
-        internal static Activity? StartActivity(string name) =>
-            ActivitySource.StartActivity(name, ActivityKind.Internal);
+        internal static DiagnosticActivity StartActivity(string name) =>
+            DiagnosticActivity.Start(ActivitySource, name);
 
         internal static void RecordMembershipTableOperation(string operation, string outcome, TimeSpan elapsed)
         {
@@ -37,8 +37,9 @@ namespace Lakona.Game.Cluster
                 { "lakona.game.cluster.operation", operation },
                 { "lakona.game.cluster.outcome", outcome }
             };
-            MembershipTableOperationCounter.Add(1, tags);
-            MembershipTableOperationDuration.Record(elapsed.TotalSeconds, tags);
+            DiagnosticSink.Write(tags, static values => MembershipTableOperationCounter.Add(1, values));
+            DiagnosticSink.Write((elapsed, tags), static value =>
+                MembershipTableOperationDuration.Record(value.elapsed.TotalSeconds, value.tags));
         }
 
         internal static void RecordMembershipLifecycle(string state) =>
@@ -56,39 +57,34 @@ namespace Lakona.Game.Cluster
                 { "lakona.game.cluster.outcome", outcome },
                 { "lakona.game.cluster.actor_directory.mode", mode }
             };
-            ActorDirectoryTransitionDuration.Record(
-                elapsed.TotalSeconds,
-                tags);
+            DiagnosticSink.Write((elapsed, tags), static value =>
+                ActorDirectoryTransitionDuration.Record(value.elapsed.TotalSeconds, value.tags));
         }
 
         internal static void RecordActorDirectoryFailure(ActorDirectoryFailureReason reason) =>
-            ActorDirectoryFailureCounter.Add(
-                1,
-                new KeyValuePair<string, object?>(
-                    "lakona.game.cluster.reason",
-                    reason switch
-                    {
-                        ActorDirectoryFailureReason.Unavailable => "unavailable",
-                        ActorDirectoryFailureReason.Conflict => "conflict",
-                        _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, null)
-                    }));
+            DiagnosticSink.Write(new KeyValuePair<string, object?>(
+                "lakona.game.cluster.reason",
+                reason switch
+                {
+                    ActorDirectoryFailureReason.Unavailable => "unavailable",
+                    ActorDirectoryFailureReason.Conflict => "conflict",
+                    _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, null)
+                }), static tag => ActorDirectoryFailureCounter.Add(1, tag));
 
         internal static void RecordActorRequestProofFailure(ActorRequestProofFailureReason reason) =>
-            ActorRequestProofFailureCounter.Add(
-                1,
-                new KeyValuePair<string, object?>(
-                    "lakona.game.cluster.reason",
-                    reason switch
-                    {
-                        ActorRequestProofFailureReason.ClusterIncarnation => "cluster_incarnation",
-                        ActorRequestProofFailureReason.LocalNode => "local_node",
-                        ActorRequestProofFailureReason.TargetNode => "target_node",
-                        ActorRequestProofFailureReason.NodeIncarnation => "node_incarnation",
-                        ActorRequestProofFailureReason.MembershipView => "membership_view",
-                        ActorRequestProofFailureReason.DirectoryUnavailable => "directory_unavailable",
-                        ActorRequestProofFailureReason.Activation => "activation",
-                        _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, null)
-                    }));
+            DiagnosticSink.Write(new KeyValuePair<string, object?>(
+                "lakona.game.cluster.reason",
+                reason switch
+                {
+                    ActorRequestProofFailureReason.ClusterIncarnation => "cluster_incarnation",
+                    ActorRequestProofFailureReason.LocalNode => "local_node",
+                    ActorRequestProofFailureReason.TargetNode => "target_node",
+                    ActorRequestProofFailureReason.NodeIncarnation => "node_incarnation",
+                    ActorRequestProofFailureReason.MembershipView => "membership_view",
+                    ActorRequestProofFailureReason.DirectoryUnavailable => "directory_unavailable",
+                    ActorRequestProofFailureReason.Activation => "activation",
+                    _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, null)
+                }), static tag => ActorRequestProofFailureCounter.Add(1, tag));
     }
 
     internal enum ActorDirectoryFailureReason

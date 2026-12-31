@@ -443,8 +443,8 @@ internal sealed class ActorDirectoryPartition
                     failureView = default;
                 }
             }
-            activity?.SetTag("lakona.game.cluster.outcome", "success");
-            activity?.SetTag("lakona.game.cluster.actor_directory.mode", mode);
+            activity.SetTag("lakona.game.cluster.outcome", "success");
+            activity.SetTag("lakona.game.cluster.actor_directory.mode", mode);
             ClusterDiagnostics.RecordActorDirectoryTransition(
                 "success",
                 mode,
@@ -453,8 +453,8 @@ internal sealed class ActorDirectoryPartition
         }
         catch (OperationCanceledException exception)
         {
-            activity?.SetTag("lakona.game.cluster.outcome", "cancelled");
-            activity?.SetTag("lakona.game.cluster.actor_directory.mode", mode);
+            activity.SetTag("lakona.game.cluster.outcome", "cancelled");
+            activity.SetTag("lakona.game.cluster.actor_directory.mode", mode);
             ClusterDiagnostics.RecordActorDirectoryTransition(
                 "cancelled",
                 mode,
@@ -470,8 +470,8 @@ internal sealed class ActorDirectoryPartition
         }
         catch (Exception exception)
         {
-            activity?.SetTag("lakona.game.cluster.outcome", "failure");
-            activity?.SetTag("lakona.game.cluster.actor_directory.mode", mode);
+            activity.SetTag("lakona.game.cluster.outcome", "failure");
+            activity.SetTag("lakona.game.cluster.actor_directory.mode", mode);
             ClusterDiagnostics.RecordActorDirectoryTransition(
                 "failure",
                 mode,

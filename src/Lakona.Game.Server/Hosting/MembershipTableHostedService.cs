@@ -111,10 +111,10 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
             throw;
         }
         ClusterDiagnostics.RecordMembershipLifecycle("active");
-        logger.LogInformation(
+        DiagnosticSink.Write(() => logger.LogInformation(
             "Cluster node active. NodeId={NodeId} Incarnation={Incarnation}",
             local.Node.Value,
-            local.Incarnation.Value);
+            local.Incarnation.Value));
     }
 
 
@@ -237,7 +237,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
                             stoppingToken)).ConfigureAwait(false);
                     stoppingToken.ThrowIfCancellationRequested();
                     if (!safetyWindow.Renew()) return;
-                    if (removed > 0) logger.LogInformation("Removed {Count} expired defunct membership rows.", removed);
+                    if (removed > 0) DiagnosticSink.Write(() => logger.LogInformation("Removed {Count} expired defunct membership rows.", removed));
                 }
             }
             catch (ClusterMembershipFencedException) { throw; }
@@ -248,7 +248,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
             catch (Exception exception)
             {
                 if (!safetyWindow.Check()) return;
-                logger.LogWarning(exception, "Membership refresh failed; continuing with the last committed snapshot.");
+                DiagnosticSink.Write(() => logger.LogWarning(exception, "Membership refresh failed; continuing with the last committed snapshot."));
             }
         }
     }
@@ -265,7 +265,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (Exception exception)
             {
-                logger.LogWarning(exception, "Membership peer probe failed; retrying on the next cycle.");
+                DiagnosticSink.Write(() => logger.LogWarning(exception, "Membership peer probe failed; retrying on the next cycle."));
             }
 
             // Schedule from completion: slow rounds neither overlap nor accumulate.
@@ -407,7 +407,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
             {
                 // A transport's own RPC deadline is a failed best-effort gossip,
                 // not cancellation of the membership worker's lifetime.
-                logger.LogDebug(exception, "Membership gossip to {NodeId} failed.", member.Reference.Node.Value);
+                DiagnosticSink.Write(() => logger.LogDebug(exception, "Membership gossip to {NodeId} failed.", member.Reference.Node.Value));
             }
         }
     }
@@ -472,10 +472,10 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
                     cancellationToken).ConfigureAwait(false);
                 if (declaredDead)
                 {
-                    logger.LogWarning(
+                    DiagnosticSink.Write(() => logger.LogWarning(
                         "Declared stale and unreachable member Dead during startup. NodeId={NodeId} IAmAlive={IAmAlive}",
                         active.Reference.Node.Value,
-                        active.IAmAliveTime);
+                        active.IAmAliveTime));
                     continue;
                 }
 
@@ -533,7 +533,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
             catch (MembershipSchemaException) { throw; }
             catch (Exception exception)
             {
-                logger.LogWarning(exception, "Cluster operation {Operation} failed; retrying.", name);
+                DiagnosticSink.Write(() => logger.LogWarning(exception, "Cluster operation {Operation} failed; retrying.", name));
                 await Task.Delay(delay, timeProvider, cancellationToken).ConfigureAwait(false);
                 delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, 5000));
             }
@@ -561,7 +561,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var outcome = "failure";
         using var activity = ClusterDiagnostics.StartActivity("cluster.membership.table");
-        activity?.SetTag("lakona.game.cluster.operation", operation);
+        activity.SetTag("lakona.game.cluster.operation", operation);
         try
         {
             var result = await action().ConfigureAwait(false);
@@ -575,7 +575,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
         }
         finally
         {
-            activity?.SetTag("lakona.game.cluster.outcome", outcome);
+            activity.SetTag("lakona.game.cluster.outcome", outcome);
             ClusterDiagnostics.RecordMembershipTableOperation(
                 operation,
                 outcome,

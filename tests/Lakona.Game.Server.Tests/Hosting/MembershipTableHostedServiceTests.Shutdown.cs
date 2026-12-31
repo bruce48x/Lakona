@@ -1,7 +1,9 @@
 using Lakona.Game.Cluster.Membership;
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Health;
+using Lakona.Game.Server.Tests.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace Lakona.Game.Server.Hosting;
@@ -69,14 +71,18 @@ public sealed partial class MembershipTableHostedServiceTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Unconfirmed_withdrawal_closes_locally_without_retrying_or_claiming_a_handoff(bool wroteRow)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Unconfirmed_withdrawal_closes_locally_without_retrying_or_claiming_a_handoff(
+        bool wroteRow, bool failLogger)
     {
         var token = TestContext.Current.CancellationToken;
         var storage = new InMemoryMembershipTable();
         var table = new FailingMembershipTable(storage);
-        using var host = CreateMembershipHost(table);
+        var logger = new ThrowingLogger<MembershipTableHostedService>(LogLevel.Warning);
+        using var host = CreateMembershipHost(table, logger: failLogger ? logger : null);
         var services = host.Services;
         var status = services.GetRequiredService<ClusterShutdownStatus>();
         var identity = services.GetRequiredService<LocalActorNodeIdentity>();
@@ -106,6 +112,7 @@ public sealed partial class MembershipTableHostedServiceTests
         Assert.Equal(MembershipPublication.Unknown, await membership.BeginStoppingAsync(token));
         await host.StopAsync(token);
         Assert.Equal(closed, status.Current);
+        Assert.Equal(failLogger ? 1 : 0, logger.Attempts);
         Assert.Equal(MembershipPublication.NotAttempted, status.Current.Dead);
         Assert.Null(identity.StoppingReference);
         var row = Assert.Single((await storage.ReadOrCreateAsync(token)).Entries);

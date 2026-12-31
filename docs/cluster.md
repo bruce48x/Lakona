@@ -815,6 +815,9 @@ same-name recovery remain independent ways to retire an old incarnation.
 `NotAttempted`, `Unknown` or `Confirmed`. A lost response can leave the result
 unknown even when storage accepted the write. An unconfirmed withdrawal cannot
 authorize a final `Dead` write or the last-owner release exception.
+Membership records the verified transition and the exact local stopping
+identity before publishing completion telemetry. A failing logger, meter or
+trace listener cannot grant or revoke this evidence.
 
 The built-in `IClusterNodeDescriptorRefresher.MarkUnavailableAsync` closes
 admission locally. Its return alone gives no durable handoff guarantee.
