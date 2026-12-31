@@ -19,7 +19,7 @@ internal sealed class GenerationExecutor(TransactionalOutputWriter writer)
             var message = string.Join(
                 Environment.NewLine,
                 errors.Select(error => $"{error.Code}: {error.Message}"));
-            throw new InvalidOperationException(message);
+            throw new LakonaProjectCreationException($"Invalid generation plan for {plan.RootPath}. {message}");
         }
 
         await writer.WriteAsync(validatedPlan, restoredUnityPackagesPath, cancellationToken, beforePublish).ConfigureAwait(false);

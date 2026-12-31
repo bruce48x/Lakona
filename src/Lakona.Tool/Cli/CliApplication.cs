@@ -44,6 +44,15 @@ internal sealed class CliApplication
                 _ => UnknownCommand(args[0])
             };
         }
+        catch (Exception ex) when (ex is LakonaProjectCreationException or IOException or UnauthorizedAccessException
+            or InvalidDataException or System.Xml.XmlException or System.Text.Json.JsonException
+            or System.ComponentModel.Win32Exception ||
+            (args is ["server", "pack", ..] or ["hotfix", "pack" or "install", ..] &&
+             ex is InvalidOperationException or ArgumentException or FormatException))
+        {
+            terminal.WriteErrorLine($"{text.ErrorPrefix} ({string.Join(" ", args.Take(args[0] is "server" or "hotfix" ? 2 : 1))}): {ex.Message}");
+            return 1;
+        }
         catch (HotfixAdminRequestException ex)
         {
             terminal.WriteErrorLine($"{text.ErrorPrefix}: {ex.Message}");
