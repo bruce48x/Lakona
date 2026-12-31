@@ -37,7 +37,9 @@ public sealed partial class UserBehavior
         if (self.DeactivationRequested)
             throw new InvalidOperationException("The previous session is logging out. Please retry login.");
 
-        var result = await LoginAsync(self, request.Password).ConfigureAwait(false);
+        var result = await _userStore.CommitLoginAsync(
+            self.Context.Key, ComputePasswordHash(request.Password), _userStore.UtcNow).ConfigureAwait(false);
+        result.SessionToken = Guid.NewGuid().ToString("N");
         var previous = self.Session;
         if (previous.CurrentRoomId.Length != 0 && previous.ControlSessionId != request.ControlSessionId)
         {
@@ -94,35 +96,6 @@ public sealed partial class UserBehavior
             if (!self.ControlAttached)
                 RequestDeactivation(self);
         }
-    }
-
-    private async ValueTask<UserLoginResult> LoginAsync(UserActor self, string password)
-    {
-        var userId = self.Context.Key;
-        var passwordHash = ComputePasswordHash(password);
-        var prior = await _userStore.LoadAsync(userId).ConfigureAwait(false);
-        if (prior is not null && !string.Equals(prior.PasswordHash, passwordHash, StringComparison.Ordinal))
-            throw new InvalidOperationException("Invalid password.");
-
-        var now = _userStore.UtcNow;
-        var candidate = new PersistedUser
-        {
-            UserId = userId,
-            PasswordHash = passwordHash,
-            LoginCount = checked((prior?.LoginCount ?? 0) + 1),
-            CreatedAtUtc = prior?.CreatedAtUtc ?? now,
-            LastLoginAtUtc = now
-        };
-        var totals = await _userStore.SaveLoginAsync(candidate).ConfigureAwait(false);
-        return new UserLoginResult
-        {
-            UserId = userId,
-            SessionToken = Guid.NewGuid().ToString("N"),
-            LoginCount = candidate.LoginCount,
-            LastLoginAtUtc = now,
-            WinCount = Math.Max(0, totals.WinCount),
-            VictoryPoints = Math.Max(0, totals.VictoryPoints)
-        };
     }
 
     public ValueTask<PlayerSessionSnapshot> BeginControlReleaseAsync(UserActor self, ControlSessionRequest request)

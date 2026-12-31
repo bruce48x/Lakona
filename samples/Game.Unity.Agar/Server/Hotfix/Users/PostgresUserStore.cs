@@ -87,33 +87,17 @@ public sealed partial class PostgresUserStore(
         WHERE u.user_id = @UserId;
         """;
 
-    private const string SaveLoginSql =
-        """
+    private const string SaveLoginSql = """
         INSERT INTO agar_users (
-            user_id,
-            password_hash,
-            login_count,
-            created_at_utc,
-            last_login_at_utc,
-            win_count,
-            victory_points,
-            updated_at_utc)
-        VALUES (
-            @UserId,
-            @PasswordHash,
-            @LoginCount,
-            @CreatedAtUtc,
-            @LastLoginAtUtc,
-            0,
-            0,
-            CURRENT_TIMESTAMP)
+            user_id, password_hash, login_count, created_at_utc, last_login_at_utc,
+            win_count, victory_points, updated_at_utc)
+        VALUES (@UserId, @PasswordHash, 1, @ObservedAtUtc, @ObservedAtUtc, 0, 0, CURRENT_TIMESTAMP)
         ON CONFLICT (user_id) DO UPDATE
-        SET password_hash = EXCLUDED.password_hash,
-            login_count = EXCLUDED.login_count,
-            last_login_at_utc = EXCLUDED.last_login_at_utc,
-            updated_at_utc = CURRENT_TIMESTAMP
-        RETURNING win_count, COALESCE((SELECT s.victory_points FROM agar_weekly_scores s
-            WHERE s.user_id = @UserId AND s.period_start = CAST(@Period AS date)), 0);
+        SET login_count = agar_users.login_count + 1,
+            last_login_at_utc = GREATEST(agar_users.last_login_at_utc, EXCLUDED.last_login_at_utc),
+            updated_at_utc = GREATEST(agar_users.updated_at_utc, CURRENT_TIMESTAMP)
+        WHERE agar_users.password_hash = EXCLUDED.password_hash
+        RETURNING login_count, last_login_at_utc, win_count;
         """;
 
     [ComponentStart]
@@ -150,25 +134,39 @@ public sealed partial class PostgresUserStore(
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
     }
 
-    internal async ValueTask<(int WinCount, int VictoryPoints)> SaveLoginAsync(
-        PersistedUser user,
-        CancellationToken cancellationToken = default)
+    internal async ValueTask<UserLoginResult> CommitLoginAsync(
+        string userId, string passwordHash, DateTime observedAtUtc, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(user);
-        ValidateUserId(user.UserId);
+        ValidateUserId(userId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(passwordHash);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var accepted = await connection.QuerySingleOrDefaultAsync<(int Count, DateTime LastLogin, int Wins)?>(
+            new CommandDefinition(SaveLoginSql, new
+            {
+                UserId = userId, PasswordHash = passwordHash, ObservedAtUtc = observedAtUtc
+            }, transaction, cancellationToken: cancellationToken)).ConfigureAwait(false);
+        if (accepted is not { } account)
+            throw new InvalidOperationException("Invalid password.");
 
-        await using var connection = await dataSource
-            .OpenConnectionAsync(cancellationToken)
-            .ConfigureAwait(false);
-        return await connection.QuerySingleAsync<(int, int)>(
-            new CommandDefinition(
-                SaveLoginSql,
-                new
-                {
-                    user.UserId, user.PasswordHash, user.LoginCount, user.CreatedAtUtc, user.LastLoginAtUtc,
-                    Period = PeriodAt(UtcNow)
-                },
-                cancellationToken: cancellationToken)).ConfigureAwait(false);
+        // A concurrent award may have committed while the upsert waited on this account.
+        // Read fresh points while our row lock still excludes the next settlement.
+        const string scoreSql = """
+            SELECT victory_points FROM agar_weekly_scores
+            WHERE user_id = @UserId AND period_start = CAST(@Period AS date);
+            """;
+        var points = await connection.QuerySingleOrDefaultAsync<int>(new CommandDefinition(
+            scoreSql, new { UserId = userId, Period = PeriodAt(UtcNow) }, transaction,
+            cancellationToken: cancellationToken)).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new UserLoginResult
+        {
+            UserId = userId,
+            LoginCount = account.Count,
+            LastLoginAtUtc = account.LastLogin,
+            WinCount = Math.Max(0, account.Wins),
+            VictoryPoints = points
+        };
     }
 
     private static void ValidateUserId(string userId)
