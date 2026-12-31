@@ -108,6 +108,47 @@ public sealed partial class MembershipTableHostedServiceTests
         Assert.Equal(0, startup.Time.ActiveTimers);
     }
 
+    [Fact]
+    public async Task Periodic_refresh_reclaims_an_abandoned_join_only_after_the_last_heartbeat_expires()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var table = new InMemoryMembershipTable();
+        var time = new MembershipTestTimeProvider();
+        MembershipTableManager Create(string name, ClusterMembershipState state) =>
+            new(new NodeId(name), NodeIncarnationId.New(), new NodeEndpoint("tcp://127.0.0.1:21001"),
+                new ClusterBuildTag("TestBuild1"), table, state, time);
+        var orphan = Create("abandoned", new ClusterMembershipState());
+        await orphan.JoinAsync(token);
+        time.Advance(TimeSpan.FromSeconds(2));
+
+        var membership = new ClusterMembershipState();
+        var manager = Create("server-1", membership);
+        using var services = new ServiceCollection().BuildServiceProvider();
+        using var hosted = new MembershipTableHostedService(CreateRuntime(), manager, membership,
+            new SingleNodeProbeTransport(), new DistributedWorkAdmissionGate(time), [], services,
+            NullLogger<MembershipTableHostedService>.Instance, timeProvider: time);
+        await hosted.StartAsync(token);
+        try
+        {
+            var interval = TimeSpan.FromSeconds(1);
+            await time.WaitForDelayAsync(interval);
+            time.Advance(interval);
+            await time.WaitForDelayAsync(interval);
+            Assert.True(membership.Current.TryGetMember(orphan.Local, out _)); // Exactly at the allowed interval.
+            time.Advance(interval);
+            await time.WaitForDelayAsync(interval);
+            Assert.False(membership.Current.TryGetMember(orphan.Local, out _));
+            var rows = (await table.ReadOrCreateAsync(token)).Entries;
+            Assert.Equal(MembershipTableStatus.Dead, rows.Single(e => e.Reference == orphan.Local).Status);
+            await Assert.ThrowsAsync<ClusterMembershipFencedException>(() =>
+                orphan.ActivateAsync(null, [], [], token).AsTask());
+        }
+        finally
+        {
+            await hosted.StopAsync(token);
+        }
+    }
+
     private sealed class PendingStartup : IAsyncDisposable
     {
         private readonly ServiceProvider services = new ServiceCollection().BuildServiceProvider();

@@ -86,7 +86,95 @@ public abstract partial class MembershipTableContractTests
         Assert.True(final.Entries.Count > ClusterMembershipSnapshot.MaximumMembersV1);
         Assert.Equal(ClusterMembershipSnapshot.MaximumMembersV1,
             new MembershipTableSnapshotProjection(final).Snapshot.Members.Count);
+
+        // Hard exits leave no Active owner. Reusing a stable name recovers one
+        // slot even at capacity. Only that Active process can reclaim stale joins.
+        var time = new StartupClock { Now = final.Entries.Max(e => e.IAmAliveTime).AddDays(8) };
+        var owner = StartupManager(table, time, restarted.Local.Node.Value);
+        await owner.JoinAsync(ct);
+        var interval = TimeSpan.FromMinutes(10);
+        Assert.Null(await owner.MaintainJoiningAsync(interval, ct));
+        await owner.ActivateAsync(null, [], [], ct);
+        var fullError = await Assert.ThrowsAsync<ClusterMembershipFencedException>(() =>
+            StartupManager(table, time, "extra").JoinAsync(ct).AsTask());
+        Assert.Contains("Joining=1023", fullError.Message);
+        var reclaimed = (await owner.MaintainJoiningAsync(interval, ct))!.Value;
+        Assert.Equal(1023, reclaimed.Count);
+        Assert.True(reclaimed.OldestAge >= TimeSpan.FromDays(8));
+        Assert.NotNull(reclaimed.Withdrawn);
+        await StartupManager(table, time, "extra").JoinAsync(ct);
+        var recovered = await table.ReadOrCreateAsync(ct);
+        Assert.Equal(ClusterMembershipSnapshot.MaximumMembersV1,
+            new MembershipTableSnapshotProjection(recovered).Snapshot.Members.Count);
     });
+
+    [Theory]
+    [InlineData("expired")]
+    [InlineData("heartbeat")]
+    [InlineData("activated")]
+    [InlineData("replaced")]
+    [InlineData("observer-replaced")]
+    [InlineData("observer-stopping")]
+    public Task Joining_cleanup_rechecks_the_observer_and_never_overwrites_newer_progress(string race) =>
+        RunAsync(async (table, ct) =>
+        {
+            var time = new StartupClock();
+            var captured = new InterceptedTable(table);
+            var owner = StartupManager(captured, time, "first");
+            var target = StartupManager(table, time, "oldest");
+            await owner.JoinAsync(ct);
+            await owner.ActivateAsync(null, [], [], ct);
+            var original = await target.JoinAsync(ct);
+            var other = StartupManager(table, time, "second");
+            await other.JoinAsync(ct);
+            await other.ActivateAsync(null, [], [], ct);
+
+            var interval = TimeSpan.FromMinutes(10);
+            time.Now += interval;
+            var exactLimit = (await owner.MaintainJoiningAsync(interval, ct))!.Value;
+            Assert.Null(exactLimit.Withdrawn);
+            time.Now = time.Now.AddSeconds(1);
+            var younger = StartupManager(table, time, "young");
+            await younger.JoinAsync(ct);
+            Assert.Null(await other.MaintainJoiningAsync(interval, ct));
+            Assert.Null(await younger.MaintainJoiningAsync(interval, ct));
+            captured.BeforeDeath = async () =>
+            {
+                switch (race)
+                {
+                    case "heartbeat": await target.UpdateIAmAliveAsync(ct); break;
+                    case "activated": await target.ActivateAsync(null, [], [], ct); break;
+                    case "replaced": await StartupManager(table, time, "oldest").JoinAsync(ct); break;
+                    case "observer-replaced": await StartupManager(table, time, "first").JoinAsync(ct); break;
+                    case "observer-stopping": await owner.MarkStoppingAsync(ct); break;
+                }
+            };
+            if (race == "observer-replaced")
+                await Assert.ThrowsAsync<ClusterMembershipFencedException>(() =>
+                    owner.MaintainJoiningAsync(interval, ct).AsTask());
+            else
+            {
+                var sample = (await owner.MaintainJoiningAsync(interval, ct))!.Value;
+                Assert.Equal(2, sample.Count);
+                Assert.Equal(race == "expired" ? original : null, sample.Withdrawn);
+            }
+            Assert.Equal(1, captured.DeathAttempts);
+            var rows = (await table.ReadOrCreateAsync(ct)).Entries;
+            Assert.Equal(MembershipTableStatus.Joining, rows.Single(e => e.Reference == younger.Local).Status);
+            var expected = race switch
+            {
+                "expired" or "replaced" => MembershipTableStatus.Dead,
+                "activated" => MembershipTableStatus.Active,
+                _ => MembershipTableStatus.Joining
+            };
+            Assert.Equal(expected, rows.Single(e => e.Reference == original).Status);
+            if (race == "replaced")
+                Assert.Equal(MembershipTableStatus.Joining, rows.Single(e =>
+                    e.Reference.Node == original.Node && e.Reference != original).Status);
+            if (expected == MembershipTableStatus.Dead)
+                await Assert.ThrowsAsync<ClusterMembershipFencedException>(() =>
+                    target.ActivateAsync(null, [], [], ct).AsTask());
+        });
 
     private static MembershipTableManager CapacityManager(IMembershipTable table, string node) =>
         new(new NodeId(node), NodeIncarnationId.New(), new NodeEndpoint("tcp://127.0.0.1:21001"),

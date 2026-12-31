@@ -1,6 +1,6 @@
 namespace Lakona.Game.Cluster.Membership;
 
-internal sealed class MembershipTableManager : IClusterMembershipRefresher
+internal sealed partial class MembershipTableManager : IClusterMembershipRefresher
 {
     private readonly NodeId nodeId;
     private readonly NodeIncarnationId nodeIncarnation;
@@ -127,8 +127,10 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
                 membersAfterReplacement--;
             if (membersAfterReplacement >= ClusterMembershipSnapshot.MaximumMembersV1)
             {
+                var pressure = MeasureJoining(snapshot, timeProvider.GetUtcNow(), out _);
                 throw new ClusterMembershipFencedException(
                     $"Node '{nodeId.Value}' cannot join: Membership v1 capacity of {ClusterMembershipSnapshot.MaximumMembersV1} members is full. "
+                    + $"Joining={pressure.Count}, oldest startup age={pressure.OldestAge:c}. "
                     + "Free a member slot before restarting this process.");
             }
             // Commit against the same view used for capacity accounting. A losing

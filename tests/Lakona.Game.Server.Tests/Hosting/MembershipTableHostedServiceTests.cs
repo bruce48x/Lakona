@@ -406,7 +406,7 @@ public sealed partial class MembershipTableHostedServiceTests
         var snapshot = cluster.States[0].Current;
 
         var owners = snapshot.Members.Count(member =>
-            MembershipTableHostedService.ShouldRunDefunctCleanup(snapshot, member.Reference));
+            MembershipTableManager.OwnsMaintenance(snapshot, member.Reference));
 
         Assert.Equal(1, owners);
     }

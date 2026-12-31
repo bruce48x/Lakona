@@ -220,9 +220,18 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
             {
                 if (refreshDue)
                 {
-                    await ObserveTableOperationAsync("refresh", () => manager.RefreshAsync(stoppingToken)).ConfigureAwait(false);
+                    var sample = await ObserveTableOperationAsync("refresh", () => manager.MaintainJoiningAsync(
+                        TimeSpan.FromSeconds(options.AllowedIAmAliveMissSeconds), stoppingToken)).ConfigureAwait(false);
                     stoppingToken.ThrowIfCancellationRequested();
                     if (!safetyWindow.Renew()) return;
+                    if (sample is { } joining)
+                    {
+                        ClusterDiagnostics.RecordJoiningSlots(joining.Count, joining.OldestAge);
+                        if (joining.Withdrawn is { } expired)
+                            DiagnosticSink.Write(() => logger.LogInformation(
+                                "Reclaimed expired Joining slot. NodeId={NodeId} Incarnation={Incarnation}",
+                                expired.Node.Value, expired.Incarnation.Value));
+                    }
                 }
 
                 if (iAmAliveDue)
@@ -232,7 +241,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
                     if (!safetyWindow.Renew()) return;
                 }
 
-                if (cleanupDue && ShouldRunDefunctCleanup(membership.Current, manager.Local))
+                if (cleanupDue && MembershipTableManager.OwnsMaintenance(membership.Current, manager.Local))
                 {
                     var removed = await ObserveTableOperationAsync(
                         "cleanup",
@@ -332,19 +341,6 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
 
     internal ValueTask ValidateStartupConnectivityAsync(CancellationToken cancellationToken = default) =>
         ValidateConnectivityAsync(manager.Local, runtime.Cluster.Membership, cancellationToken);
-
-    internal static bool ShouldRunDefunctCleanup(
-        ClusterMembershipSnapshot snapshot,
-        NodeReference local)
-    {
-        var owner = snapshot.Members
-            .Where(static member => member.State == ClusterMemberState.Active)
-            .Select(static member => member.Reference)
-            .OrderBy(static reference => reference.Node.Value, StringComparer.Ordinal)
-            .ThenBy(static reference => reference.Incarnation.Value)
-            .FirstOrDefault();
-        return owner == local;
-    }
 
     private async ValueTask ProbeTargetsAsync(LakonaGameMembershipOptions options, CancellationToken cancellationToken)
     {

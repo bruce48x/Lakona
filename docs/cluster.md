@@ -354,6 +354,29 @@ provider takes time to honor cancellation. A failed startup that never opened
 for work can withdraw straight to `Dead` after draining, without reporting a
 graceful `Stopping` transition.
 
+A long startup may continue as long as it renews. The host's startup
+cancellation policy controls the overall deadline. The periodic refresh on
+the first Active node in ordinal order may reclaim **one** Joining slot whose
+last heartbeat is older than `AllowedIAmAliveMissSeconds` (strictly greater).
+The oldest heartbeat is considered first. Only the committed transition to
+`Dead` revokes the slot. A heartbeat, activation or replacement that wins the
+race invalidates that proposal. Changing the observer's role or incarnation
+also invalidates it. Later startup work cannot revive a revoked incarnation.
+Active nodes remain subject to the separate probe and suspicion rules.
+
+At capacity, check the Joining count and oldest startup age in the rejection
+message or [cluster metrics](./observability.md). An old but renewing startup
+can still be healthy. Inspect its recovery participant before intervening.
+To withdraw a stuck startup, stop that exact process and let the maintenance
+owner reclaim its slot, or restart its stable `NodeId` with a fresh process.
+If every slot is Joining and there is no Active owner, confirm one old process
+is stopped and reuse its name to bring up the first Active node. An unadmitted
+new name cannot revoke another process. Never delete Membership rows manually.
+
+Deploy renewal support on all nodes before enabling reclamation. For upgrades
+from a version without Joining heartbeats, use a coordinated restart. Keep
+heartbeat and expiry settings consistent across hosts.
+
 The process start timestamp and its first contact with the table are separate.
 Each join attempt samples `IAmAliveTime` when proposing its new row. After
 connectivity checks and recovery, each activation attempt confirms a current
@@ -364,7 +387,8 @@ A concurrent replacement invalidates the structural CAS. Clocks must be
 synchronized within the configured liveness margin.
 
 Structural updates, including descriptor refreshes, preserve the stored
-`IAmAliveTime`. Only the heartbeat operation advances it after insertion. `TryUpdateAsync` additionally compares
+`IAmAliveTime`. Only the heartbeat operation advances it after insertion.
+`TryUpdateAsync` additionally compares
 the proposal's `IAmAliveTime` with the stored value when transitioning to `Dead`,
 in the same atomic commit as the row and view version checks. A heartbeat that
 wins this race rejects the stale death proposal without changing either version.
@@ -389,7 +413,7 @@ have already left every routing snapshot.
 stateDiagram-v2
     [*] --> Joining
     Joining --> Active: connectivity and recovery complete
-    Joining --> Dead: startup abandoned or replaced
+    Joining --> Dead: startup abandoned, expired or replaced
     Active --> Stopping: graceful shutdown begins
     Active --> Dead: enough suspicion votes
     Stopping --> Dead: shutdown completes

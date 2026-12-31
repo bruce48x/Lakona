@@ -19,6 +19,10 @@ namespace Lakona.Game.Cluster
             unit: "s");
         private static readonly Counter<long> MembershipLifecycleCounter = Meter.CreateCounter<long>(
             "lakona.game.cluster.membership.lifecycle");
+        private static readonly Histogram<int> JoiningSlotCount = Meter.CreateHistogram<int>(
+            "lakona.game.cluster.membership.joining.count");
+        private static readonly Histogram<double> OldestJoiningAge = Meter.CreateHistogram<double>(
+            "lakona.game.cluster.membership.joining.oldest_age", unit: "s");
         private static readonly Histogram<double> ActorDirectoryTransitionDuration = Meter.CreateHistogram<double>(
             "lakona.game.cluster.actor_directory.transition.duration",
             unit: "s");
@@ -46,6 +50,12 @@ namespace Lakona.Game.Cluster
             DiagnosticSink.Write(state, static value => MembershipLifecycleCounter.Add(
                 1,
                 new KeyValuePair<string, object?>("lakona.game.cluster.membership.state", value)));
+
+        internal static void RecordJoiningSlots(int count, TimeSpan oldestAge)
+        {
+            DiagnosticSink.Write(count, static value => JoiningSlotCount.Record(value));
+            DiagnosticSink.Write(oldestAge, static value => OldestJoiningAge.Record(value.TotalSeconds));
+        }
 
         internal static void RecordActorDirectoryTransition(
             string outcome,
