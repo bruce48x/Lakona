@@ -654,7 +654,9 @@ open their client directory with the selected code editor.
 Creating or adding a Web client uses the selected .NET SDK to generate
 `lakona.js` and `lakona.d.ts` before publishing the directory. Projects
 with Web clients offer **More → Regenerate Web SDK** for all Web clients
-or a selected folder. See [Web SDK generation](web-client.md#regenerate-the-web-sdk).
+or a selected folder. The preview binds the target list. Local edits and
+files with no generation checksum require a single folder selection and
+an explicit overwrite decision. See [Web SDK generation](web-client.md#regenerate-the-web-sdk).
 Inspection and opening an editor never trigger generation.
 
 Hub keeps the most recently entered project name and output location in its

@@ -14,24 +14,51 @@ public sealed partial class MainWindow
         if (ProjectFromSender(sender) is not { HasWebClients: true } project) return;
         var text = Localization.Text;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(windowLifetime.Token);
-        var names = project.Clients.Where(c => c.Engine == LakonaProjectClient.Web).Select(c => c.Name).ToArray();
+        var generator = new LakonaWebSdkGenerator();
+        var names = inspector.Inspect(project.Path).Clients.Where(c => c.Engine == LakonaProjectClient.Web)
+            .Select(c => c.Name).ToArray();
+        if (names.Length == 0)
+        {
+            RefreshClientList(project);
+            ShowFeedback(text.WebSdkFailed);
+            return;
+        }
         var selection = new ComboBox
         {
             ItemsSource = names.Length > 1 ? names.Prepend(text.AllWebClients).ToArray() : names,
             SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch
         };
         var summary = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap };
-        string? SelectedName() => names.Length > 1 && selection.SelectedIndex == 0
-            ? null : selection.SelectedItem as string ?? names[0];
-        void Preview()
-        {
-            var targets = SelectedName() is { } selected ? [selected] : names;
-            summary.Text = string.Join(Environment.NewLine, targets.Select(name => $"{name}/lakona.js   ·   {name}/lakona.d.ts"));
-        }
-        selection.SelectionChanged += (_, _) => Preview();
-        Preview();
         var cancel = new Button { Content = text.Cancel };
         var run = new Button { Content = text.GenerateWebSdk };
+        var overwrite = new CheckBox { Content = text.OverwriteWebSdk, IsVisible = false };
+        LakonaWebSdkPlan? plan = null;
+        void Preview()
+        {
+            plan = null;
+            run.IsEnabled = overwrite.IsVisible = false;
+            overwrite.IsChecked = false;
+            var name = names.Length > 1 && selection.SelectedIndex == 0
+                ? null : selection.SelectedItem as string ?? names[0];
+            try
+            {
+                plan = generator.Plan(project.Path, name);
+                var paths = plan.Targets.Select(Path.GetFileName)
+                    .Select(n => $"{n}/lakona.js   ·   {n}/lakona.d.ts");
+                var issues = plan.Unconfirmed.Concat(plan.Conflicts).ToArray();
+                summary.Text = string.Join(Environment.NewLine, paths.Concat(
+                    issues.Length == 0 ? [] : issues.Prepend(text.ReviewWebSdk)));
+                overwrite.IsVisible = name != null && plan.Conflicts.Count > 0;
+                run.IsEnabled = issues.Length == 0;
+            }
+            catch (Exception ex)
+            {
+                summary.Text = text.WebSdkFailed + Environment.NewLine + ex.Message;
+            }
+        }
+        overwrite.IsCheckedChanged += (_, _) => run.IsEnabled = overwrite.IsVisible && overwrite.IsChecked == true;
+        selection.SelectionChanged += (_, _) => Preview();
+        Preview();
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right,
@@ -48,7 +75,7 @@ public sealed partial class MainWindow
                 Children =
                 {
                     actions,
-                    new ScrollViewer { Content = new StackPanel { Spacing = 14, Children = { selection, summary } } }
+                    new ScrollViewer { Content = new StackPanel { Spacing = 14, Children = { selection, summary, overwrite } } }
                 }
             }
         };
@@ -62,16 +89,18 @@ public sealed partial class MainWindow
         };
         run.Click += async (_, _) =>
         {
+            if (plan == null || !run.IsEnabled || running) return;
             running = true;
-            run.IsEnabled = selection.IsEnabled = false;
+            run.IsEnabled = selection.IsEnabled = overwrite.IsEnabled = false;
             summary.Text = text.GeneratingWebSdk;
             try
             {
-                var paths = await new LakonaWebSdkGenerator().GenerateAsync(project.Path, SelectedName(),
+                var paths = await generator.ExecuteAsync(plan, overwrite.IsChecked == true,
                     EnvironmentWorkflow.SdkExecutablePath, cancellation.Token);
                 running = false;
                 dialog.Close();
-                ShowFeedback($"{text.WebSdkGenerated} · {string.Join(", ", paths.Select(Path.GetFileName))}");
+                RefreshClientList(project);
+                ShowFeedback($"{text.WebSdkGenerated} · {string.Join(", ", paths.Select(Path.GetFileName))} {plan.CleanupNotice}");
             }
             catch (OperationCanceledException)
             {
@@ -81,11 +110,22 @@ public sealed partial class MainWindow
             catch (Exception ex)
             {
                 running = false;
-                run.IsEnabled = selection.IsEnabled = true;
-                summary.Text = text.WebSdkFailed + Environment.NewLine + ex.Message;
+                selection.IsEnabled = overwrite.IsEnabled = true;
+                Preview();
+                summary.Text = text.WebSdkFailed + Environment.NewLine + ex.Message + Environment.NewLine + summary.Text;
             }
         };
         await dialog.ShowDialog(this);
+    }
+
+    private void RefreshClientList(ProjectListItem project)
+    {
+        var refreshed = ProjectListItem.FromInspection(inspector.Inspect(project.Path),
+            EnvironmentWorkflow.InstalledApplications, Localization, ServerEditorSelection.SelectedEditor,
+            project.LastOpenedAtUtc, project.AddedAtUtc);
+        refreshed.LastClientName = project.LastClientName;
+        projectBrowser.AddOrReplace(refreshed);
+        UpdateExperience();
     }
 
     private async void AddClient_Click(object? sender, RoutedEventArgs e)
@@ -246,12 +286,7 @@ public sealed partial class MainWindow
                 await adder.AddAsync(plan, cancellation.Token);
                 running = false;
                 dialog.Close();
-                var refreshed = ProjectListItem.FromInspection(inspector.Inspect(project.Path),
-                    EnvironmentWorkflow.InstalledApplications, Localization, ServerEditorSelection.SelectedEditor,
-                    project.LastOpenedAtUtc, project.AddedAtUtc);
-                refreshed.LastClientName = project.LastClientName;
-                projectBrowser.AddOrReplace(refreshed);
-                UpdateExperience();
+                RefreshClientList(project);
                 ShowFeedback(TrySaveUserSettings() ?? $"{text.ClientAdded} · {name.Text} {plan.Notice}");
             }
             catch (OperationCanceledException)

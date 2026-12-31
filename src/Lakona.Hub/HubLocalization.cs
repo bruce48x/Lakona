@@ -167,6 +167,8 @@ public sealed class HubText
     public string OpenClient => L("打开客户端", "開啟用戶端", "Open client");
     public string GenerateWebSdk => L("重新生成 Web SDK", "重新產生 Web SDK", "Regenerate Web SDK");
     public string ReviewProjectGit => L("请在已有工程中检查 Git 并完成初始化或提交", "請在現有專案中檢查 Git 並完成初始化或提交", "Review Git in the existing project and finish setup or commit");
+    public string ReviewWebSdk => L("请单独选择并检查以下目录或文件", "請單獨選擇並檢查以下目錄或檔案", "Select one client and review these paths");
+    public string OverwriteWebSdk => L("允许覆盖上面列出的已有 SDK 文件", "允許覆寫上面列出的現有 SDK 檔案", "Allow replacing the listed SDK files");
     public string GeneratingWebSdk => L("正在从 Shared 生成 Web SDK…", "正在從 Shared 產生 Web SDK…", "Generating Web SDK from Shared…");
     public string WebSdkFailed => L("生成 Web SDK 失败，请检查 .NET SDK、依赖和 Shared 编译错误。", "產生 Web SDK 失敗，請檢查 .NET SDK、相依套件與 Shared 編譯錯誤。", "Web SDK generation failed. Check the .NET SDK, package restore and Shared build errors.");
     public string WebSdkGenerated => L("已生成 Web SDK", "已產生 Web SDK", "Generated Web SDK");

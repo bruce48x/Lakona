@@ -127,8 +127,62 @@ public sealed class HubWindowBehaviorTests
             Assert.True(File.Exists(Path.Combine(target, "Client.csproj")));
             Assert.Equal(2, Assert.Single(window.Projects).Clients.Count);
             Assert.Equal("<Project/>", File.ReadAllText(Path.Combine(root, "Client", "index.html")));
+            AssertWebPreviewScope(window, language, root);
         }
         finally { window.Close(); }
+    }
+
+    private static void AssertWebPreviewScope(MainWindow window, HubLocalization language, string root)
+    {
+        var bin = System.Security.SecurityElement.Escape(AppContext.BaseDirectory);
+        File.WriteAllText(Path.Combine(root, "NuGet.Config"), "<configuration><packageSources><clear/></packageSources></configuration>");
+        File.WriteAllText(Path.Combine(root, "Directory.Build.targets"), $$"""
+            <Project>
+              <ItemGroup>
+                <PackageReference Remove="@(PackageReference)" />
+                <CompilerVisibleProperty Include="LakonaProjectRole" />
+                <AssemblyMetadata Include="LakonaProjectRole" Value="$(LakonaProjectRole)" />
+                <Analyzer Include="{{bin}}Lakona.Game.Web.dll" Condition="'$(LakonaProjectRole)' == 'ServerApp'" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(root, "Shared", "Shared.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework>
+              <LakonaProjectRole>Shared</LakonaProjectRole></PropertyGroup></Project>
+            """);
+        void AddSite(string name)
+        {
+            var path = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+            File.WriteAllText(Path.Combine(path, "index.html"), "<meta name=\"lakona-client\" content=\"web\">");
+        }
+
+        AddSite("Client");
+        AddSite("ClientB");
+        Dispatcher.UIThread.RunJobs();
+        var more = window.GetVisualDescendants().OfType<Button>()
+            .First(b => b.Classes.Contains("project-more") && b.IsEffectivelyVisible);
+        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        var generate = Assert.Single(more.ContextMenu!.Items.OfType<MenuItem>(), item => Equals(item.Header, language.Text.GenerateWebSdk));
+        generate.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        var preview = Assert.Single(window.OwnedWindows);
+        var summary = Assert.Single(preview.GetLogicalDescendants().OfType<SelectableTextBlock>());
+        Assert.Contains("ClientB/lakona.js", summary.Text);
+        AddSite("ClientC");
+        var run = Assert.Single(preview.GetLogicalDescendants().OfType<Button>(), b => Equals(b.Content, language.Text.GenerateWebSdk));
+        run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var deadline = DateTime.UtcNow.AddMinutes(1);
+        while (preview.IsVisible && !run.IsEnabled && DateTime.UtcNow < deadline)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert.False(preview.IsVisible, summary.Text);
+        Assert.True(File.Exists(Path.Combine(root, "Client", "lakona.js")));
+        Assert.True(File.Exists(Path.Combine(root, "ClientB", "lakona.d.ts")));
+        Assert.Single(Directory.GetFiles(Path.Combine(root, "ClientC")));
+        Assert.Equal(4, Assert.Single(window.Projects).Clients.Count);
     }
 
     private static void AssertCreationFailure(MainWindow window, string directory)

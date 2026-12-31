@@ -66,10 +66,12 @@ Keep handwritten code in separate files. A failed compilation leaves
 existing SDK files intact. Use the command after cloning a project,
 because the generated files are ignored by Git.
 
+Hub runs the folders shown in its preview. New folders appear on refresh.
 Bulk generation requires the Web template marker, the original SDK import,
 or an intact generated file. Each file has its own generation checksum.
 For local edits and older unsigned SDKs, keep a copy of your work and
-review the folder. Run `lakona-tool client generate --name Browser --overwrite`.
+review the folder. Select that single folder and confirm replacement in
+Hub, or run `lakona-tool client generate --name Browser --overwrite`.
 Omit `--overwrite` to create missing files without replacing unknown files.
 Update `Lakona.Game.Web` in the host so preview uses the same checks.
 
