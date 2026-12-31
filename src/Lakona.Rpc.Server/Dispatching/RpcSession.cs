@@ -41,10 +41,10 @@ namespace Lakona.Rpc.Server
         private SessionRun _run = new();
         internal RpcNotificationWrites NotificationWrites => _run.Notifications;
         private Task? _loop;
-        private int _disposed;
+        private Task? _disposal;
         private int _started;
         private int _terminated;
-        private int _transportDisposed;
+        private Task? _transportDisposal;
         private Exception? _disconnectReason;
 
         /// <summary>
@@ -708,7 +708,9 @@ namespace Lakona.Rpc.Server
             Interlocked.Exchange(ref _terminated, 1);
             // Signal cancellation immediately; a handler's cancellation callback must not
             // delay closing the transport and waking the remote caller.
-            var cancellation = _run.Cancellation.CancelAsync();
+            Task cancellation;
+            try { cancellation = _run.Cancellation.CancelAsync(); }
+            catch (ObjectDisposedException) { cancellation = Task.CompletedTask; }
             try
             {
                 await DisposeOwnedTransportIfNeededAsync().ConfigureAwait(false);
@@ -755,33 +757,61 @@ namespace Lakona.Rpc.Server
         /// <summary>
         ///     Stops the session and disposes owned resources.
         /// </summary>
-        public async ValueTask DisposeAsync()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                return;
+        public ValueTask DisposeAsync() => JoinDisposal(ref _disposal, DisposeCoreAsync);
 
-            await StopAsync().ConfigureAwait(false);
-            await DisposeOwnedTransportIfNeededAsync().ConfigureAwait(false);
-            _requestConcurrencyGate.Dispose();
-            _requestBudget.Dispose();
-            _connection.Dispose();
-            _run.Dispose();
+        private async ValueTask DisposeCoreAsync()
+        {
+            try
+            {
+                await StopAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                try
+                {
+                    await DisposeOwnedTransportIfNeededAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _requestConcurrencyGate.Dispose();
+                    _requestBudget.Dispose();
+                    _connection.Dispose();
+                    _run.Dispose();
+                }
+            }
         }
 
-        private async ValueTask DisposeOwnedTransportIfNeededAsync()
+        private ValueTask DisposeOwnedTransportIfNeededAsync() =>
+            _ownsTransport ? JoinDisposal(ref _transportDisposal, _transport.DisposeAsync) : default;
+
+        // Publish completion before invoking external code, including its synchronous
+        // prefix. Abort must be able to start transport disposal while StopAsync drains.
+        private static ValueTask JoinDisposal(ref Task? slot, Func<ValueTask> release)
         {
-            if (!_ownsTransport)
-                return;
+            if (Volatile.Read(ref slot) is { } existing)
+                return new(existing);
 
-            if (Interlocked.Exchange(ref _transportDisposed, 1) != 0)
-                return;
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (Interlocked.CompareExchange(ref slot, completion.Task, null) is { } concurrent)
+                return new(concurrent);
 
-            await _transport.DisposeAsync().ConfigureAwait(false);
+            _ = CompleteAsync(completion, release);
+            return new(completion.Task);
+
+            static async Task CompleteAsync(TaskCompletionSource completion, Func<ValueTask> release)
+            {
+                try
+                {
+                    await release().ConfigureAwait(false);
+                    completion.SetResult();
+                }
+                catch (Exception error) { completion.SetException(error); }
+            }
         }
 
         private void ThrowIfDisposed()
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposal) is not null)
                 throw new ObjectDisposedException(nameof(RpcSession));
         }
 

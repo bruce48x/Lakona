@@ -9,6 +9,78 @@ namespace Lakona.Rpc.Tests;
 public sealed class RpcServerCancellationTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Abort_and_disposal_share_the_actual_transport_result(bool abortFirst, bool fails)
+    {
+        var release = Signal();
+        var error = fails ? new IOException("Injected transport disposal failure.") : null;
+        var transport = new RequestTransport { ReleaseDispose = release, DisposeError = error };
+        var session = TestRpcSession.Create(transport, new JsonRpcSerializer(), ownsTransport: true);
+        var first = (abortFirst ? session.AbortTransportAsync() : session.DisposeAsync()).AsTask();
+        Task second;
+        Task repeated;
+        try
+        {
+            await transport.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            second = (abortFirst ? session.DisposeAsync() : session.AbortTransportAsync()).AsTask();
+            repeated = session.DisposeAsync().AsTask();
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+            Assert.False(repeated.IsCompleted);
+            Assert.Equal(1, transport.DisposeCount);
+        }
+        finally { release.TrySetResult(); }
+
+        foreach (var completion in new[] { first, second, repeated, session.DisposeAsync().AsTask(), session.AbortTransportAsync().AsTask() })
+            Assert.Same(error, await Record.ExceptionAsync(() => completion.WaitAsync(TimeSpan.FromSeconds(5))));
+        Assert.True(transport.DisposeExited.Task.IsCompleted);
+        Assert.Equal(1, transport.DisposeCount);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Aborted_session_keeps_its_lease_until_delayed_transport_disposal_exits(bool synchronous, bool fails)
+    {
+        await using var fixture = new Fixture(1, false, false, TimeSpan.FromMilliseconds(250));
+        await fixture.StartedAsync();
+        var transport = fixture.Transports.Single();
+        var lease = fixture.Leases.Single();
+        var release = transport.ReleaseDispose = Signal();
+        transport.BlockBeforeAwait = synchronous;
+        if (fails) transport.DisposeError = new IOException("Injected late disposal failure.");
+        var disposedAtRelease = false;
+        var releasesAtDisconnect = 0;
+        lease.OnRelease = () => disposedAtRelease = transport.DisposeExited.Task.IsCompleted;
+        fixture.OnDisconnect = _ => releasesAtDisconnect = lease.DisposeCount;
+        try
+        {
+            await fixture.TriggerStopAsync(false).WaitAsync(TimeSpan.FromSeconds(5));
+            await transport.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            fixture.ReleaseHandlers();
+            await fixture.Services.Single().Released.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var timeout = await Assert.ThrowsAsync<RpcServerShutdownTimeoutException>(
+                () => fixture.Run.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(1, timeout.ActiveSessionCount);
+            Assert.False(transport.DisposeExited.Task.IsCompleted);
+            Assert.Equal(0, lease.DisposeCount);
+            Assert.Equal(0, fixture.DisconnectedCount);
+        }
+        finally { release.TrySetResult(); }
+
+        await fixture.AllDisconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Logs.LateCleanup.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(disposedAtRelease);
+        Assert.Equal(1, releasesAtDisconnect);
+        fixture.AssertReleasedOnce();
+        if (transport.DisposeError is { } error) Assert.Contains(error, fixture.Logs.Errors);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Peer_disconnect_with_throwing_callback_drains_before_releasing_admission(bool receiveFails)
@@ -275,6 +347,7 @@ public sealed class RpcServerCancellationTests
         public int CallbackCount;
         public int DisposeCount;
         public bool DisposedWhileRunning;
+        public TaskCompletionSource Released { get; } = Signal();
         public Exception Error { get; } = new InvalidOperationException("Injected cancellation callback failure.");
         public TaskCompletionSource Started { get; } = Signal();
         public TaskCompletionSource CallbackEntered { get; } = Signal();
@@ -305,6 +378,7 @@ public sealed class RpcServerCancellationTests
         {
             DisposedWhileRunning = Volatile.Read(ref _running) != 0;
             Interlocked.Increment(ref DisposeCount);
+            Released.TrySetResult();
             return default;
         }
     }
@@ -342,6 +416,10 @@ public sealed class RpcServerCancellationTests
         private int _reads;
         public int DisposeCount;
         public TaskCompletionSource Disposed { get; } = Signal();
+        public TaskCompletionSource DisposeExited { get; } = Signal();
+        public TaskCompletionSource? ReleaseDispose { get; set; }
+        public bool BlockBeforeAwait { get; set; }
+        public Exception? DisposeError { get; set; }
         public TaskCompletionSource RequestSent { get; } = Signal();
         private readonly TaskCompletionSource _peerClosed = Signal();
         public bool IsConnected => Volatile.Read(ref DisposeCount) == 0;
@@ -361,12 +439,18 @@ public sealed class RpcServerCancellationTests
             await _peerClosed.Task.WaitAsync(ct);
             return TransportFrame.Empty;
         }
-        public ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
             Interlocked.Increment(ref DisposeCount);
             ClosePeer();
             Disposed.TrySetResult();
-            return default;
+            try
+            {
+                if (BlockBeforeAwait) ReleaseDispose?.Task.GetAwaiter().GetResult();
+                else if (ReleaseDispose is not null) await ReleaseDispose.Task;
+                if (DisposeError is not null) throw DisposeError;
+            }
+            finally { DisposeExited.TrySetResult(); }
         }
     }
 

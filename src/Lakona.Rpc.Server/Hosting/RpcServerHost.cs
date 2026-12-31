@@ -252,6 +252,9 @@ public sealed class RpcServerHost
 
     private async Task AbortSessionAsync(RpcSession session)
     {
+        // Even a transport blocking before its first await must not hold up other
+        // aborts or prevent the host from starting its bounded join.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
         {
             await session.AbortTransportAsync().ConfigureAwait(false);

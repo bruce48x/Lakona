@@ -235,6 +235,11 @@ and Session cleanup.
    the active set.
 2. If the deadline expires, the host aborts active transports to wake I/O.
    Waiting for those aborts has a separate window of the same duration.
+   A forced abort can begin transport disposal while requests drain. All
+   callers join that single disposal and observe its success or failure.
+   Even if the host has already returned, the Session keeps its admission
+   leases and active slot until disposal exits. A failure is logged and
+   cleanup continues without starting a second disposal.
    Shutdown reports `RpcServerShutdownTimeoutException`. When a listener
    failure already explains shutdown, the host preserves that failure and
    logs the additional cleanup error.
