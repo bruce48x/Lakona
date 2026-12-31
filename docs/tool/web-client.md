@@ -11,6 +11,7 @@ System.Text.Json fixes in .NET 10.0.16, use .NET 10.0.16 or a newer patched
 10.0 runtime on the host. For self-contained deployments, republish with
 the patched runtime. Updating the NuGet package alone does not update the
 shared runtime.
+
 Select Web in Hub or run these commands.
 
 ```sh
@@ -25,8 +26,9 @@ new folder. Both operations need a .NET 10 SDK and access to the packages
 required by Shared and Lakona.Game.Web. A local NuGet cache can satisfy
 these dependencies.
 
-The Web starter uses WebSocket and JSON. To use another payload format,
-supply a custom serializer and configure the matching server endpoint.
+The Web starter uses WebSocket with `web-json-v1`. A custom business
+payload format requires a [matching serializer](#standalone-rpc-and-extension-points)
+on the server and the client.
 
 Open http://127.0.0.1:20081/ in two tabs. Pick different callsigns and move
 with WASD or the arrow keys. The local preview serves the public Client
@@ -49,31 +51,46 @@ pages with a separate HTTP server. The original preview keeps serving
 its original directory. SDK generation also works without a Web listener.
 A compatible listener is required to connect.
 
+## Change the page or the game
+
+| What changed | How to try it locally |
+| --- | --- |
+| `index.html`, `style.css`, or `main.js` | Refresh the browser. |
+| A rule in `Server/Hotfix/` | [Rebuild Hotfix and signal the host](default-experience.md#change-a-rule-while-playing). |
+| Shared services, notifications, or DTOs | Implement new methods in `Server/Hotfix/`. Regenerate the SDK for editor completion. Restart with `lakona-tool run` and refresh the page to try the new contract. |
+| A fresh clone is missing `lakona.js` and `lakona.d.ts` | Regenerate the SDK or start the local Web project. Git ignores these files. |
+
+The App build embeds the client generated from Shared. At startup the
+local preview writes both files beside the page it serves. Building
+Shared alone leaves client folders untouched.
+
 ## Regenerate the Web SDK
 
-From the project root, regenerate all Web clients or choose one by folder name.
+From the project root, refresh every recognized Web client.
 
 ```sh
 lakona-tool client generate
-lakona-tool client generate --name Browser
 ```
 
-In Hub, choose **More → Regenerate Web SDK** and select all Web clients
-or one folder. The generator builds Shared and a temporary exporter once
-for the selected clients. It does not build or start Server.App. It
-updates only `lakona.js` and `lakona.d.ts` in the selected Web folders.
-Keep handwritten code in separate files. A failed compilation leaves
-existing SDK files intact. Use the command after cloning a project,
-because the generated files are ignored by Git.
+To update just the starter folder, run `lakona-tool client generate --name Client`.
+For an added folder such as `Browser/`, use `--name Browser`. In Hub,
+choose **More → Regenerate Web SDK** and select all Web clients or one
+folder.
+
+The command builds Shared and a temporary exporter once for the selected
+clients. It neither builds nor starts Server.App, so the server can keep
+running. A failed compilation leaves existing files intact.
+Keep handwritten code separate from `lakona.js` and `lakona.d.ts`.
 
 Hub runs the folders shown in its preview. New folders appear on refresh.
 Bulk generation requires the Web template marker, the original SDK import,
 or an intact generated file. Each file has its own generation checksum.
-For local edits and older unsigned SDKs, keep a copy of your work and
-review the folder. Select that single folder and confirm replacement in
-Hub, or run `lakona-tool client generate --name Browser --overwrite`.
-Omit `--overwrite` to create missing files without replacing unknown files.
-Update `Lakona.Game.Web` in the host so preview uses the same checks.
+If the preview finds edited or older unsigned SDK files, generation stops
+before writing any changes. Back up local work and review the folder.
+Select a single folder and confirm replacement in Hub, or run
+`lakona-tool client generate --name Browser --overwrite`. The CLI requires
+`--name` for `--overwrite`. Update `Lakona.Game.Web` in the host so the
+local preview uses the same checks.
 
 Generation rechecks ordinary Shared C# sources and local project, props
 and targets files before publication. After changing linked files or
@@ -81,16 +98,12 @@ external build inputs, run generation again. Direct exports roll back
 the file pair together on failure. For static hosting, publish a fresh
 directory and switch traffic after both files are ready.
 
-## Change a contract
+## Connect, log in, and receive snapshots
 
-Edit the C# service, notification and DTO definitions in Shared. Implement
-new service methods in Server/Hotfix. Use `lakona-tool client generate`
-for immediate editor completion. Restart with `lakona-tool run` to apply
-contract changes on the server and refresh the page. The App compilation embeds the current client. Local App
-startup writes `Client/lakona.js` and `Client/lakona.d.ts` next to the
-handwritten page. Both are ignored by Git. Editing HTML, CSS or main.js
-only requires a refresh. A Hotfix-only rule change uses the normal Hotfix
-reload path. Building Shared alone does not write files to Client.
+Register the notification handlers before connecting. The starter uses
+`LakonaGameClient` for the Game handshake, session establishment, heartbeat,
+and recovery on the same endpoint. The generated API follows the service
+and method names in Shared.
 
 ```js
 import { LakonaGameClient } from "./lakona.js"
@@ -119,23 +132,31 @@ if (reply.Success) {
 }
 ```
 
-Register callbacks before connecting. A login rejection can be a successful
-RPC returning a negative business result. A framework RPC error rejects the
-Promise with an exported `RpcError` carrying a numeric `status`. The client
-never automatically resends a business call. It handles Game hello, session
-establishment, heartbeat, and recovery of a ticketed session on the same
-endpoint. ConnectionState, IsConnected and the onStateChanged callback
-describe the connection separately from login. A terminal Disconnected
-state requires a new client and authoritative game state. Call
-`await client.DisposeAsync()` when leaving the game. The default connection
-deadline includes hello. Each RPC has its own request timeout. Both
-`ConnectAsync` and generated methods accept per-call `timeoutMs` and an
-`AbortSignal`. Aborting stops the local wait. A request already sent can
-still execute on the server.
+### Connection and call outcomes
 
-Notifications run in wire order. For a response followed by a notification,
-the first continuation of a direct `await` runs before the next notification.
-The dispatcher can receive another response while a handler awaits a nested RPC.
+- `ConnectionState`, `IsConnected`, and `onStateChanged` describe the
+  connection. A successful `ConnectAsync` completes Game hello. Login
+  still has to succeed.
+- A rejected login can be a successful RPC with `reply.Success` set to
+  `false`. An RPC error response rejects the Promise with an exported
+  `RpcError` carrying a numeric `status`. See the [RPC status model](../rpc/status-error-model.md).
+- The default connection deadline is 8 seconds including hello. Calls
+  default to 15 seconds each. `ConnectAsync` and generated methods accept
+  `timeoutMs` and an `AbortSignal` via `signal`. Aborting stops the local
+  wait. A sent request may still execute. The client never automatically
+  resends a business call.
+- A terminal `Disconnected` state requires a new client and fresh
+  authoritative game state. Call `await client.DisposeAsync()` when
+  leaving the game.
+
+### Callback ordering
+
+The dispatcher starts notification handlers in wire order. It does not
+wait for the Promise returned by a handler. A later handler can finish
+first and a nested RPC can receive its response. If a response precedes
+a notification, the first continuation of a direct `await` on that RPC
+runs before the notification handler starts.
+
 Supply `{ Game: { OnWorldUpdated(world) { /* ... */ } } }` to scope a handler.
 Unique method names also work at the top level. If service names collide,
 use the generated `"Group.Service"` key in `Callbacks`. Missing handlers
@@ -157,11 +178,18 @@ diagnosis. `StateLost` and `Terminated` drop them. A termination notice
 includes the reason, message, UTC timestamp and precise tick string when
 supplied. `ConnectionFailed` includes a failure kind and message.
 
+### Reliable receipt and cursor storage
+
 Reliable pushes are opt-in on the endpoint. `ReliablePushEnabled` reflects
-hello negotiation. The browser drops duplicates and requests a state refresh
-on a sequence gap. Receipt advances the cursor even if the handler fails.
-There is no per-push ACK. By default the cursor lives in memory. To keep it
-elsewhere, pass a `cursorStore` in the first constructor argument.
+hello negotiation. The browser drops duplicates. A sequence gap ends the
+connection with `Snapshot.Phase` set to `RefreshRequired`. Fetch authoritative
+state through your application's recovery flow. The client does not fill
+the gap automatically.
+
+Receipt advances the cursor before the handler runs, even if the handler
+then fails. There is no per-push ACK. By default the cursor lives in
+memory. To keep it elsewhere, pass a `cursorStore` in the first constructor
+argument.
 
 ```js
 const cursorStore = {
@@ -290,7 +318,7 @@ custom host. The Web starter already does it for local runs.
 
 For a separate deployment, run the built Web App's export mode with a
 destination path. It writes the module and its declarations and exits without
-opening listeners. For example, from the project root after a Release build:
+opening listeners. After a Release build, run this from the project root.
 
 ```sh
 dotnet Server/App/bin/Release/net10.0/Server.App.dll --export-web Client
