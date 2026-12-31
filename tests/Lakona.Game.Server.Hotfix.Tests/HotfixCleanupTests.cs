@@ -97,6 +97,127 @@ public sealed class HotfixCleanupTests
         }
     }
 
+    [Theory]
+    [InlineData("success", false)]
+    [InlineData("reject", false)]
+    [InlineData("cancel", false)]
+    [InlineData("success", true)]
+    [InlineData("reject", true)]
+    [InlineData("cancel", true)]
+    [InlineData("cancel-during-drain", false)]
+    public async Task Standalone_validation_protects_leases_until_the_last_user_finishes(
+        string outcome, bool cleanupFails)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var directory = Directory.CreateTempSubdirectory("lakona-validation-");
+        var observer = new ValidationLeaseObserver(outcome);
+        var manager = new HotfixManager(new CurrentDirectoryHotfixAssemblySource(directory.FullName, "Hotfix.dll"),
+            participants: [observer]);
+        var initial = manager.Current;
+        var deadline = TimeSpan.FromSeconds(5);
+        try
+        {
+            Emit(directory.FullName, false, true, cleanupFails);
+            var validation = manager.ValidateAsync(cancellation.Token).AsTask();
+            var (first, last) = await observer.Acquired.Task.WaitAsync(deadline, ct);
+            var candidate = first.Snapshot;
+            var services = candidate.Services;
+            try
+            {
+                await WaitForClosedAdmissionAsync(candidate, ct).WaitAsync(deadline, ct);
+                if (outcome == "cancel-during-drain") cancellation.Cancel();
+                Assert.False(validation.IsCompleted);
+                Assert.Equal(0, observer.Unloads);
+                Assert.Same(initial, manager.Current);
+                Assert.False(File.Exists(Path.Combine(directory.FullName, "disposals.txt")));
+                first.Dispose();
+                Assert.False(validation.IsCompleted);
+                Assert.Same(candidate, last.Snapshot);
+                Assert.NotNull(last.Services.GetService(typeof(IServiceProvider)));
+                Assert.Equal(0, observer.Unloads);
+            }
+            finally
+            {
+                first.Dispose();
+                last.Dispose();
+            }
+
+            if (outcome.StartsWith("cancel", StringComparison.Ordinal))
+            {
+                if (cleanupFails)
+                {
+                    var error = await Assert.ThrowsAsync<AggregateException>(() => validation.WaitAsync(deadline, ct));
+                    Assert.Contains(error.InnerExceptions, e => e is OperationCanceledException);
+                    Assert.Contains(error.InnerExceptions, e => e.Message.Contains("CLEANUP_FAILURE"));
+                }
+                else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => validation.WaitAsync(deadline, ct));
+            }
+            else
+            {
+                var result = await validation.WaitAsync(deadline, ct);
+                Assert.Equal(outcome == "success" && !cleanupFails, result.Succeeded);
+                if (outcome == "reject") Assert.Contains("validation rejected", result.Diagnostics);
+                if (cleanupFails) Assert.Contains(result.Diagnostics, text => text.Contains("CLEANUP_FAILURE"));
+            }
+            Assert.Same(initial, manager.Current);
+            Assert.Equal(1, observer.Unloads);
+            Assert.Throws<ObjectDisposedException>(() => candidate.AcquireLease());
+            Assert.Throws<ObjectDisposedException>(() => services.GetService(typeof(IServiceProvider)));
+            Assert.Single(await File.ReadAllLinesAsync(Path.Combine(directory.FullName, "disposals.txt"), ct));
+        }
+        finally
+        {
+            // A timeout racing the callback must also release both test leases.
+            if (!observer.Acquired.TrySetCanceled(ct))
+            {
+                var held = await observer.Acquired.Task;
+                held.Item1.Dispose();
+                held.Item2.Dispose();
+            }
+            await manager.DisposeAsync();
+            directory.Delete(recursive: true);
+        }
+
+        static async Task WaitForClosedAdmissionAsync(HotfixRuntimeSnapshot candidate, CancellationToken token)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            while (true)
+            {
+                try { candidate.AcquireLease().Dispose(); }
+                catch (ObjectDisposedException) { return; }
+                await Task.Delay(1, timeout.Token);
+            }
+        }
+    }
+
+    private sealed class ValidationLeaseObserver(string outcome) : IHotfixRuntimePublicationParticipant
+    {
+        internal readonly TaskCompletionSource<(HotfixRuntimeSnapshotLease, HotfixRuntimeSnapshotLease)> Acquired =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Unloads;
+
+        public async ValueTask ValidateAsync(HotfixRuntimeSnapshot previous, HotfixRuntimeSnapshot candidate,
+            CancellationToken cancellationToken)
+        {
+            candidate.LoadContext!.Unloading += _ => Interlocked.Increment(ref Unloads);
+            var held = await Task.Run(
+                () => (candidate.AcquireLease(), candidate.AcquireLease()), cancellationToken);
+            if (!Acquired.TrySetResult(held))
+            {
+                held.Item1.Dispose();
+                held.Item2.Dispose();
+            }
+            if (outcome == "reject") throw new InvalidOperationException("validation rejected");
+            if (outcome == "cancel") throw new OperationCanceledException(cancellationToken);
+        }
+
+        public ValueTask<IHotfixRuntimePublicationTransaction> PrepareAsync(
+            HotfixRuntimeSnapshot previous, HotfixRuntimeSnapshot candidate, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Standalone validation cannot prepare a publication.");
+    }
+
     [Fact]
     public async Task Cancellation_keeps_cancellation_and_cleanup_failure_and_unloads_context()
     {
@@ -348,7 +469,9 @@ public sealed class HotfixCleanupTests
     private static void Emit(string directory, bool constructorFails, bool asyncDispose, bool cleanupFails, bool secondModule = false)
     {
         var path = Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(Path.Combine(directory, "disposals.txt"), true);
-        var cleanup = cleanupFails ? $"File.AppendAllText({path}, GetType().Name + \"\\n\"); throw new {(asyncDispose ? "ArgumentException" : "InvalidOperationException")}(\"CLEANUP_FAILURE\");" : "";
+        var cleanup = $"File.AppendAllText({path}, GetType().Name + \"\\n\");";
+        if (cleanupFails)
+            cleanup += $" throw new {(asyncDispose ? "ArgumentException" : "InvalidOperationException")}(\"CLEANUP_FAILURE\");";
         var dispose = asyncDispose ? $"public async ValueTask DisposeAsync() {{ await Task.Yield(); {cleanup} }}" : $"public void Dispose() {{ {cleanup} }}";
         var source = $$"""
             using System;

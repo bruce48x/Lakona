@@ -185,6 +185,7 @@ public sealed partial class HotfixManager
         var dependencyWarnings = new List<string>();
         async ValueTask CleanupCandidateAsync()
         {
+            if (candidate is not null) return;
             var tableToDispose = pendingTable;
             var providerToDispose = hotfixProvider;
             var contextToUnload = pendingContext;
@@ -245,31 +246,6 @@ public sealed partial class HotfixManager
                 null,
                 actorHosts);
 
-            if (!publish)
-            {
-                var candidateRuntime = new HotfixRuntimeSnapshot(
-                    new HotfixServiceInvoker(table),
-                    hotfixProvider,
-                    table,
-                    hotfixProvider,
-                    assembly,
-                    pendingContext,
-                    resolved.Version,
-                    resolved.AssemblyPath,
-                    ownsRuntimeResources: false,
-                    onRetired: null,
-                    actorStartups: scan.ActorStartups,
-                    actorPlacements: scan.ActorPlacements);
-                await ValidatePublicationCandidateAsync(
-                    candidateRuntime,
-                    cancellationToken).ConfigureAwait(false);
-                await CleanupCandidateAsync().ConfigureAwait(false);
-                if (cleanupFailures.Count != 0)
-                    throw new InvalidOperationException("Hotfix candidate validation cleanup failed; inspect cleanup diagnostics and fix Dispose/DisposeAsync before retrying.");
-                var status = dependencyWarnings.Count == 0 ? HotfixReloadStatus.Succeeded : HotfixReloadStatus.SucceededWithWarnings;
-                return new HotfixReloadResult(status, snapshot.WithReloadStatus(status), resolved.Version, resolved.AssemblyPath, dependencyWarnings);
-            }
-
             candidate = new HotfixRuntimeSnapshot(
                 new HotfixServiceInvoker(table),
                 hotfixProvider,
@@ -283,10 +259,29 @@ public sealed partial class HotfixManager
                 onRetired: null,
                 actorStartups: scan.ActorStartups,
                 actorPlacements: scan.ActorPlacements);
+            // Both validation and publication hand the same lease-owning
+            // runtime to participants. Only it can release these resources.
             pendingTable = null;
-            // Ownership transfers to the runtime before publication, including its failure paths.
             hotfixProvider = null;
             pendingContext = null;
+            if (!publish)
+            {
+                try
+                {
+                    await ValidatePublicationCandidateAsync(candidate, cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+                finally
+                {
+                    cleanupFailures.AddRange(await RetireCandidateAsync(candidate).ConfigureAwait(false));
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (cleanupFailures.Count != 0)
+                    throw new InvalidOperationException("Hotfix candidate validation cleanup failed; inspect cleanup diagnostics and fix Dispose/DisposeAsync before retrying.");
+                var status = dependencyWarnings.Count == 0 ? HotfixReloadStatus.Succeeded : HotfixReloadStatus.SucceededWithWarnings;
+                return new HotfixReloadResult(status, snapshot.WithReloadStatus(status), resolved.Version, resolved.AssemblyPath, dependencyWarnings);
+            }
+
             return await PublishCandidateAsync(
                 candidate,
                 snapshot,

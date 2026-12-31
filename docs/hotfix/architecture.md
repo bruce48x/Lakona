@@ -112,6 +112,15 @@ commit, reverse-order disposal, retirement and component stop still run.
 If a custom exception throws while formatting its message, the diagnostic
 uses the exception type and records that the message was unavailable.
 
+Standalone validation retires its candidate after the participant callbacks
+finish, including rejection and cancellation. Retirement closes new root
+leases and waits for existing leases before disposing services or unloading
+the assembly. Release a candidate lease inside the callback or in work that
+finishes independently. A participant that waits for validation to return
+or for another reload before releasing a lease would block validation.
+Extensions that retained leases until the caller received its validation
+result must change that lifetime before upgrading.
+
 Candidate cleanup attempts the dispatch table, generation service provider,
 and load-context unload independently. Table-owned modules are disposed in
 reverse activation order even when an earlier disposal throws. Validation

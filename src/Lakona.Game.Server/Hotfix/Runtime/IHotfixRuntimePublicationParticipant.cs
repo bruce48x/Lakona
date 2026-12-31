@@ -2,6 +2,12 @@ namespace Lakona.Game.Server.Hotfix;
 
 public interface IHotfixRuntimePublicationParticipant
 {
+    /// <summary>Checks the candidate before publication or during standalone validation.</summary>
+    /// <remarks>
+    /// Release candidate leases within the callback or via independently completing work.
+    /// Standalone validation closes admission and waits for those leases before returning.
+    /// Never wait for the manager operation or a subsequent reload to release one.
+    /// </remarks>
     ValueTask ValidateAsync(
         HotfixRuntimeSnapshot previous,
         HotfixRuntimeSnapshot candidate,
