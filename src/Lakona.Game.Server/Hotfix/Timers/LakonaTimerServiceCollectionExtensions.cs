@@ -26,7 +26,8 @@ internal static class LakonaTimerServiceCollectionExtensions
             provider.GetRequiredService<TimeProvider>(),
             provider.GetRequiredService<LakonaTimerOptions>(),
             provider.GetService<ILakonaTimerSchedulerObserver>(),
-            provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<LakonaTimerScheduler>>()));
+            provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<LakonaTimerScheduler>>(),
+            provider.GetService<IHostApplicationLifetime>()));
         services.TryAddSingleton<ILakonaTimerBackend>(provider =>
             new LakonaTimerBackend(provider.GetRequiredService<LakonaTimerScheduler>()));
         if (!services.Any(static descriptor =>

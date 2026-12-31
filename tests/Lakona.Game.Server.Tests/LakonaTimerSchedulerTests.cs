@@ -6,6 +6,7 @@ using Lakona.Game.Server.Hotfix.Timers;
 using Lakona.Game.Server.Hotfix.Dispatch;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -20,7 +21,7 @@ internal static class TimerTestCollectionNames
 }
 
 [Collection(TimerTestCollectionNames.TimerRuntime)]
-public sealed class LakonaTimerSchedulerTests : IDisposable
+public sealed partial class LakonaTimerSchedulerTests : IDisposable
 {
     public LakonaTimerSchedulerTests()
     {
@@ -887,10 +888,12 @@ public sealed class LakonaTimerSchedulerTests : IDisposable
         public IHotfixRuntimeAccessor RuntimeAccessor => runtimeAccessor;
 
         public static SchedulerFixture Create(
-            ManualTimeProvider time,
+            TimeProvider time,
             LakonaTimerOptions? options = null,
             Func<HotfixRuntimeSnapshot, IHotfixRuntimeAccessor>? runtimeAccessorFactory = null,
-            RecordingTimerSchedulerObserver? observer = null)
+            RecordingTimerSchedulerObserver? observer = null,
+            IHostApplicationLifetime? lifetime = null,
+            ILogger<LakonaTimerScheduler>? logger = null)
         {
             observer ??= new RecordingTimerSchedulerObserver();
             var services = new ServiceCollection().BuildServiceProvider();
@@ -921,7 +924,8 @@ public sealed class LakonaTimerSchedulerTests : IDisposable
                 time,
                 options ?? new LakonaTimerOptions { DispatchQueueCapacity = 1024 },
                 observer,
-                NullLogger<LakonaTimerScheduler>.Instance);
+                logger ?? NullLogger<LakonaTimerScheduler>.Instance,
+                lifetime);
             var backend = new LakonaTimerBackend(scheduler);
             return new SchedulerFixture(services, runtimeAccessor, scheduler, backend, observer);
         }
@@ -967,8 +971,8 @@ public sealed class LakonaTimerSchedulerTests : IDisposable
 
         public async ValueTask DisposeAsync()
         {
-            await Scheduler.DisposeAsync().ConfigureAwait(false);
-            await services.DisposeAsync().ConfigureAwait(false);
+            try { await Scheduler.DisposeAsync().ConfigureAwait(false); }
+            finally { await services.DisposeAsync().ConfigureAwait(false); }
         }
     }
 

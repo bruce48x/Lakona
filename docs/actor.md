@@ -649,6 +649,11 @@ mailbox slot while waiting. Failed or canceled startup discards pending ticks,
 including when a new Actor later takes the same ID. Do not wait for a tick
 from inside the startup hook.
 
+A callback failure belongs to that execution. Failure of the scheduling or
+dispatch infrastructure closes registration, cancels further dispatch and
+requests host shutdown. Starting the failed scheduler again is rejected.
+Shutdown reports the original failure even if a logger or observer fails.
+
 Timer callbacks follow their owning Actor's `NodeRole`, using the same local
 role filter as ordinary methods and lifecycle hooks. Initial load and reload
 exclude non-local callbacks before Behavior activation and dependency checks;
