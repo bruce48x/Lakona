@@ -7,6 +7,31 @@ namespace Lakona.RepositoryGuards.Tests.GitHooks;
 
 public sealed partial class VersionGuardCommandTests
 {
+    [Fact]
+    public void A_zero_base_requires_a_proven_root_and_a_missing_base_never_means_no_change()
+    {
+        using var repository = CreateRepository();
+        var reader = repository.Reader;
+        var initial = repository.CommitTree();
+        var zero = new string('0', initial.Length);
+        Assert.Equal("all", ReleaseScope.Resolve(reader, zero, initial));
+        Assert.Throws<InvalidDataException>(() => ReleaseScope.Resolve(reader, "", initial));
+
+        repository.Stage("docs/note.md", "note");
+        var first = repository.CommitTree(initial);
+        repository.Stage("src/Lakona.Hub/feature.cs", "change");
+        var second = repository.CommitTree(initial);
+        var merge = repository.CommitTree(first, second);
+        Assert.Equal("none", ReleaseScope.Resolve(reader, second, merge));
+        Assert.Equal("all", ReleaseScope.Resolve(reader, first, merge));
+        Assert.Equal("all", ReleaseScope.Resolve(reader, initial, merge));
+        foreach (var unknown in new[] { "", zero, new string('1', merge.Length) })
+        {
+            var error = Assert.Throws<InvalidDataException>(() => ReleaseScope.Resolve(reader, unknown, merge));
+            Assert.Contains("base", error.Message);
+        }
+    }
+
     [Theory]
     [InlineData("src/Lakona.Hub/界面 [1].cs", "all")]
     [InlineData("src/Lakona.Tool/it's 中文.cs", "nuget")]

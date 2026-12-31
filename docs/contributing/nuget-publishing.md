@@ -10,6 +10,13 @@ when Hub release inputs changed.
 Lakona Hub must not regain an independent `push` trigger: a failed or skipped
 NuGet publication must prevent the Hub release for that commit.
 
+Automatic release selection compares the exact commits before and after the
+push, including both paths of a move. A zero base is valid only for a proven
+root commit in a complete checkout. An unknown range stops the job. Fetch the
+missing commits and retry, or review the complete changes before dispatching
+the intended release from `main`. A merge's first parent can omit earlier
+commits in the push.
+
 Any shippable library change under `src/**` that must reach NuGet must bump the
 affected package version before pushing. Publishing uses `--skip-duplicate`, so
 an unchanged published version can make CI succeed while silently skipping the

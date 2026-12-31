@@ -9,14 +9,34 @@ internal static class ReleaseScope
 {
     public static string Resolve(GitRepositoryReader repository, string before, string head)
     {
-        var range = GuardRange.Commits(before, head);
-        if (range.Mode != GuardMode.Commits)
-            throw new ArgumentException("Publishing requires two committed revisions.");
-
-        var baseline = repository.ReadCommit(repository.ResolveCommit(before));
-        var candidate = repository.ReadCommit(repository.ResolveCommit(head));
-        return Select(candidate.ChangedPathsFrom(baseline, repository), ProjectSystemReleaseInputs.Read(candidate));
+        var candidate = repository.ReadCommit(ResolveRevision(repository, head, "head"));
+        IEnumerable<string> changes;
+        if (before.Length == candidate.Name.Length && before.All(c => c == '0'))
+        {
+            // A missing parent in a shallow checkout is not proof of an initial commit.
+            if (repository.IsShallow || repository.FirstParent(candidate.Name) != null)
+                throw MissingRevision("base", before);
+            changes = candidate.Files!.Keys;
+        }
+        else
+        {
+            var baseline = repository.ReadCommit(ResolveRevision(repository, before, "base"));
+            changes = candidate.ChangedPathsFrom(baseline, repository);
+        }
+        return Select(changes, ProjectSystemReleaseInputs.Read(candidate));
     }
+
+    private static string ResolveRevision(GitRepositoryReader repository, string revision, string role)
+    {
+        if (revision.Length is not (40 or 64) || !revision.All(char.IsAsciiHexDigit))
+            throw MissingRevision(role, revision);
+        try { return repository.ResolveCommit(revision); }
+        catch (InvalidOperationException error) { throw MissingRevision(role, revision, error); }
+    }
+
+    private static InvalidDataException MissingRevision(string role, string revision, Exception? cause = null) =>
+        new($"Cannot resolve the push {role} '{revision}'. Fetch the full push range and retry, " +
+            "or review the changes before dispatching a release from main.", cause);
 
     internal static string Select(IEnumerable<string> paths, ProjectSystemReleaseInputs inputs)
     {

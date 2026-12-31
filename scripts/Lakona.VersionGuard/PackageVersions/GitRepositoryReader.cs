@@ -13,6 +13,8 @@ internal sealed class GitRepositoryReader(string root, IReadOnlyDictionary<strin
 
     public bool IsDirty => Run("status", "--porcelain", "--untracked-files=all").Length != 0;
 
+    public bool IsShallow => Run("rev-parse", "--is-shallow-repository").Trim() != "false";
+
     public string ResolveCommit(string revision) =>
         Run("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").Trim();
 
