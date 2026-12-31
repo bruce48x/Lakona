@@ -2345,6 +2345,7 @@ public sealed partial class DistributedActorDirectoryTests
         public ConcurrentQueue<int> MethodIds { get; } = [];
 
         public Action<ActorDirectoryReply>? EditReply { get; set; }
+        public Action<ActorDirectoryActivationSnapshotRequest, ActorDirectorySnapshotReply>? EditActivationPage { get; set; }
 
         public bool FailAcknowledge { get; init; }
 
@@ -2593,6 +2594,7 @@ public sealed partial class DistributedActorDirectoryTests
                 reply = network.AlterActivationSnapshotIfRequested(
                     activationSnapshotRequest,
                     (ActorDirectorySnapshotReply)reply);
+                network.EditActivationPage?.Invoke(activationSnapshotRequest, (ActorDirectorySnapshotReply)reply);
             }
             if (reply is ActorDirectoryReply operation) network.EditReply?.Invoke(operation);
             return (TResult)reply;

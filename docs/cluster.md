@@ -733,10 +733,15 @@ is current and the exact previous owner remains `Active`. It is not interpreted
 as an empty range. If the previous owner leaves Membership before transfer succeeds, the receiver
 switches to activation-catalog recovery and remains fail-closed on conflicts.
 
-Both snapshot paths reject stale Membership views. Partition handoff also
-rejects repeated Actor records and incomplete non-final pages. These responses
-restart the whole range read instead of turning a malformed partial snapshot
-into missing Actor locations.
+Both snapshot paths reject stale Membership views, incomplete pages and
+records outside the requested cluster or range. Each source sends Actor IDs
+in strictly increasing ordinal order across page boundaries. Duplicates or
+reordered IDs invalidate the entire read. A partition can report claims for
+many hosts. An activation catalog can only report its own process incarnation.
+It excludes stale records from earlier incarnations of that node before
+counting. A mismatched host on the wire invalidates the whole read.
+The receiver restarts a failed read from offset zero and keeps the affected
+range unavailable until recovery completes.
 
 Every snapshot page declares the total record count. The receiver verifies one
 consistent total across the sequence and requires the final page to end exactly

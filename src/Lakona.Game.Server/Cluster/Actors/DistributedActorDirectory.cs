@@ -14,7 +14,6 @@ internal sealed class DistributedActorDirectory :
     IActorDirectory,
     IActorActivationPopulationSource
 {
-    private const int SnapshotPageSize = 256;
     private const int MaximumRetainedActivationSnapshots = 64;
     private const int MaximumOperationAttempts = 8;
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(100);
@@ -296,9 +295,7 @@ internal sealed class DistributedActorDirectory :
             IReadOnlyList<ActorDirectoryRecord> page;
             if (member.Reference == localReference)
             {
-                page = activationCatalog.CaptureRecoveryClaims()
-                    .Where(record => range.Contains(record.ActorId))
-                    .ToArray();
+                page = ActorDirectorySnapshotReader.CaptureClaims(activationCatalog, range, member.Reference);
             }
             else
             {
@@ -441,10 +438,7 @@ internal sealed class DistributedActorDirectory :
             if (stoppingToken.IsCancellationRequested) return UnavailableSnapshot(snapshot.View.Value);
             if (request.Offset == 0)
             {
-                records = activationCatalog.CaptureRecoveryClaims()
-                    .Where(record => range.Contains(record.ActorId))
-                    .OrderBy(static record => record.ActorId.Value, StringComparer.Ordinal)
-                    .ToArray();
+                records = ActorDirectorySnapshotReader.CaptureClaims(activationCatalog, range, localReference);
                 RetainActivationSnapshot(request.SnapshotId, request.View, range, records);
             }
             else if (!activationSnapshots.TryGetValue(request.SnapshotId, out var retained)
@@ -671,48 +665,19 @@ internal sealed class DistributedActorDirectory :
                     sourceMember.ClusterEndpoint),
                 cancellationToken)
             .ConfigureAwait(false);
-        var records = new List<ActorDirectoryRecord>();
-        var actorIds = new HashSet<ActorId>();
-        int? totalCount = null;
-        for (var offset = 0;; offset += SnapshotPageSize)
-        {
-            var reply = await client.CallAsync(
-                    ActorDirectoryProtocol.PartitionSnapshot,
-                    new ActorDirectoryPartitionSnapshotRequest
-                    {
-                        View = requestView.Value,
-                        SnapshotView = snapshotView.Value,
-                        PartitionIndex = source.Index,
-                        Range = Dto(range),
-                        Offset = offset
-                    },
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (reply.View < requestView.Value)
-                throw new ActorDirectoryUnavailableException(
-                    $"Actor Directory snapshot replied from stale Membership view '{reply.View}' "
-                    + $"while view '{requestView.Value}' was required.");
-            if (!reply.Available) return null;
-            if (reply.TotalCount < 0 || totalCount is not null && totalCount != reply.TotalCount)
-                throw new ActorDirectoryUnavailableException(
-                    "Actor Directory snapshot returned an inconsistent total record count.");
-            totalCount = reply.TotalCount;
-            var consumed = offset + reply.Records.Count;
-            if (reply.Records.Count > SnapshotPageSize
-                || reply.HasMore && (reply.Records.Count != SnapshotPageSize || consumed >= totalCount)
-                || !reply.HasMore && consumed != totalCount)
-                throw new ActorDirectoryUnavailableException(
-                    "Actor Directory snapshot returned an incomplete page sequence.");
-            foreach (var dto in reply.Records)
-            {
-                var record = ActorDirectoryWire.DecodeRecord(dto);
-                if (!actorIds.Add(record.ActorId))
-                    throw new ActorDirectoryUnavailableException(
-                        $"Actor Directory snapshot repeated Actor '{record.ActorId.Value}'.");
-                records.Add(record);
-            }
-            if (!reply.HasMore) return records;
-        }
+        return await ActorDirectorySnapshotReader.ReadAsync(
+            requestView, range, source.Owner.Cluster, activationHost: null,
+            offset => client.CallAsync(
+                ActorDirectoryProtocol.PartitionSnapshot,
+                new ActorDirectoryPartitionSnapshotRequest
+                {
+                    View = requestView.Value,
+                    SnapshotView = snapshotView.Value,
+                    PartitionIndex = source.Index,
+                    Range = Dto(range),
+                    Offset = offset
+                },
+                cancellationToken)).ConfigureAwait(false);
     }
 
     private async ValueTask<IReadOnlyList<ActorDirectoryRecord>?> ReadPartitionSnapshotWithRetryAsync(
@@ -808,44 +773,21 @@ internal sealed class DistributedActorDirectory :
                             member.ClusterEndpoint),
                         cancellationToken)
                     .ConfigureAwait(false);
-                var records = new List<ActorDirectoryRecord>();
-                int? totalCount = null;
                 var snapshotId = Guid.NewGuid();
-                for (var offset = 0;; offset += SnapshotPageSize)
-                {
-                    var reply = await client.CallAsync(
-                            ActorDirectoryProtocol.ActivationSnapshot,
-                            new ActorDirectoryActivationSnapshotRequest
-                            {
-                                View = view.Value,
-                                Range = Dto(range),
-                                Offset = offset,
-                                SnapshotId = snapshotId
-                            },
-                            cancellationToken)
-                        .ConfigureAwait(false);
-                    if (reply.View < view.Value)
-                        throw new ActorDirectoryUnavailableException(
-                            $"Actor activation catalog on '{member.Reference}' replied from stale "
-                            + $"Membership view '{reply.View}' while view '{view.Value}' was required.");
-                    if (!reply.Available)
-                        throw new ActorDirectoryUnavailableException(
-                            $"Actor activation catalog on '{member.Reference}' is not ready for recovery.");
-                    if (reply.TotalCount < 0 || totalCount is not null && totalCount != reply.TotalCount)
-                        throw new ActorDirectoryUnavailableException(
-                            $"Actor activation catalog on '{member.Reference}' returned an inconsistent "
-                            + "total record count.");
-                    totalCount = reply.TotalCount;
-                    var consumed = offset + reply.Records.Count;
-                    if (reply.Records.Count > SnapshotPageSize
-                        || reply.HasMore && (reply.Records.Count != SnapshotPageSize || consumed >= totalCount)
-                        || !reply.HasMore && consumed != totalCount)
-                        throw new ActorDirectoryUnavailableException(
-                            $"Actor activation catalog on '{member.Reference}' returned an incomplete "
-                            + "page sequence.");
-                    records.AddRange(reply.Records.Select(ActorDirectoryWire.DecodeRecord));
-                    if (!reply.HasMore) return records;
-                }
+                return await ActorDirectorySnapshotReader.ReadAsync(
+                    view, range, member.Reference.Cluster, member.Reference,
+                    offset => client.CallAsync(
+                        ActorDirectoryProtocol.ActivationSnapshot,
+                        new ActorDirectoryActivationSnapshotRequest
+                        {
+                            View = view.Value,
+                            Range = Dto(range),
+                            Offset = offset,
+                            SnapshotId = snapshotId
+                        },
+                        cancellationToken)).ConfigureAwait(false)
+                    ?? throw new ActorDirectoryUnavailableException(
+                        $"Actor activation catalog on '{member.Reference}' is not ready for recovery.");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -910,7 +852,7 @@ internal sealed class DistributedActorDirectory :
             return new ActorDirectorySnapshotReply { Available = false, View = CurrentView.Value };
         if (offset < 0 || offset > records.Count)
             return new ActorDirectorySnapshotReply { Available = false, View = CurrentView.Value };
-        var page = records.Skip(offset).Take(SnapshotPageSize).Select(Dto).ToArray();
+        var page = records.Skip(offset).Take(ActorDirectorySnapshotReader.PageSize).Select(Dto).ToArray();
         return new ActorDirectorySnapshotReply
         {
             Available = true,
