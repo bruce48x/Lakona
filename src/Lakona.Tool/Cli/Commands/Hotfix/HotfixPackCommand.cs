@@ -1,4 +1,5 @@
 using Lakona.ProjectSystem;
+using Lakona.Tool.Cli.Options;
 
 namespace Lakona.Tool.Cli.Commands.Hotfix;
 
@@ -17,14 +18,10 @@ internal sealed class HotfixPackCommand
 
     public async Task<int> RunAsync(string[] args, CancellationToken cancellationToken)
     {
-        if (args.Contains("--version", StringComparer.Ordinal))
-        {
-            throw new CliUsageException("Unknown hotfix pack option '--version'.");
-        }
-
-        var project = ReadOption(args, "--project") ?? Path.Combine("Server", "Hotfix", "Server.Hotfix.csproj");
-        var output = ReadOption(args, "--output") ?? "Server/Build";
-        var configuration = ReadOption(args, "--configuration") ?? "Release";
+        var options = CommandValues.Parse("hotfix pack", args, "--project", "--output", "--configuration");
+        var project = options.GetValueOrDefault("--project") ?? Path.Combine("Server", "Hotfix", "Server.Hotfix.csproj");
+        var output = options.GetValueOrDefault("--output") ?? "Server/Build";
+        var configuration = options.GetValueOrDefault("--configuration") ?? "Release";
 
         var result = await packager.PackAsync(
             new LakonaPackageRequest(
@@ -36,11 +33,5 @@ internal sealed class HotfixPackCommand
             cancellationToken: cancellationToken).ConfigureAwait(false);
         terminal.WriteLine($"Packed hotfix {result.ArtifactPath}.");
         return 0;
-    }
-
-    private static string? ReadOption(string[] args, string name)
-    {
-        var index = Array.IndexOf(args, name);
-        return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
     }
 }

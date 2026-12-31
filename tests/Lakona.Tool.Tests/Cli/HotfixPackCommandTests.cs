@@ -38,6 +38,31 @@ public sealed class HotfixPackCommandTests
         Assert.Contains("--version", exception.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("--outpt", "Packages")]
+    [InlineData("--output")]
+    [InlineData("--output", "--project")]
+    [InlineData("--output", " ")]
+    [InlineData("--project", "A", "--project", "B")]
+    [InlineData("unexpected")]
+    public async Task MalformedPackDoesNotTouchWriter(params string[] args)
+    {
+        var packager = new FakeProjectPackager();
+        await Assert.ThrowsAsync<CliUsageException>(() =>
+            new HotfixPackCommand(new FakeTerminal(), packager).RunAsync(args, TestContext.Current.CancellationToken));
+        Assert.Null(packager.Request);
+    }
+
+    [Theory]
+    [InlineData("--root", "X")]
+    [InlineData("bundle.zip", "--root")]
+    [InlineData("bundle.zip", "--root", "")]
+    [InlineData("bundle.zip", "--root", "A", "--root", "B")]
+    [InlineData("bundle.zip", "extra")]
+    public async Task MalformedInstallStopsBeforeOpeningPackage(params string[] args) =>
+        await Assert.ThrowsAsync<CliUsageException>(() =>
+            new HotfixInstallCommand(new FakeTerminal()).RunAsync(args, TestContext.Current.CancellationToken));
+
     [Fact]
     public async Task MissingArchiveIsACommandFailure() =>
         Assert.Equal(1, await new CliApplication(terminal: new FakeTerminal()).RunAsync(

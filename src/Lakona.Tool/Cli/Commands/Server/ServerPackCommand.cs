@@ -1,4 +1,5 @@
 using Lakona.ProjectSystem;
+using Lakona.Tool.Cli.Options;
 
 namespace Lakona.Tool.Cli.Commands.Server;
 
@@ -29,51 +30,13 @@ internal sealed class ServerPackCommand
 
     private static LakonaPackageRequest Parse(string[] args)
     {
-        var project = DefaultProjectPath;
-        var hotfixProject = DefaultHotfixProjectPath;
-        var output = DefaultOutputDirectory;
-        var configuration = "Release";
-        string? runtime = null;
-
-        for (var index = 0; index < args.Length; index++)
-        {
-            var option = args[index];
-            if (!option.StartsWith("--", StringComparison.Ordinal))
-            {
-                throw new CliUsageException($"Unexpected argument '{option}'.");
-            }
-
-            switch (option)
-            {
-                case "--project":
-                    project = ReadValue(args, ref index, option);
-                    break;
-                case "--hotfix-project":
-                    hotfixProject = ReadValue(args, ref index, option);
-                    break;
-                case "--output":
-                    output = ReadValue(args, ref index, option);
-                    break;
-                case "--configuration":
-                    configuration = ReadValue(args, ref index, option);
-                    break;
-                case "--runtime":
-                    runtime = ReadValue(args, ref index, option);
-                    break;
-                default:
-                    throw new CliUsageException($"Unknown server pack option '{option}'.");
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(runtime))
-        {
-            throw new CliUsageException("Missing required --runtime option.");
-        }
-
-        if (string.IsNullOrWhiteSpace(configuration))
-        {
-            throw new CliUsageException("--configuration cannot be empty.");
-        }
+        var options = CommandValues.Parse("server pack", args,
+            "--project", "--hotfix-project", "--output", "--configuration", "--runtime");
+        var runtime = options.GetValueOrDefault("--runtime") ?? throw new CliUsageException("Missing required --runtime option.");
+        var project = options.GetValueOrDefault("--project") ?? DefaultProjectPath;
+        var hotfixProject = options.GetValueOrDefault("--hotfix-project") ?? DefaultHotfixProjectPath;
+        var output = options.GetValueOrDefault("--output") ?? DefaultOutputDirectory;
+        var configuration = options.GetValueOrDefault("--configuration") ?? "Release";
 
         return new LakonaPackageRequest(
             Directory.GetCurrentDirectory(),
@@ -83,16 +46,5 @@ internal sealed class ServerPackCommand
             output,
             ServerProjectPath: project,
             HotfixProjectPath: hotfixProject);
-    }
-
-    private static string ReadValue(string[] args, ref int index, string option)
-    {
-        if (index + 1 >= args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal))
-        {
-            throw new CliUsageException($"Missing value for {option}.");
-        }
-
-        index++;
-        return args[index];
     }
 }
