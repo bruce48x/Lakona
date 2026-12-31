@@ -52,6 +52,12 @@ public sealed partial class LakonaProjectCreatorTests
             var generator = new LakonaWebSdkGenerator();
             var original = generator.Plan(root);
             Assert.Empty(original.Unconfirmed);
+            var source = Path.Combine(root, "Shared", "Inventory.cs");
+            File.WriteAllText(source, "public class Inventory {}");
+            await Assert.ThrowsAsync<IOException>(() => generator.ExecuteAsync(original, cancellationToken: token));
+            var fresh = generator.Plan(root);
+            File.AppendAllText(source, "// edited");
+            Assert.Throws<IOException>(fresh.Files.Validate);
             var js = Path.Combine(client, "lakona.js");
             var types = Path.Combine(client, "lakona.d.ts");
             var generated = Game.Web.WebSdkFile.Generated("lakona.js", "export {}");

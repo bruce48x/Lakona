@@ -52,4 +52,35 @@ internal static class ClientProjectInputs
         });
         bool Any() => Directory.EnumerateFiles(shared, "*.asmdef").Any();
     }
+
+    // The supported contract is the ordinary SDK source tree. Imported targets
+    // and linked files outside Shared are inputs of the user's build.
+    internal static void TrackWebSources(ClientFileTransaction files, string shared)
+    {
+        var snapshot = Snapshot(shared).OrderBy(p => p.Path, Paths).ToArray();
+        files.Recheck(() =>
+        {
+            if (!Snapshot(shared).OrderBy(p => p.Path, Paths).SequenceEqual(snapshot))
+                throw new IOException($"Shared inputs changed during Web generation. Generate again: {shared}");
+        });
+
+        IEnumerable<(string Path, string Hash)> Snapshot(string directory)
+        {
+            foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+            {
+                if (Directory.Exists(path))
+                {
+                    if (Path.GetFileName(path) is "bin" or "obj" or "_artifacts" or ".git") continue;
+                    files.CheckPath(path);
+                    foreach (var item in Snapshot(path)) yield return item;
+                }
+                else if (Path.GetExtension(path).ToLowerInvariant() is ".cs" or ".csproj" or ".targets" or ".props")
+                {
+                    files.CheckPath(path);
+                    using var stream = File.OpenRead(path);
+                    yield return (path, Convert.ToHexString(SHA256.HashData(stream)));
+                }
+            }
+        }
+    }
 }

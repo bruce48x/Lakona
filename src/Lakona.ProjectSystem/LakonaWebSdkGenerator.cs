@@ -25,6 +25,7 @@ public sealed class LakonaWebSdkGenerator
         var files = new ClientFileTransaction(root);
         files.CheckRecovery();
         project = ClientProjectInputs.Bind(project, files);
+        ClientProjectInputs.TrackWebSources(files, project.SharedPath!);
         var unconfirmed = new List<string>();
         var conflicts = new List<string>();
         foreach (var client in clients)

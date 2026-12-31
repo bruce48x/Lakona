@@ -75,7 +75,9 @@ Hub, or run `lakona-tool client generate --name Browser --overwrite`.
 Omit `--overwrite` to create missing files without replacing unknown files.
 Update `Lakona.Game.Web` in the host so preview uses the same checks.
 
-Direct exports roll back
+Generation rechecks ordinary Shared C# sources and local project, props
+and targets files before publication. After changing linked files or
+external build inputs, run generation again. Direct exports roll back
 the file pair together on failure. For static hosting, publish a fresh
 directory and switch traffic after both files are ready.
 

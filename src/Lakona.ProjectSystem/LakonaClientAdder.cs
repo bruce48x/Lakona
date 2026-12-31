@@ -71,6 +71,8 @@ public sealed class LakonaClientAdder
         var shared = project.SharedPath!;
         plan.Files.CheckRecovery();
         plan.Files.Recheck(() => EnsureFree(plan));
+        if (request.Engine == LakonaClientEngine.Web)
+            ClientProjectInputs.TrackWebSources(plan.Files, shared);
         if (project.LakonaVersion != new PackageCatalog().LakonaGameServer)
             plan.Notice = "Check SDK compatibility with this server version. Existing package versions will be retained.";
         plan.Endpoint = ClientEndpoint.Resolve(plan);
