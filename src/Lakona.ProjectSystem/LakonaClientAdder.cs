@@ -22,8 +22,8 @@ public sealed class LakonaClientAddPlan
     internal LakonaClientAddPlan(LakonaClientAddRequest request, LakonaProjectInspection project)
     {
         Request = request;
-        Project = project;
         Files = new ClientFileTransaction(project.RootPath);
+        Project = ClientProjectInputs.Bind(project, Files);
     }
 
     internal LakonaClientAddRequest Request { get; }
@@ -41,7 +41,7 @@ public sealed class LakonaClientAddPlan
     internal void Warn(string message) => Notice = Notice == null ? message : Notice + Environment.NewLine + message;
 
     public override string ToString() => string.Join(Environment.NewLine,
-        new[] { $"+ {ClientPath}", Connection }
+        new[] { $"+ {ClientPath}", $"Shared = {Project.SharedPath}", $"Server = {Project.ServerPath}", Connection }
         .Concat(Request.Engine == LakonaClientEngine.Web ? ["+ lakona.js, lakona.d.ts"] : Array.Empty<string>())
         .Concat(ListenerPolicy == null ? [] : new[] { ListenerPolicy })
         .Concat(Changes.Select(p => (Files.Inputs[p.Key] == null ? "+ " : "~ ") + Path.GetRelativePath(Project.RootPath, p.Key)))
@@ -67,10 +67,10 @@ public sealed class LakonaClientAdder
             throw new InvalidOperationException("Select an existing Lakona project with Shared and Server.");
         var plan = new LakonaClientAddPlan(request, project);
         EnsureFree(plan);
-        var shared = project.SharedPath;
+        project = plan.Project;
+        var shared = project.SharedPath!;
         plan.Files.CheckRecovery();
-        plan.Read(Path.Combine(shared, "Shared.csproj"));
-        plan.Read(Path.Combine(project.ServerPath, "App", "Server.App.csproj"));
+        plan.Files.Recheck(() => EnsureFree(plan));
         if (project.LakonaVersion != new PackageCatalog().LakonaGameServer)
             plan.Notice = "Check SDK compatibility with this server version. Existing package versions will be retained.";
         plan.Endpoint = ClientEndpoint.Resolve(plan);
@@ -79,7 +79,7 @@ public sealed class LakonaClientAdder
             if (Uri.CheckHostName(request.Host) == UriHostNameType.Unknown) throw new ArgumentException("Invalid --host.");
             plan.Endpoint = plan.Endpoint with { Host = request.Host };
         }
-        if (request.Engine == LakonaClientEngine.Web && !plan.Changes.ContainsKey(Path.Combine(project.ServerPath, "App", "WebPreview.cs")))
+        if (request.Engine == LakonaClientEngine.Web && !plan.Changes.ContainsKey(Path.Combine(project.ServerPath!, "App", "WebPreview.cs")))
             plan.Warn($"Serve {name} over HTTP. Refresh the SDK with lakona-tool client generate.");
         var spec = new ProjectSpecFactory().Create(new(name, project.RootPath, request.Engine, request.Version,
             plan.Endpoint.Transport, plan.Endpoint.Serializer, request.NuGetSource, ClientEditorPath: request.EditorPath)
@@ -104,8 +104,7 @@ public sealed class LakonaClientAdder
             var definition = plan.Read(asmdef);
             if (definition == null)
             {
-                if (Directory.EnumerateFiles(shared, "*.asmdef").Any())
-                    throw new InvalidOperationException("Review the existing Shared assembly definition before adding Unity.");
+                ClientProjectInputs.RequireNoAssemblyDefinitions(plan.Files, shared);
                 var content = SharedProjectRenderer.RenderAsmdef(spec);
                 if (plan.Read(Path.Combine(shared, "Shared.csproj"))!.Contains("System.Text.Json", StringComparison.Ordinal))
                     content = content.Replace("\"MemoryPack.Core.dll\",", "\"MemoryPack.Core.dll\",\n    \"System.Text.Json.dll\",");
@@ -142,7 +141,7 @@ public sealed class LakonaClientAdder
     {
         ArgumentNullException.ThrowIfNull(plan);
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureFree(plan);
+        plan.Files.Validate();
         var spec = plan.Spec;
         var restorer = new UnityDependencyRestorer();
         UnityRestoreInputs? inputs = null;

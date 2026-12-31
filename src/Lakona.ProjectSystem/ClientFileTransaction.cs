@@ -9,6 +9,9 @@ internal sealed class ClientFileTransaction(string root)
     internal Dictionary<string, string> Changes { get; } = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     private readonly Dictionary<string, ProjectTextFile> originals = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly List<Action> checks = [];
+
+    internal void Recheck(Action check) => checks.Add(check);
 
     internal void CheckRecovery() => FilePublication.CheckRecovery(root);
 
@@ -43,6 +46,7 @@ internal sealed class ClientFileTransaction(string root)
 
     internal void Validate()
     {
+        foreach (var check in checks) check();
         foreach (var (path, original) in originals)
         {
             CheckPath(path);

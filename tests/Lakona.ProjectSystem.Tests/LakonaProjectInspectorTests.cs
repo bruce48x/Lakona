@@ -261,6 +261,33 @@ public sealed class LakonaProjectInspectorTests
         Assert.Empty(Directory.GetDirectories(project.RootPath, ".client-add-*"));
     }
 
+    [Fact]
+    public async Task AddClient_BindsSelectedDirectoriesMissingFilesAndContractReferences()
+    {
+        using var project = TestProject.Create();
+        project.Write("Client/Client.csproj", "<Project/>");
+        var root = project.RootPath;
+        Directory.Move(Path.Combine(root, "Shared"), Path.Combine(root, "Contracts"));
+        var adder = new LakonaClientAdder();
+        var request = new LakonaClientAddRequest(root, "NewPlayer", LakonaClientEngine.Console);
+        var first = adder.Plan(request);
+        Assert.Contains("Contracts", first.ToString());
+        project.Write("Shared/Shared.csproj", "<Project/>");
+        await Assert.ThrowsAsync<IOException>(() => adder.AddAsync(first, TestContext.Current.CancellationToken));
+        Assert.Throws<InvalidOperationException>(() => adder.Plan(request));
+        project.Write("Server/App/Server.App.csproj", """
+            <Project><ItemGroup><ProjectReference Include="..\..\Contracts\Shared.csproj" /></ItemGroup></Project>
+            """);
+        var actual = adder.Plan(request);
+        Assert.Equal(Path.Combine(root, "Contracts"), actual.Project.SharedPath);
+        var unity = adder.Plan(request with { Engine = LakonaClientEngine.Unity });
+        project.Write("Contracts/Existing.asmdef", "{}");
+        await Assert.ThrowsAsync<IOException>(() => adder.AddAsync(unity, TestContext.Current.CancellationToken));
+        Assert.False(Directory.Exists(actual.ClientPath));
+        project.Write("Second/App/Server.App.csproj", "<Project/>");
+        Assert.Throws<IOException>(actual.Files.Validate);
+    }
+
     private sealed class TestProject : IDisposable
     {
         private TestProject(string rootPath)
