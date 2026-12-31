@@ -479,7 +479,7 @@ public sealed class HubUpdateServiceTests
             """;
         using var client = new HttpClient(new StubHandler(new Dictionary<string, string>
         {
-            ["https://api.github.com/repos/bruce48x/Lakona/releases?per_page=30"] = releases,
+            [Feed] = releases,
             [olderManifestUrl] = SerializeManifest("0.2.8", "win-x64"),
             [newerManifestUrl] = SerializeManifest("0.2.12", "win-x64")
         }));
@@ -489,6 +489,111 @@ public sealed class HubUpdateServiceTests
 
         Assert.NotNull(update);
         Assert.Equal("0.2.12", update.Version);
+    }
+
+    private const string Feed = "https://api.github.com/repos/bruce48x/Lakona/releases?per_page=100";
+    private const string SecondPage = Feed + "&page=2";
+
+    private static string Release(string version) => $$"""
+        {"draft":false,"prerelease":false,"tag_name":"hub-v{{version}}",
+         "assets":[{"name":"lakona-hub-manifest.json","browser_download_url":"https://downloads.example/{{version}}"}]}
+        """;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CheckAsync_OnlyReadsTheSelectedStableManifest(bool reverse)
+    {
+        var entries = new[] { "1.2.0", "1.3.0", "0.9.0", "1.0.0", "2.0.0-preview.1" }.Select(Release);
+        var handler = new StubHandler(new Dictionary<string, string>
+        {
+            [Feed] = $"[{string.Join(",", reverse ? entries.Reverse() : entries)}]",
+            ["https://downloads.example/1.3.0"] = SerializeManifest("1.3.0", "win-x64-user"),
+            ["https://downloads.example/1.2.0"] = SerializeManifest("1.2.0", "osx-arm64"),
+            ["https://downloads.example/0.9.0"] = """{"schemaVersion":999}"""
+        });
+        using var client = new HttpClient(handler);
+        var service = new HubUpdateService(client, "1.0.0", "win-x64-user", Path.GetTempPath());
+
+        var result = await service.CheckAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("1.3.0", result?.Version);
+        Assert.Equal([Feed, "https://downloads.example/1.3.0"], handler.Requests);
+    }
+
+    [Fact]
+    public async Task CheckAsync_ConsidersTheNextPageBeforeRequestingAnyManifest()
+    {
+        var handler = new StubHandler(new Dictionary<string, string>
+        {
+            [Feed] = $"[{Release("1.2.0")}]",
+            [SecondPage] = $"[{Release("1.10.0")}]",
+            ["https://downloads.example/1.10.0"] = SerializeManifest("1.10.0", "win-x64-user")
+        });
+        using var client = new HttpClient(handler);
+        var service = new HubUpdateService(client, "1.0.0", "win-x64-user", Path.GetTempPath());
+
+        var result = await service.CheckAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("1.10.0", result?.Version);
+        Assert.Equal([Feed, SecondPage, "https://downloads.example/1.10.0"], handler.Requests);
+    }
+
+    [Fact]
+    public async Task CheckAsync_DoesNotRequestManifestsWhenNoStableUpgradeExists()
+    {
+        var draft = Release("1.4.0").Replace("\"draft\":false", "\"draft\":true");
+        var prerelease = Release("1.5.0").Replace("\"prerelease\":false", "\"prerelease\":true");
+        var handler = new StubHandler(new Dictionary<string, string>
+        {
+            [Feed] = $"[{Release("0.9.0")},{Release("1.2.0")},{Release("1.3.0-preview")},{draft},{prerelease}]"
+        });
+        using var client = new HttpClient(handler);
+        var service = new HubUpdateService(client, "1.2.0", "win-x64-user", Path.GetTempPath());
+
+        Assert.Null(await service.CheckAsync(TestContext.Current.CancellationToken));
+        Assert.Equal([Feed], handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(Feed)]
+    [InlineData("https://other.example/releases?page=2")]
+    public async Task CheckAsync_RejectsAnInvalidPageLinkBeforeFetchingTheManifest(string next)
+    {
+        var handler = new StubHandler(new Dictionary<string, string> { [Feed] = $"[{Release("1.3.0")}]" }, next);
+        using var client = new HttpClient(handler);
+        var service = new HubUpdateService(client, "1.0.0", "win-x64-user", Path.GetTempPath());
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.CheckAsync(TestContext.Current.CancellationToken));
+        Assert.Equal([Feed], handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("platform")]
+    [InlineData("version")]
+    [InlineData("schema")]
+    [InlineData("missing")]
+    public async Task CheckAsync_SurfacesAnUnusableHighestReleaseWithoutDowngrading(string failure)
+    {
+        var newest = Release("1.3.0");
+        if (failure == "missing") newest = newest.Replace("lakona-hub-manifest.json", "unrelated.txt");
+        var manifest = SerializeManifest("1.3.0", failure == "platform" ? "osx-arm64" : "win-x64-user");
+        if (failure == "version")
+            manifest = SerializeManifest("1.4.0", "win-x64-user").Replace("hub-v1.4.0", "hub-v1.3.0");
+        var handler = new StubHandler(new Dictionary<string, string>
+        {
+            [Feed] = $"[{Release("1.2.0")},{newest}]",
+            ["https://downloads.example/1.2.0"] = SerializeManifest("1.2.0", "win-x64-user"),
+            ["https://downloads.example/1.3.0"] = failure == "schema" ? """{"schemaVersion":999}""" : manifest
+        });
+        using var client = new HttpClient(handler);
+        var service = new HubUpdateService(client, "1.0.0", "win-x64-user", Path.GetTempPath());
+
+        if (failure == "platform")
+            await Assert.ThrowsAsync<PlatformNotSupportedException>(() => service.CheckAsync(TestContext.Current.CancellationToken));
+        else
+            await Assert.ThrowsAsync<InvalidDataException>(() => service.CheckAsync(TestContext.Current.CancellationToken));
+        Assert.DoesNotContain("https://downloads.example/1.2.0", handler.Requests);
     }
 
     private static string SerializeManifest(string version, string platform)
@@ -553,7 +658,7 @@ public sealed class HubUpdateServiceTests
                 """;
             client = new HttpClient(new StubHandler(new Dictionary<string, string>
             {
-                ["https://api.github.com/repos/bruce48x/Lakona/releases?per_page=30"] = releases,
+                [Feed] = releases,
                 [ManifestUrl] = JsonSerializer.Serialize(manifest, HubReleaseManifest.JsonOptions)
             }));
         }
@@ -590,19 +695,26 @@ public sealed class HubUpdateServiceTests
         }
     }
 
-    private sealed class StubHandler(IReadOnlyDictionary<string, string> responses) : HttpMessageHandler
+    private sealed class StubHandler(IReadOnlyDictionary<string, string> responses, string? next = null) : HttpMessageHandler
     {
+        public List<string> Requests { get; } = [];
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            if (request.RequestUri is null || !responses.TryGetValue(request.RequestUri.AbsoluteUri, out var content))
+            var uri = request.RequestUri!.AbsoluteUri;
+            Requests.Add(uri);
+            if (!responses.TryGetValue(uri, out var content))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             }
 
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(content, Encoding.UTF8, "application/json")
-            });
+            };
+            if (uri == Feed && (next != null || responses.ContainsKey(SecondPage)))
+                response.Headers.TryAddWithoutValidation("Link", $"<{next ?? SecondPage}>; rel=\"next\", <{SecondPage}>; rel=\"last\"");
+            return Task.FromResult(response);
         }
     }
 

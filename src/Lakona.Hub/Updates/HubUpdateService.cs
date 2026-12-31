@@ -4,7 +4,6 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Lakona.Hub.Installation;
 
 namespace Lakona.Hub.Updates;
@@ -54,7 +53,6 @@ internal sealed record HubAvailableUpdate(
 internal sealed class HubUpdateService : IHubUpdateService
 {
     private const string Repository = "bruce48x/Lakona";
-    private const string ManifestAssetName = "lakona-hub-manifest.json";
     private readonly HttpClient httpClient;
     private readonly Func<string> platformProvider;
     private readonly string updateRoot;
@@ -100,74 +98,14 @@ internal sealed class HubUpdateService : IHubUpdateService
     {
         cancellationToken.ThrowIfCancellationRequested();
         var platform = platformProvider();
-        using var releasesResponse = await httpClient.GetAsync(
-            $"https://api.github.com/repos/{Repository}/releases?per_page=30",
-            cancellationToken);
-        releasesResponse.EnsureSuccessStatusCode();
-        await using var releaseStream = await releasesResponse.Content.ReadAsStreamAsync(cancellationToken);
-        using var releases = await JsonDocument.ParseAsync(releaseStream, cancellationToken: cancellationToken);
-        HubAvailableUpdate? latestUpdate = null;
+        var manifest = await HubReleaseFeed.FindUpgradeAsync(httpClient, Repository, CurrentVersion, cancellationToken);
+        if (manifest == null) return null;
 
-        foreach (var release in releases.RootElement.EnumerateArray())
-        {
-            if (release.GetProperty("draft").GetBoolean() ||
-                release.GetProperty("prerelease").GetBoolean())
-            {
-                continue;
-            }
+        // A broken or unsupported newest release must be reported. Never silently offer an older build.
+        if (!manifest.Platforms.TryGetValue(platform, out var releasePlatform))
+            throw new PlatformNotSupportedException($"Release {manifest.Version} does not support {platform}.");
 
-            var tag = release.GetProperty("tag_name").GetString();
-            if (tag is null || !tag.StartsWith("hub-v", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            string? manifestUrl = null;
-            foreach (var assetElement in release.GetProperty("assets").EnumerateArray())
-            {
-                if (string.Equals(assetElement.GetProperty("name").GetString(), ManifestAssetName, StringComparison.Ordinal))
-                {
-                    manifestUrl = assetElement.GetProperty("browser_download_url").GetString();
-                    break;
-                }
-            }
-            if (manifestUrl is null)
-            {
-                continue;
-            }
-
-            var manifestJson = await httpClient.GetStringAsync(manifestUrl, cancellationToken);
-            var manifest = HubReleaseManifest.Parse(manifestJson);
-            if (!string.Equals(manifest.Tag, tag, StringComparison.Ordinal) ||
-                !string.Equals(manifest.Repository, Repository, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("The update manifest does not match its GitHub Release.");
-            }
-
-            if (HubVersionComparer.Compare(manifest.Version, CurrentVersion) <= 0)
-            {
-                continue;
-            }
-
-            if (latestUpdate is not null &&
-                HubVersionComparer.Compare(manifest.Version, latestUpdate.Version) <= 0)
-            {
-                continue;
-            }
-
-            if (!manifest.Platforms.TryGetValue(platform, out var releasePlatform))
-            {
-                throw new PlatformNotSupportedException($"Release {manifest.Version} does not support {platform}.");
-            }
-
-            latestUpdate = new HubAvailableUpdate(
-                manifest.Version,
-                platform,
-                manifest.Tag,
-                releasePlatform.Full);
-        }
-
-        return latestUpdate;
+        return new HubAvailableUpdate(manifest.Version, platform, manifest.Tag, releasePlatform.Full);
     }
 
     public async Task<HubUpdateLaunchResult> PrepareAndLaunchAsync(

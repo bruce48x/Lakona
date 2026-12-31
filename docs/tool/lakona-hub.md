@@ -467,6 +467,13 @@ update dialog, which owns the explicit **Check for updates** action that always
 performs a fresh check. When an update is available, an **Update** button
 appears beside the version number, and both the dialog action and the button
 run the same verified installer flow.
+
+Hub compares stable `hub-v<major>.<minor>.<patch>` tags across the release
+listing, including later pages. It skips drafts and prereleases and reads only
+the manifest of the highest version newer than the installed Hub. A missing
+or inconsistent manifest or a missing package for the current platform fails
+the check. Hub never silently falls back to an older release.
+
 The update module exposes only check and install operations to the window.
 GitHub discovery, platform and Linux package-family selection, semantic-version
 comparison, delta selection, downloading, verification, staging, replacement,
