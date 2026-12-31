@@ -1,4 +1,6 @@
 using Lakona.ProjectSystem;
+using Lakona.Game.Server.Configuration;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace Lakona.ProjectSystem.Tests;
@@ -286,6 +288,38 @@ public sealed class LakonaProjectInspectorTests
         Assert.False(Directory.Exists(actual.ClientPath));
         project.Write("Second/App/Server.App.csproj", "<Project/>");
         Assert.Throws<IOException>(actual.Files.Validate);
+    }
+
+    [Theory]
+    [InlineData("true", "localhost")]
+    [InlineData("true", "*")]
+    [InlineData("true", "0.0.0.0")]
+    [InlineData("false", "localhost")]
+    [InlineData("true", "192.0.2.11")]
+    public void EndpointPreviewAgreesWithHost(string enabled, string address)
+    {
+        using var project = TestProject.Create();
+        project.Write("Client/index.html", "");
+        var json = $$$"""
+            { "lakona": {
+                "management":{"http":{"port":"20001","host":"{{{address}}}"},"admin":{"enabled":"{{{enabled}}}" } },
+                "endpoints":[{"transport":"websocket","serializer":"web-json-v1","port":"20000","path":"/ws",
+                    "rpcServices":["*"],"excludeRpcServices":["Admin"],"reliablePush":"true"}]
+            } }
+            """;
+        project.Write("Server/App/appsettings.json", json);
+        using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
+        var config = new ConfigurationBuilder().AddJsonStream(stream).Build();
+        var runtime = LakonaGameRuntimeOptions.FromConfiguration(config);
+        var bound = Assert.Single(runtime.Endpoints);
+        var adder = new LakonaClientAdder();
+        var request = new LakonaClientAddRequest(project.RootPath, "Browser", LakonaClientEngine.Web);
+        var web = adder.Plan(request);
+        Assert.Equal(bound.Port, web.Endpoint.Port);
+        Assert.True(bound.ReliablePush);
+        Assert.Contains("ReliablePush true", web.ListenerPolicy);
+        Assert.Contains(Assert.Single(bound.RpcServices), web.ListenerPolicy);
+        Assert.Contains(Assert.Single(bound.ExcludeRpcServices), web.ListenerPolicy);
     }
 
     [Theory]

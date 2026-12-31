@@ -28,10 +28,10 @@ internal sealed record ClientEndpoint(LakonaTransport Transport, LakonaSerialize
         var app = Path.Combine(plan.Project.ServerPath!, "App");
         var path = Path.Combine(app, "appsettings.json");
         var settings = plan.Read(path);
-        var root = settings == null ? null : JsonNode.Parse(settings, documentOptions:
-            new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
-        var endpoints = root?["Lakona"]?["Endpoints"] as JsonArray ?? [];
-        var used = endpoints.Select(node => (int?)node?["Port"]).ToHashSet();
+        var root = ClientListenerSettings.Parse(settings);
+        var options = root?["Lakona"];
+        var endpoints = ClientListenerSettings.List(options?["Endpoints"], "Lakona:Endpoints");
+        var used = endpoints.Select(node => ClientListenerSettings.Port(node?["Port"])).ToHashSet();
         var candidates = endpoints.Select(Parse).OfType<ClientEndpoint>().Where(e =>
             e.Web == web && (request.Port == null || request.Port == e.Port) &&
             (request.Transport == null || request.Transport == e.Transport) &&
@@ -64,8 +64,8 @@ internal sealed record ClientEndpoint(LakonaTransport Transport, LakonaSerialize
 
         if (occupied.Contains(transport.ToString()))
             throw new InvalidOperationException($"The server already uses {transport}. Only one listener per transport is supported. Configure a compatible endpoint manually.");
-        if (endpoints.Count != 1 || Parse(endpoints[0]) is not { } original || port is 20080 or 20081 ||
-            root!["Lakona"]!["Cluster"] != null)
+        if (endpoints.Count != 1 || Parse(endpoints[0]) is not { } original ||
+            options?["Endpoints"] is not JsonArray || options["Cluster"] != null)
             throw ManualSetup(target);
 
         // Do not normalize away comments in hand-edited configuration.
@@ -81,19 +81,19 @@ internal sealed record ClientEndpoint(LakonaTransport Transport, LakonaSerialize
         else added.Remove("Path");
         endpoints.Add((JsonNode)added);
         plan.ListenerPolicy = DescribePolicy(added);
-        plan.Changes[path] = root.ToString().ReplaceLineEndings(settings!.Contains("\r\n") ? "\r\n" : "\n");
+        plan.Changes[path] = root!.ToString().ReplaceLineEndings(settings!.Contains("\r\n") ? "\r\n" : "\n");
         plan.Warn("Restart the server to enable the new listener.");
         return target;
     }
 
     private static string DescribePolicy(JsonNode item) =>
-        $"RpcServices {item["RpcServices"]?.ToJsonString() ?? "[]"}  " +
-        $"ExcludeRpcServices {item["ExcludeRpcServices"]?.ToJsonString() ?? "[]"}  " +
-        $"ReliablePush {item["ReliablePush"]?.ToJsonString() ?? "false"}";
+        $"RpcServices {ClientListenerSettings.List(item["RpcServices"], "RpcServices").ToJsonString()}  " +
+        $"ExcludeRpcServices {ClientListenerSettings.List(item["ExcludeRpcServices"], "ExcludeRpcServices").ToJsonString()}  " +
+        $"ReliablePush {ClientListenerSettings.Enabled(item["ReliablePush"], "ReliablePush").ToString().ToLowerInvariant()}";
 
     private static ClientEndpoint? Parse(JsonNode? item)
     {
-        if (item == null || (int?)item["Port"] is not (>= 1 and <= 65535)) return null;
+        if (item == null || ClientListenerSettings.Port(item["Port"]) == 0) return null;
         var profile = ((string?)item["Serializer"])?.ToLowerInvariant();
         var name = ((string?)item["Transport"])?.ToLowerInvariant();
         if (name is not ("websocket" or "tcp" or "kcp")) return null;
@@ -105,7 +105,7 @@ internal sealed record ClientEndpoint(LakonaTransport Transport, LakonaSerialize
         if (host is null or "" or "*" or "+" or "0.0.0.0" or "::") host = "127.0.0.1";
         var route = (string?)item["Path"];
         return new(transport, profile == "memorypack" ? LakonaSerializer.MemoryPack : LakonaSerializer.Json,
-            host, (int)item["Port"]!, transport != LakonaTransport.WebSocket ? "" :
+            host, ClientListenerSettings.Port(item["Port"]), transport != LakonaTransport.WebSocket ? "" :
                 string.IsNullOrWhiteSpace(route) ? "/ws" : route, profile == "web-json-v1");
     }
 
