@@ -18,6 +18,33 @@ public sealed class LakonaServerStartupHostedServiceTests
     private static readonly string ExpectedMessage =
         $"Lakona server started successfully. NodeId=node-a. LakonaBuildTag={ExpectedBuildTag}.";
 
+    [Theory]
+    [InlineData("starting")]
+    [InlineData("start")]
+    [InlineData("started")]
+    public async Task Standalone_service_resolution_does_not_grant_startup_authority(string phase)
+    {
+        await using var provider = new ServiceCollection()
+            .AddLogging()
+            .AddLakonaGameServer()
+            .BuildServiceProvider();
+        var service = Assert.Single(provider.GetServices<IHostedService>().OfType<LakonaServerStartupHostedService>());
+        var gate = provider.GetRequiredService<DistributedWorkAdmissionGate>();
+        var ct = TestContext.Current.CancellationToken;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => phase switch
+        {
+            "starting" => service.StartingAsync(ct),
+            "start" => service.StartAsync(ct),
+            "started" => service.StartedAsync(ct),
+            _ => throw new ArgumentOutOfRangeException(nameof(phase))
+        });
+
+        Assert.Contains(nameof(IHostApplicationLifetime), error.Message, StringComparison.Ordinal);
+        Assert.False(gate.IsOpen);
+        Assert.False(gate.TryOpen());
+        Assert.NotEmpty(provider.GetRequiredService<LakonaServerReadinessState>().Diagnostics);
+    }
+
     [Fact]
     public async Task Success_log_is_written_after_all_hosted_services_start()
     {
