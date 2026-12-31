@@ -81,20 +81,25 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
             token => ObserveTableOperationAsync("join", () => manager.JoinAsync(token)),
             "join membership",
             cancellationToken).ConfigureAwait(false);
-        services.GetService<LocalActorNodeIdentity>()?.Observe(local);
-        ClusterDiagnostics.RecordMembershipLifecycle("joining");
-        await RetryAsync(
-            token => ValidateConnectivityAsync(local, runtime.Cluster.Membership, token),
-            "validate two-way connectivity",
-            cancellationToken).ConfigureAwait(false);
-        await recovery.RecoverAsync(new ClusterRecoveryContext(local, membership.Current), cancellationToken).ConfigureAwait(false);
-        var descriptor = CreateDescriptor(includeCapabilities: false);
-        await RetryAsync(
-            token => ObserveTableOperationAsync(
-                "activate",
-                () => manager.ActivateAsync(descriptor.Labels, descriptor.ActorHosts, descriptor.StartupActors, token)),
-            "activate membership",
-            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            services.GetService<LocalActorNodeIdentity>()?.Observe(local);
+            ClusterDiagnostics.RecordMembershipLifecycle("joining");
+            await PrepareActivationAsync(local, cancellationToken).ConfigureAwait(false);
+            var descriptor = CreateDescriptor(includeCapabilities: false);
+            await RetryAsync(
+                token => ObserveTableOperationAsync(
+                    "activate",
+                    () => manager.ActivateAsync(descriptor.Labels, descriptor.ActorHosts, descriptor.StartupActors, token)),
+                "activate membership",
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            abandonedStartup = true;
+            CloseAdmission(ClusterShutdownReason.StartupFailed);
+            throw;
+        }
         safetyWindow.Start();
         try
         {

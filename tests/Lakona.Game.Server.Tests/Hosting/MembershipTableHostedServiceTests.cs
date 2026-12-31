@@ -514,7 +514,7 @@ public sealed partial class MembershipTableHostedServiceTests
             entered.TrySetResult(ct);
             await resume.Task.WaitAsync(honorsCancellation ? ct : CancellationToken.None);
         };
-        await time.DelayScheduled.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await time.WaitForDelayAsync(TimeSpan.FromSeconds(runtime.Cluster.Membership.TableRefreshSeconds));
         time.Advance(TimeSpan.FromSeconds(1));
         var operationToken = await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
         if (dispose) hosted.Dispose();
@@ -961,6 +961,7 @@ public sealed partial class MembershipTableHostedServiceTests
         public Exception? AllocationError { get; set; }
         public Action? AfterAllocate { get; set; }
         public Func<MembershipTableEntry, CancellationToken, ValueTask>? AfterUpdate { get; set; }
+        public Func<CancellationToken, ValueTask>? BeforeHeartbeat { get; set; }
         public int AllocateAttempts { get; private set; }
 
         public async ValueTask<MembershipTableGeneration> AllocateGenerationAsync(
@@ -994,8 +995,11 @@ public sealed partial class MembershipTableHostedServiceTests
             return committed;
         }
 
-        public ValueTask<bool> TryUpdateIAmAliveAsync(NodeReference reference, DateTimeOffset timestamp, CancellationToken cancellationToken = default) =>
-            Invoke(() => inner.TryUpdateIAmAliveAsync(reference, timestamp, cancellationToken));
+        public async ValueTask<bool> TryUpdateIAmAliveAsync(NodeReference reference, DateTimeOffset timestamp, CancellationToken cancellationToken = default)
+        {
+            if (BeforeHeartbeat is not null) await BeforeHeartbeat(cancellationToken);
+            return await Invoke(() => inner.TryUpdateIAmAliveAsync(reference, timestamp, cancellationToken));
+        }
 
         public ValueTask<int> CleanupDefunctAsync(DateTimeOffset before, int maximumRows, CancellationToken cancellationToken = default) =>
             Invoke(() => inner.CleanupDefunctAsync(before, maximumRows, cancellationToken));

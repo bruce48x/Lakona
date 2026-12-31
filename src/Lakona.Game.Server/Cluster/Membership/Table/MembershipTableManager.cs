@@ -180,8 +180,8 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
         membership.Publish(new MembershipTableSnapshotProjection(snapshot));
     }
 
-    public ValueTask<bool> UpdateIAmAliveAsync(CancellationToken cancellationToken = default) =>
-        table.TryUpdateIAmAliveAsync(Local, timeProvider.GetUtcNow(), cancellationToken);
+    public ValueTask UpdateIAmAliveAsync(CancellationToken cancellationToken = default) =>
+        ConfirmHeartbeatAsync(cancellationToken, null);
 
     public async ValueTask<MembershipTableSnapshot> ReadTableAsync(CancellationToken cancellationToken = default) =>
         (await ReadLocalAsync(cancellationToken).ConfigureAwait(false)).Snapshot;
@@ -317,11 +317,11 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
         return now.AddTicks(-(now.UtcTicks % TimeSpan.TicksPerMicrosecond));
     }
 
-    private async ValueTask ConfirmHeartbeatAsync(MembershipTableEntry current, CancellationToken cancellationToken)
+    private async ValueTask ConfirmHeartbeatAsync(CancellationToken cancellationToken, MembershipTableEntry? current)
     {
         var now = HeartbeatTime();
-        if (current.IAmAliveTime >= now) return;
-        if (await table.TryUpdateIAmAliveAsync(current.Reference, now, cancellationToken).ConfigureAwait(false)) return;
+        if (current?.IAmAliveTime >= now) return;
+        if (await table.TryUpdateIAmAliveAsync(Local, now, cancellationToken).ConfigureAwait(false)) return;
 
         // Rejection can mean a concurrent renewal or loss of this incarnation.
         // A later structural change will still invalidate the original CAS.
@@ -351,7 +351,7 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
             // Refreshing capabilities later must not count as a heartbeat.
             if (activating)
             {
-                await ConfirmHeartbeatAsync(current, cancellationToken).ConfigureAwait(false);
+                await ConfirmHeartbeatAsync(cancellationToken, current).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
             }
 

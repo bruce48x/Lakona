@@ -18,6 +18,17 @@ internal sealed partial class MembershipTableHostedService
         CloseAdmission(ClusterShutdownReason.Requested);
         try
         {
+            if (abandonedStartup)
+            {
+                // Recovery and renewal have exited. This host never opened for
+                // work, and Joining cannot enter the graceful Stopping state.
+                safetyWindow.Dispose();
+                if (await admissionGate.DrainForShutdownAsync(cancellationToken).ConfigureAwait(false)
+                    == ClusterDrainOutcome.Completed)
+                    await PublishOnce(ref deadTask, PublishDeadAsync, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
             var stopping = await BeginStoppingAsync(cancellationToken).ConfigureAwait(false);
             safetyWindow.Dispose();
             await base.StopAsync(cancellationToken).ConfigureAwait(false);

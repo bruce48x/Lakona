@@ -346,6 +346,14 @@ snapshot size check remains a defensive invariant. Upgrade all joining processes
 to receive this admission check; direct writes through `IMembershipTable` must
 preserve the same invariant.
 
+During connectivity validation and recovery the starting host renews its
+`Joining` row every `IAmAliveSeconds`. The node cannot accept distributed work
+during this time. A proven loss of identity cancels recovery. Activation and
+startup rollback both wait for the renewal operation to exit, even if the
+provider takes time to honor cancellation. A failed startup that never opened
+for work can withdraw straight to `Dead` after draining, without reporting a
+graceful `Stopping` transition.
+
 The process start timestamp and its first contact with the table are separate.
 Each join attempt samples `IAmAliveTime` when proposing its new row. After
 connectivity checks and recovery, each activation attempt confirms a current
