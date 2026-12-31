@@ -76,7 +76,7 @@ internal sealed class HotfixDispatchRuntimeScope : IDisposable
         var context = ResolveCurrent(out _);
         return context is not { TimerBackend: { } timerBackend }
             ? null
-            : LakonaTimerRuntime.Enter(timerBackend, context.Lease);
+            : LakonaTimerExecutionScope.EnterCallback(timerBackend, context.Lease);
     }
 
     public void Dispose()
@@ -115,23 +115,10 @@ internal sealed class HotfixDispatchRuntimeContext
 
     public bool TryGetSnapshot(out HotfixRuntimeSnapshot snapshot)
     {
-        snapshot = null!;
-        if (Volatile.Read(ref _isActive) == 0)
+        var current = Lease.ActiveSnapshot;
+        if (current is not null && IsActive)
         {
-            return false;
-        }
-
-        try
-        {
-            snapshot = Lease.Snapshot;
-        }
-        catch (ObjectDisposedException)
-        {
-            return false;
-        }
-
-        if (Volatile.Read(ref _isActive) != 0)
-        {
+            snapshot = current;
             return true;
         }
 

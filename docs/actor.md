@@ -658,6 +658,13 @@ before clearing registrations. Canceling one caller's wait leaves cleanup
 running. Concurrent disposers share one final result and release diagnostics
 and the cancellation source only after this drain.
 
+Nested timer scopes use the nearest live lease in the current callback and
+Actor turn. Only the invoking flow restores the scope outside that callback.
+Releasing an inner scope from another task restores the active parent,
+including a parent still running on a previous Hotfix generation. Releasing a
+middle scope cannot displace a live child. A task that outlives its turn can
+neither create nor cancel timers through the captured context.
+
 Timer callbacks follow their owning Actor's `NodeRole`, using the same local
 role filter as ordinary methods and lifecycle hooks. Initial load and reload
 exclude non-local callbacks before Behavior activation and dependency checks;

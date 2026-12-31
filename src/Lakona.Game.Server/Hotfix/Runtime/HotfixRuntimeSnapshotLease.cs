@@ -18,14 +18,10 @@ public sealed class HotfixRuntimeSnapshotLease : IRpcServiceInvocationScope
         _dispatchRuntimeScope = HotfixDispatchRuntimeScope.TryEnter(this);
     }
 
-    public HotfixRuntimeSnapshot Snapshot
-    {
-        get
-        {
-            var snapshot = Volatile.Read(ref _snapshot);
-            return snapshot ?? throw new ObjectDisposedException(nameof(HotfixRuntimeSnapshotLease));
-        }
-    }
+    internal HotfixRuntimeSnapshot? ActiveSnapshot => Volatile.Read(ref _snapshot);
+
+    public HotfixRuntimeSnapshot Snapshot =>
+        ActiveSnapshot ?? throw new ObjectDisposedException(nameof(HotfixRuntimeSnapshotLease));
 
     public IHotfixServiceInvoker Invoker => Snapshot.Invoker;
 

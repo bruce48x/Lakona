@@ -2,6 +2,11 @@ namespace Lakona.Game.Server.Actors;
 
 internal sealed partial class ActorActivationCatalog
 {
+    // Nested self-calls share the root turn. Escaped continuations lose its
+    // authority as soon as their own frame exits.
+    internal static object? ActiveTurnIdentity =>
+        CurrentTurn.Value is { IsActive: true } turn ? turn.Identity : null;
+
     // ExecutionContext copies carry the same frame. Siblings must contend for
     // its one child slot, while a properly nested call gets a frame of its own.
     private sealed class ActorTurnScope : IAsyncDisposable
@@ -21,6 +26,7 @@ internal sealed partial class ActorActivationCatalog
         }
 
         internal ActorCell Cell { get; }
+        internal object Identity => _root;
         internal bool IsActive => _active;
         internal bool DeactivationRequested => _root._deactivationRequested;
 
