@@ -49,7 +49,7 @@ public sealed class RpcServerHost
         _security = security ?? throw new ArgumentNullException(nameof(security));
         _keepAlive = keepAlive ?? throw new ArgumentNullException(nameof(keepAlive));
         _acceptorFactory = acceptorFactory ?? throw new ArgumentNullException(nameof(acceptorFactory));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _logger = RpcDiagnosticLogger.Wrap(logger ?? throw new ArgumentNullException(nameof(logger)));
         _loggerFactory = loggerFactory;
         _payloadLogger = RpcPayloadLogging.Create(loggerFactory, RpcServerRequestLogging.Category, payloadLogging);
         _serviceExceptionHandler = serviceExceptionHandler;
@@ -397,7 +397,7 @@ public sealed class RpcServerHost
                 ownsTransport: true,
                 keepAlive: _keepAlive,
                 logger: _logger,
-                requestLogger: _loggerFactory?.CreateLogger(RpcServerRequestLogging.Category),
+                requestLogger: _loggerFactory is null ? null : RpcDiagnosticLogger.Create(_loggerFactory, RpcServerRequestLogging.Category),
                 limits: _limits,
                 requestGates: _requestGates,
                 remoteEndPoint: connection.RemoteEndPoint,

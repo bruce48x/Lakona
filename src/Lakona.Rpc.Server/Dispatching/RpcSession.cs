@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Lakona.Rpc.Core;
 using Lakona.Rpc.Server.Observability;
 
@@ -82,10 +81,8 @@ namespace Lakona.Rpc.Server
             _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
             _ownsTransport = ownsTransport;
             _keepAlive = keepAlive ?? RpcKeepAliveOptions.Disabled;
-            _logger = logger ?? NullLogger<RpcSession>.Instance;
-            _requestLogger = requestLogger
-                ?? logger
-                ?? NullLogger.Instance;
+            _logger = RpcDiagnosticLogger.Wrap(logger);
+            _requestLogger = requestLogger is null ? _logger : RpcDiagnosticLogger.Wrap(requestLogger);
             _limits = limits?.Clone() ?? new RpcServerLimits();
             _limits.Validate();
             _requestConcurrencyGate = new SemaphoreSlim(

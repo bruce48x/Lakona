@@ -23,11 +23,30 @@ public sealed class RpcLoggingIsolationTests
     public Task Client_logging_faults_preserve_delivery_and_results(string fault, bool payload = false) =>
         ExerciseAsync(false, fault, payload);
 
+    [Theory]
+    [InlineData("create host")]
+    [InlineData("RPC server listening")]
+    [InlineData("Server stopped.")]
+    [InlineData("create")]
+    [InlineData("enabled")]
+    [InlineData("RPC request received")]
+    [InlineData("RPC request completed")]
+    [InlineData("status=NotFound")]
+    [InlineData("RPC notification sent")]
+    [InlineData("create payload", true)]
+    [InlineData("RPC request completed", true)]
+    public Task Server_logging_faults_preserve_the_connection_after_reply(string fault, bool payload = false) =>
+        ExerciseAsync(true, fault, payload);
+
     private static async Task ExerciseAsync(bool server, string fault, bool payload)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = deadline.Token;
-        var category = server ? "Lakona.Rpc.Server.Request" : "Lakona.Rpc.Client.Request";
+        var category = fault switch
+        {
+            "create host" or "RPC server listening" or "Server stopped." => typeof(RpcServerHost).FullName!,
+            _ => server ? "Lakona.Rpc.Server.Request" : "Lakona.Rpc.Client.Request"
+        };
         using var factory = new FaultFactory(category + (payload ? ".Payload" : ""), fault);
         var logging = new RpcPayloadLoggingOptions { IncludePayload = payload };
         var listener = new TcpConnectionAcceptor(0);
@@ -91,7 +110,7 @@ public sealed class RpcLoggingIsolationTests
         public ILogger CreateLogger(string categoryName)
         {
             if (categoryName != target) return NullLogger.Instance;
-            if (fault is "create" or "create payload") FailOnce();
+            if (fault is "create" or "create payload" or "create host") FailOnce();
             return this;
         }
 

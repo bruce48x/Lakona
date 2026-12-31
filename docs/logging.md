@@ -344,7 +344,9 @@ Existing request Trace configurations continue to produce metadata alone.
 RPC client diagnostics are best effort. A failure to create a logger, check
 its level or write an event does not prevent sending a request, replace
 the decoded result or protocol status, or skip a notification handler.
-Logging failures do not cause RPC retries.
+The same isolation applies to server startup, request handling, notification
+delivery and shutdown. A failed completion log after sending a reply preserves
+that reply and the connection. Logging failures do not cause RPC retries.
 
 A Game server can also use the standard application-level `Logging` section:
 

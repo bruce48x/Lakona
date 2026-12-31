@@ -146,7 +146,7 @@ public sealed class RpcServerHostBuilder
     public RpcServerHostBuilder UseLoggerFactory(ILoggerFactory loggerFactory)
     {
         _loggerFactory = loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
-        _logger = loggerFactory.CreateLogger<RpcServerHost>();
+        _logger = RpcDiagnosticLogger.Create(loggerFactory, typeof(RpcServerHost).FullName!);
         return this;
     }
 
