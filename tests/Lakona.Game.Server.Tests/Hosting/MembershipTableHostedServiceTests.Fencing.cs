@@ -237,6 +237,8 @@ public sealed partial class MembershipTableHostedServiceTests
         builder.Services.AddSingleton<MembershipProbeHandler>();
         builder.Services.AddSingleton<DistributedWorkAdmissionGate>();
         builder.Services.AddSingleton<LakonaServerReadinessState>();
+        builder.Services.AddSingleton(new ClusterShutdownStatus());
+        builder.Services.AddSingleton(new LocalActorNodeIdentity(new NodeId("server-1")));
         builder.Services.AddSingleton<MembershipTableHostedService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<MembershipTableHostedService>());
         builder.Services.AddSingleton<IClusterNodeDescriptorRefresher, ClusterMembershipDescriptorRefresher>();

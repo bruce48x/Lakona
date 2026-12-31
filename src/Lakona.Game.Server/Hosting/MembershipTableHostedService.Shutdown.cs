@@ -1,0 +1,134 @@
+using Lakona.Game.Cluster;
+using Lakona.Game.Server.Actors;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Lakona.Game.Server.Hosting;
+
+internal sealed partial class MembershipTableHostedService
+{
+    private readonly object shutdownGate = new();
+    private Task<MembershipPublication>? beginStoppingTask;
+    private Task<MembershipPublication>? deadTask;
+    internal ClusterShutdownStatus Shutdown { get; }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        CloseAdmission(ClusterShutdownReason.Requested);
+        safetyWindow.Dispose();
+        try
+        {
+            var stopping = await BeginStoppingAsync(cancellationToken).ConfigureAwait(false);
+            await base.StopAsync(cancellationToken).ConfigureAwait(false);
+            // BackgroundService's stop deadline can expire before ExecuteTask finishes.
+            // Do not report a clean stop or publish Dead while a worker is still running.
+            if (ExecuteTask is { } execution)
+            {
+                try { await execution.WaitAsync(cancellationToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (execution.IsCanceled && !executionStarted && !cancellationToken.IsCancellationRequested)
+                {
+                    // No worker started, so there are no resources left to join.
+                }
+            }
+            if (stopping == MembershipPublication.Confirmed)
+                await PublishOnce(ref deadTask, PublishDeadAsync, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            var result = Shutdown.Current;
+            logger.LogInformation(
+                "Cluster withdrawal. NodeId={NodeId} Reason={Reason} AdmissionClosed={AdmissionClosed} Stopping={Stopping} Dead={Dead}",
+                runtime.Node.Id, result.Reason, result.AdmissionClosed, result.Stopping, result.Dead);
+        }
+    }
+
+    internal async ValueTask<MembershipPublication> MarkUnavailableAsync()
+    {
+        CloseAdmission(ClusterShutdownReason.DescriptorRecoveryFailed);
+        await admissionGate.CloseAndDrainAsync(TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
+        return await BeginStoppingAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private void CloseAdmission(ClusterShutdownReason reason)
+    {
+        admissionGate.Fence();
+        readiness?.MarkStopping();
+        Shutdown.Closed(reason);
+    }
+
+    internal Task<MembershipPublication> BeginStoppingAsync(CancellationToken cancellationToken)
+    {
+        CloseAdmission(ClusterShutdownReason.Requested);
+        return PublishOnce(ref beginStoppingTask, PublishStoppingAsync, cancellationToken);
+    }
+
+    private Task<MembershipPublication> PublishOnce(
+        ref Task<MembershipPublication>? attempt,
+        Func<CancellationToken, Task<MembershipPublication>> publish,
+        CancellationToken cancellationToken)
+    {
+        TaskCompletionSource<MembershipPublication> completion;
+        lock (shutdownGate)
+        {
+            if (attempt is not null) return attempt;
+            if (!manager.HasJoined || cancellationToken.IsCancellationRequested || safetyToken.IsCancellationRequested)
+                return Task.FromResult(MembershipPublication.NotAttempted);
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            attempt = completion.Task;
+        }
+
+        // Reserve the shared result before running callbacks, without postponing
+        // cancellation of peer probes or running provider code under the lock.
+        _ = CompleteAsync();
+        return completion.Task;
+
+        async Task CompleteAsync()
+        {
+            try
+            {
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, safetyToken);
+                completion.SetResult(await publish(budget.Token).ConfigureAwait(false));
+            }
+            catch (Exception exception)
+            {
+                completion.SetException(exception);
+            }
+        }
+    }
+
+    private async Task<MembershipPublication> PublishStoppingAsync(CancellationToken token)
+    {
+        CancelPeerOperations();
+        if (token.IsCancellationRequested) return MembershipPublication.NotAttempted;
+        Shutdown.RecordStopping(MembershipPublication.Unknown);
+        try
+        {
+            await ObserveTableOperationAsync("stopping", () => manager.MarkStoppingAsync(token)).ConfigureAwait(false);
+            Shutdown.RecordStopping(MembershipPublication.Confirmed);
+            services.GetService<LocalActorNodeIdentity>()?.ConfirmStopping(manager.Local);
+            ClusterDiagnostics.RecordMembershipLifecycle("stopping");
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Could not publish the cluster node's Stopping state.");
+        }
+        return Shutdown.Current.Stopping;
+    }
+
+    private async Task<MembershipPublication> PublishDeadAsync(CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return MembershipPublication.NotAttempted;
+        Shutdown.RecordDead(MembershipPublication.Unknown);
+        try
+        {
+            await ObserveTableOperationAsync("dead", () => manager.MarkDeadAsync(token)).ConfigureAwait(false);
+            Shutdown.RecordDead(MembershipPublication.Confirmed);
+            ClusterDiagnostics.RecordMembershipLifecycle("dead");
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Could not publish graceful cluster shutdown.");
+        }
+        return Shutdown.Current.Dead;
+    }
+}

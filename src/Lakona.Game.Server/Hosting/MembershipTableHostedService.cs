@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Lakona.Game.Server.Hosting;
 
-internal sealed class MembershipTableHostedService : BackgroundService
+internal sealed partial class MembershipTableHostedService : BackgroundService
 {
     private readonly LakonaGameRuntimeOptions runtime;
     private readonly MembershipTableManager manager;
@@ -30,8 +30,6 @@ internal sealed class MembershipTableHostedService : BackgroundService
     private readonly Dictionary<NodeReference, int> failedProbes = [];
     private uint probeRound;
     private volatile bool executionStarted;
-    private readonly object shutdownGate = new();
-    private Task? beginStoppingTask;
     private readonly MembershipTableSafetyWindow safetyWindow;
     private readonly CancellationTokenSource safetyCancellation = new();
     private readonly CancellationTokenSource peerCancellation = new();
@@ -52,9 +50,11 @@ internal sealed class MembershipTableHostedService : BackgroundService
         ILogger<MembershipTableHostedService> logger,
         IHostApplicationLifetime? lifetime = null,
         TimeProvider? timeProvider = null,
-        LakonaServerReadinessState? readiness = null)
+        LakonaServerReadinessState? readiness = null,
+        ClusterShutdownStatus? shutdown = null)
     {
         this.runtime = runtime;
+        Shutdown = shutdown ?? new ClusterShutdownStatus();
         this.manager = manager;
         this.membership = membership;
         this.probes = probes;
@@ -107,7 +107,7 @@ internal sealed class MembershipTableHostedService : BackgroundService
         }
         catch
         {
-            admissionGate.Fence();
+            CloseAdmission(ClusterShutdownReason.StartupFailed);
             safetyWindow.Dispose();
             throw;
         }
@@ -118,34 +118,6 @@ internal sealed class MembershipTableHostedService : BackgroundService
             local.Incarnation.Value);
     }
 
-    public override async Task StopAsync(CancellationToken cancellationToken)
-    {
-        admissionGate.Fence();
-        safetyWindow.Dispose();
-        using var shutdownBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, safetyToken);
-        await BeginStoppingAsync(shutdownBudget.Token).ConfigureAwait(false);
-        await base.StopAsync(cancellationToken).ConfigureAwait(false);
-        // BackgroundService's stop deadline can expire before ExecuteTask finishes.
-        // Do not report a clean stop or publish Dead while a worker is still running.
-        if (ExecuteTask is { } execution)
-        {
-            try { await execution.WaitAsync(cancellationToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (execution.IsCanceled && !executionStarted && !cancellationToken.IsCancellationRequested)
-            {
-                // BackgroundService may cancel its queued task before ExecuteAsync
-                // starts. No worker owns resources in that case, so shutdown can finish.
-            }
-        }
-        try
-        {
-            await ObserveTableOperationAsync("dead", () => manager.MarkDeadAsync(shutdownBudget.Token)).ConfigureAwait(false);
-            ClusterDiagnostics.RecordMembershipLifecycle("dead");
-        }
-        catch (Exception exception)
-        {
-            logger.LogWarning(exception, "Could not publish graceful cluster shutdown.");
-        }
-    }
 
     internal async ValueTask RefreshDescriptorAsync(CancellationToken cancellationToken = default)
     {
@@ -156,35 +128,6 @@ internal sealed class MembershipTableHostedService : BackgroundService
         budget.Token.ThrowIfCancellationRequested();
     }
 
-    internal async ValueTask MarkUnavailableAsync()
-    {
-        await admissionGate.CloseAndDrainAsync(TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
-        await BeginStoppingAsync(CancellationToken.None).ConfigureAwait(false);
-    }
-
-    internal Task BeginStoppingAsync(CancellationToken cancellationToken)
-    {
-        lock (shutdownGate)
-        {
-            return beginStoppingTask ??= BeginStoppingCoreAsync(cancellationToken);
-        }
-    }
-
-    private async Task BeginStoppingCoreAsync(CancellationToken cancellationToken)
-    {
-        CancelPeerOperations();
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, safetyToken);
-        try
-        {
-            await ObserveTableOperationAsync("stopping", () => manager.MarkStoppingAsync(budget.Token)).ConfigureAwait(false);
-            services.GetService<LocalActorNodeIdentity>()?.ConfirmStopping(manager.Local);
-            ClusterDiagnostics.RecordMembershipLifecycle("stopping");
-        }
-        catch (Exception exception)
-        {
-            logger.LogWarning(exception, "Could not publish the cluster node's Stopping state.");
-        }
-    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -209,8 +152,7 @@ internal sealed class MembershipTableHostedService : BackgroundService
             {
                 if (!budget.IsCancellationRequested)
                 {
-                    admissionGate.Fence();
-                    readiness?.MarkStopping();
+                    CloseAdmission(ClusterShutdownReason.WorkerStopped);
                     if (identityLost.Task.IsCompletedSuccessfully)
                     {
                         // Leave the worker's completion stack before running user
@@ -246,8 +188,7 @@ internal sealed class MembershipTableHostedService : BackgroundService
     {
         // Every caller observes the closed gate before receiving its error.
         // Only the background owner runs cancellation and host callbacks.
-        admissionGate.Fence();
-        readiness?.MarkStopping();
+        CloseAdmission(ClusterShutdownReason.IdentityLost);
         identityLost.TrySetResult(exception);
     }
 
@@ -335,6 +276,7 @@ internal sealed class MembershipTableHostedService : BackgroundService
 
     private void OnSafetyWindowExpired()
     {
+        CloseAdmission(ClusterShutdownReason.SafetyWindowExpired);
         logger.LogCritical("Membership table contact exceeded the safety window; distributed-work admission is fenced.");
         ClusterDiagnostics.RecordMembershipLifecycle("table_unavailable");
         try { lifetime?.StopApplication(); }
@@ -357,7 +299,7 @@ internal sealed class MembershipTableHostedService : BackgroundService
 
     public override void Dispose()
     {
-        admissionGate.Fence();
+        CloseAdmission(ClusterShutdownReason.Disposed);
         manager.Fenced -= OnIdentityLost;
         safetyWindow.Dispose();
         CancelMembershipOperations();

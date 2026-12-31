@@ -124,8 +124,10 @@ public sealed class StartupActorHostedServiceTests
                 TestContext.Current.CancellationToken);
             await transaction.ActivateAsync(TestContext.Current.CancellationToken);
 
-            await Assert.ThrowsAsync<AggregateException>(async () =>
+            var failure = await Assert.ThrowsAsync<AggregateException>(async () =>
                 await transaction.RollbackAsync(TestContext.Current.CancellationToken));
+            Assert.Contains("closed locally", failure.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("Stopping=Confirmed", failure.Message, StringComparison.Ordinal);
 
             Assert.True(refresher.WasMarkedUnavailable);
             Assert.Empty(provider.GetRequiredService<StartupActorDescriptorCatalog>().Snapshot());

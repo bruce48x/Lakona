@@ -175,6 +175,7 @@ public static class LakonaGameServerServiceCollectionExtensions
         services.TryAddSingleton<MembershipProbeHandler>();
         services.TryAddSingleton<IMembershipProbeHandler>(provider =>
             provider.GetRequiredService<MembershipProbeHandler>());
+        services.TryAddSingleton(_ => new ClusterShutdownStatus());
         services.TryAddSingleton<MembershipTableHostedService>();
         services.TryAddSingleton<LakonaNodeLifecycle>();
         if (!services.Any(static descriptor =>

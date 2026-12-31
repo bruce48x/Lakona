@@ -45,6 +45,7 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
     private JoinedIdentity Identity => local ?? throw new InvalidOperationException("The local node has not joined membership.");
 
     public NodeReference Local => Identity.Reference;
+    internal bool HasJoined => local is not null;
 
     // Allocation is attempted once, including failures with an unknown commit outcome.
     // The host calls this outside its retry loop; direct JoinAsync callers share it.

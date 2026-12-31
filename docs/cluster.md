@@ -788,6 +788,21 @@ the node from new routing before cleanup starts. Directory and transport stay
 alive long enough for deactivation hooks and exact route release; only after
 that work finishes may Membership declare the incarnation `Dead`.
 
+Hosts can retain the root service `ClusterShutdownStatus` before disposal and
+read its immutable `Current` snapshot after stopping. `AdmissionClosed` and
+`Reason` describe the local fence and its first cause. They do not establish
+that existing work has finished. `Stopping` and `Dead` separately report
+`NotAttempted`, `Unknown` or `Confirmed`. A lost response can leave the result
+unknown even when storage accepted the write. An unconfirmed withdrawal cannot
+authorize a final `Dead` write or the last-owner release exception.
+
+The built-in `IClusterNodeDescriptorRefresher.MarkUnavailableAsync` closes
+admission locally. Its return alone gives no durable handoff guarantee.
+The structured withdrawal log includes the reason and both publication
+outcomes. The existing `RunAsync` exit code describes host completion only.
+An operator must check the shutdown evidence or the exact durable row before
+treating an exit as a confirmed handoff.
+
 The routing snapshot omits Stopping members. The local identity records a
 successful Stopping commit separately; absence from the snapshot is not proof
 of graceful shutdown. If the last Active owner leaves, only release by an

@@ -9,8 +9,8 @@ internal sealed class ClusterMembershipDescriptorRefresher(
         return membership.RefreshDescriptorAsync(cancellationToken);
     }
 
-    public ValueTask MarkUnavailableAsync()
+    public async ValueTask MarkUnavailableAsync()
     {
-        return membership.MarkUnavailableAsync();
+        await membership.MarkUnavailableAsync().ConfigureAwait(false);
     }
 }

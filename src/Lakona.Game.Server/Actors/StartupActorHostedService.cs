@@ -159,8 +159,9 @@ internal sealed class StartupActorHostedService(
                     withdrawException);
             }
 
+            var publication = services.GetService<ClusterShutdownStatus>()?.Current.Stopping.ToString() ?? "Unreported";
             throw new AggregateException(
-                "Startup Actor publication recovery failed; the node was marked unavailable.",
+                $"Startup Actor publication recovery failed. Distributed admission is closed locally. Membership Stopping={publication}.",
                 cause,
                 restoreException);
         }
