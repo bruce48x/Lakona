@@ -64,7 +64,7 @@ public sealed class MembershipProviderValidationRepositoryTests
         Assert.Contains($"class {testClass} : MembershipTableContractTests", source, StringComparison.Ordinal);
         Assert.Contains($"[Trait(\"Category\", \"{category}Integration\")]", source, StringComparison.Ordinal);
         Assert.Contains($"Run mandatory {displayName} Membership contract", workflow, StringComparison.Ordinal);
-        Assert.Contains($"--filter \"Category={category}Integration\"", workflow, StringComparison.Ordinal);
+        Assert.Contains($"-Suite {category} -ArtifactsPath", workflow, StringComparison.Ordinal);
 
         if (service is not null)
         {
@@ -73,6 +73,7 @@ public sealed class MembershipProviderValidationRepositoryTests
 
         if (connectionVariable is not null)
         {
+            Assert.Contains($"-Suite {category} -ArtifactsPath artifacts/test -ContractResult $env:MEMBERSHIP_CONTRACT", workflow, StringComparison.Ordinal);
             Assert.Contains(connectionVariable, source, StringComparison.Ordinal);
             Assert.Contains($"          {connectionVariable}:", workflow, StringComparison.Ordinal);
         }

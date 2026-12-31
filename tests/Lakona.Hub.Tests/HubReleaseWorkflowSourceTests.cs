@@ -102,8 +102,9 @@ public sealed class HubReleaseWorkflowSourceTests
         Assert.Contains("$version = & ./scripts/hub/Get-HubReleaseVersion.ps1", workflow, StringComparison.Ordinal);
         Assert.Contains("Reject an already-published version", workflow, StringComparison.Ordinal);
         Assert.Contains("Bump src/Lakona.Hub/Lakona.Hub.csproj", workflow, StringComparison.Ordinal);
-        Assert.Contains("dotnet test tests/Lakona.Hub.Tests/Lakona.Hub.Tests.csproj", workflow, StringComparison.Ordinal);
-        Assert.Contains("--filter HubVersion", workflow, StringComparison.Ordinal);
+        Assert.Contains("Invoke-TestSuite.ps1 -Project tests/Lakona.Hub.Tests/Lakona.Hub.Tests.csproj", workflow, StringComparison.Ordinal);
+        Assert.Contains("-Suite HubVersion -Configuration Release", workflow, StringComparison.Ordinal);
+        Assert.Contains("-Suite WindowsInstaller -Configuration Release", workflow, StringComparison.Ordinal);
         Assert.Contains("-p:Version=${{ needs.validate.outputs.version }}", workflow, StringComparison.Ordinal);
         Assert.Contains("--target '${{ github.sha }}'", workflow, StringComparison.Ordinal);
         Assert.DoesNotContain("inputs.version", workflow, StringComparison.Ordinal);

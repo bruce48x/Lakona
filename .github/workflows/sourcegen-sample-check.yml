@@ -20,6 +20,7 @@ on:
       - "samples/Game.Unity.*/**"
       - "samples/Rpc.*/**"
       - "scripts/unity/**"
+      - "scripts/testing/**"
       - "scripts/rpc/test-unity-sample-shutdown.ps1"
       - "tests/Unity/**"
       - "tests/Lakona.RepositoryGuards.Tests/Unity*.cs"
@@ -43,6 +44,7 @@ on:
       - "samples/Game.Unity.*/**"
       - "samples/Rpc.*/**"
       - "scripts/unity/**"
+      - "scripts/testing/**"
       - "scripts/rpc/test-unity-sample-shutdown.ps1"
       - "tests/Unity/**"
       - "tests/Lakona.RepositoryGuards.Tests/Unity*.cs"
@@ -103,17 +105,19 @@ jobs:
           ./scripts/unity/restore-samples.ps1 -Check
 
       - name: Check sample structure and versions
+        shell: pwsh
         run: |
-          dotnet test tests/Lakona.RepositoryGuards.Tests/Lakona.RepositoryGuards.Tests.csproj --filter FullyQualifiedName~Unity
-          dotnet test tests/Lakona.ProjectSystem.Tests/Lakona.ProjectSystem.Tests.csproj --filter "FullyQualifiedName~RpcUnitySamples|FullyQualifiedName~DependencyPlannerTests"
+          ./scripts/testing/Invoke-TestSuite.ps1 -Project tests/Lakona.RepositoryGuards.Tests/Lakona.RepositoryGuards.Tests.csproj -Suite UnityRepository
+          ./scripts/testing/Invoke-TestSuite.ps1 -Project tests/Lakona.ProjectSystem.Tests/Lakona.ProjectSystem.Tests.csproj -Suite UnityProjects
 
       - name: Run Agar and MMO server tests
+        shell: pwsh
         env:
           AGAR_TEST_POSTGRES: "Host=127.0.0.1;Port=5432;Database=agar_tests;Username=lakona;Password=lakona_test_password"
           AGAR_TEST_REDIS: "127.0.0.1:6379"
         run: |
-          dotnet test samples/Game.Unity.Agar/tests/BusinessLogic.Tests/BusinessLogic.Tests.csproj -c Release
-          dotnet test samples/Game.Unity.MMO/tests/BusinessLogic.Tests/BusinessLogic.Tests.csproj -c Release
+          ./scripts/testing/Invoke-TestSuite.ps1 -Project samples/Game.Unity.Agar/tests/BusinessLogic.Tests/BusinessLogic.Tests.csproj -Suite RequiredProject -Configuration Release
+          ./scripts/testing/Invoke-TestSuite.ps1 -Project samples/Game.Unity.MMO/tests/BusinessLogic.Tests/BusinessLogic.Tests.csproj -Suite RequiredProject -Configuration Release
 
       - name: Check source-generated samples
         run: pwsh -NoProfile -File scripts/rpc/check-generated-code.ps1 -Configuration Release

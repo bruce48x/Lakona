@@ -57,11 +57,24 @@ unrelated test scheduling. Ensure cleanup also runs when an assertion fails.
 The repository test script builds `tests/Tests.slnx` and its fixtures once.
 To avoid races between test projects, it waits for each project's test run to
 finish before starting the next. The additional Release allocation check builds
-its own Release dependencies.
+its own Release dependencies. The two ProcessTests projects, the two
+Game.Testing fixtures and the Hub installation fixture are build inputs.
+The runner skips test discovery only for those five projects.
 
 The script uses minimal console logging, retaining failure
 details and final summaries, and writes TRX and hang sequences beneath
 `artifacts/test/<configuration>/results/<project>`.
+
+[Invoke-TestSuite.ps1](../../scripts/testing/Invoke-TestSuite.ps1) gives
+each invocation a unique TRX path. The runner checks the exit code, run
+completion, assembly, individual outcomes and required identities. A missing
+report, a filter with zero matches or an entirely skipped project fails.
+Ordinary project runs may skip environment-dependent tests. The repository
+version checks, both Release cache-hit cases, selected daily suites and
+the packaged Windows installation test must execute and pass. Update the
+[selection and required cases](../../scripts/testing/TestEvidence.ps1)
+together when renaming a required test.
+
 Five minutes without test progress aborts the test host, so stalled tests can
 be identified before the CI job timeout. Real dependency-packaging tests also
 cancel their build and run operations after three minutes per case.
@@ -245,7 +258,10 @@ variables, and workflow filters connected. External-provider tests skip when
 their service is absent unless the workflow step sets
 `LAKONA_REQUIRE_MEMBERSHIP_PROVIDER_TESTS=true`. Mandatory provider steps use
 that switch so a missing connection variable fails instead of silently reducing
-Daily Validation coverage.
+Daily Validation coverage. The InMemory step also provides its verified
+TRX to the three external steps in that job. Each step must pass every
+shared case with the same theory arguments plus its selected provider tests.
+A successful local helper test cannot substitute for the storage contract.
 
 The local Agar three-node E2E keeps a Unity client in an active match while
 `data-1` is restarted. After the topology change, the client must recover both

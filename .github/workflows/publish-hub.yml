@@ -55,10 +55,16 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Test Hub
-        run: dotnet test tests/Lakona.Hub.Tests/Lakona.Hub.Tests.csproj -c Release -m:1 /nr:false /p:UseSharedCompilation=false
+        shell: pwsh
+        run: >-
+          ./scripts/testing/Invoke-TestSuite.ps1 -Project tests/Lakona.Hub.Tests/Lakona.Hub.Tests.csproj
+          -Configuration Release -SerialBuild
 
       - name: Check Hub version
-        run: dotnet test tests/Lakona.RepositoryGuards.Tests/Lakona.RepositoryGuards.Tests.csproj -c Release -m:1 /nr:false /p:UseSharedCompilation=false --filter HubVersion
+        shell: pwsh
+        run: >-
+          ./scripts/testing/Invoke-TestSuite.ps1 -Project tests/Lakona.RepositoryGuards.Tests/Lakona.RepositoryGuards.Tests.csproj
+          -Suite HubVersion -Configuration Release -SerialBuild
 
   build:
     needs: validate
@@ -163,9 +169,9 @@ jobs:
         shell: pwsh
         env:
           LAKONA_HUB_ACCEPTANCE_PACKAGE: ${{ github.workspace }}/artifacts/packages/hub-win-x64/lakona-hub-${{ needs.validate.outputs.version }}-win-x64-user.zip
-        run: |
-          dotnet test tests/Lakona.Hub.Tests/Lakona.Hub.Tests.csproj -c Release --filter WindowsInstallerAcceptanceTests --blame-hang-timeout 5m --blame-hang-dump-type none
-          if ($LASTEXITCODE -ne 0) { throw 'Windows installation acceptance failed.' }
+        run: >-
+          ./scripts/testing/Invoke-TestSuite.ps1 -Project tests/Lakona.Hub.Tests/Lakona.Hub.Tests.csproj
+          -Suite WindowsInstaller -Configuration Release
 
       - name: Build macOS DMG
         if: runner.os == 'macOS'
