@@ -596,7 +596,7 @@ If creation fails after acquiring a claim, the selected node keeps that exact
 claim until accepted startup work has drained. Unconfirmed drain or release
 leaves a non-callable Catalog entry visible to recovery and later destroy
 retries; caller cancellation alone never makes the Actor available to a new
-owner. See [Actor lifecycle](actor.md#lifecycle).
+owner. See [Actor lifecycle](actor.md#actor-lifecycle).
 
 If an owner leaves membership, new routing cannot use that incarnation.
 Recovery inspects surviving `ActorActivationCatalog` snapshots and re-establishes
@@ -717,7 +717,8 @@ unchanged. Initialization arguments travel in the request, never Directory recor
 the selected owner applies them only during new activation. An unsupported method
 fails explicitly on older nodes. Directory ownership can precede ActorStart completion,
 so Ensure confirms readiness at the exact owner before returning. See
-[Actor initialization input](actor.md#initialization-input) for input and retry rules.
+[Initialization arguments](actor.md#initialization-arguments) and
+[concurrent creation and failure recovery](actor.md#concurrent-creation-and-failure-recovery).
 
 - Table refreshes and probes are periodic, not on every gameplay request.
 - Probe fan-out is bounded by `MonitoredNodes` and `IndirectProbes`.

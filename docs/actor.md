@@ -1,69 +1,59 @@
 # Actors and Hotfix Behavior
 
-A Lakona game Actor is one programming model split across two application
-assemblies. Stable `Server.App` owns identity and long-lived mutable state;
-reloadable `Server.Hotfix` owns the behavior that reads and changes that state.
-Neither half is an independently usable Actor model.
+When two players ask for the last seat in a room, the room must decide
+which request succeeds. A Lakona Actor owns the roster and processes one
+request at a time. The game can change the admission rule while the room
+is running and keep the players already in it.
 
-Actors model long-lived mutable game state such as rooms, players, lobbies,
-matchmaking queues, leaderboards, and schedulers. An Actor is a concurrency
-boundary. It is not an ECS entity, an ORM model, a persistence mechanism, or a
-transparent distributed object.
-
-Lakona exposes one public Actor API for game code:
-`Lakona.Game.Server.Actors`. The same runtime owns identity, lifecycle,
-sequential dispatch, and diagnostics. Its mailbox is an execution mechanism,
-not a second Actor API or activation registry.
-
-## Reading Map
-
-| Question | Start here |
-| --- | --- |
-| How do stable state and reloadable behavior form one Actor? | [Defining An Actor](#defining-an-actor) |
-| Which generated selector should business code use? | [Calling Actors](#calling-actors) |
-| What happens during one call or timer callback? | [Actor Turns And Hotfix Generations](#actor-turns-and-hotfix-generations) |
-| How is an Actor identified? | [Identity And Keys](#identity-and-keys) |
-| How is an Actor created or destroyed? | [Lifecycle](#lifecycle) |
-| How do fixed replicas and scheduled work behave? | [Startup Actors](#startup-actors) and [Timers](#timers) |
-| How do failures and diagnostics surface? | [Failure Model](#failure-model) and [Diagnostics And Privacy](#diagnostics-and-privacy) |
-| Where are the distributed and internal algorithms? | [Runtime And Cluster Internals](#runtime-and-cluster-internals) |
+Start with [Your First Actor](#your-first-actor) to build that room. See the
+[Execution Model](#execution-model) for ordering and hot reload, or the
+[Contract Reference](#contract-reference) for type rules and diagnostics.
 
 ## Mental Model
 
+Choose an Actor boundary around decisions that must happen in sequence.
+A room can own its whole roster. Players, lobbies, matchmaking queues,
+leaderboards, and schedulers can each own other decisions. The game chooses
+what to persist and how to recover it after process loss.
+
+An *activation* is one live instance of a logical Actor. It has a bounded
+mailbox. Each time the mailbox runs a message, the Actor takes a *turn*.
+
 ```mermaid
 flowchart LR
-    B["Game business code"] --> A["Generated ActorAccess<br/>business-facing facade"]
-    A --> Q["Call an existing activation"]
-    A --> P["Create, ensure, or destroy"]
-    Q --> C["ActorActivationCatalog<br/>one local authority per ActorId"]
-    P --> C
-
-    subgraph Cell["One Actor activation"]
-        S["Stable Actor instance<br/>identity and mutable state"]
-        M["Mailbox<br/>bounded sequential dispatch"]
-        H["Current Hotfix Behavior<br/>game decisions"]
-        M --> H --> S
+    G["Game code"] --> A["ActorAccess"]
+    A --> M
+    subgraph R["One room activation"]
+        M["Mailbox"] --> B["RoomBehavior"]
+        B -->|reads and updates| S["RoomActor state"]
     end
-
-    C --> Cell
-    D["Membership and Actor Directory"] -.-> Q
-    D -.-> P
+    H["Hotfix reload"] -.->|replaces behavior for later turns| B
 ```
 
-`ActorActivationCatalog` owns the exact local activation, lifecycle state,
-Actor instance, Directory claim, and mailbox for each `ActorId`. Calls enter
-the mailbox and execute the current Hotfix Behavior against the stable Actor
-instance. Membership and Actor Directory locate and fence an activation; they
-do not store application state.
+Two assemblies implement one programming model. `Server.App` holds stable
+identity and mutable state. `Server.Hotfix` supplies the Behavior that
+reads and changes it. Both are required. The Actor defines a concurrency
+boundary. It does not impose an ECS or ORM model, persist its state, or
+hide a network call behind ordinary object access.
 
-## Defining An Actor
+## Your First Actor
 
-Hotfix is mandatory for Lakona game servers. User-authored Actor classes in
-`Server.App` are stable state holders. Matching Behavior classes in
-`Server.Hotfix` contain game decisions.
+In a [generated server](tool/default-experience.md), enable the `battle`
+role on a node that can host the room. Use a normal game server with
+[cluster routing](#choosing-a-selector), even when all roles run in one
+process. The example uses the paired assemblies' existing internal access
+and the server project's implicit .NET usings.
+
+### Define the Actor
+
+Put the room, its key, and the messages in `Server.App`. The room owns
+the member set. Callers send a player ID and receive a decision.
 
 ```csharp
-// Server.App
+using Lakona.Game.Server;
+using Lakona.Game.Server.Actors;
+using MemoryPack;
+
 public readonly record struct RoomId(string Value);
 
 [NodeRole("battle")]
@@ -71,49 +61,117 @@ public sealed class RoomActor : Actor<RoomId>
 {
     internal readonly HashSet<string> Members = new(StringComparer.Ordinal);
 }
+
+[MemoryPackable(GenerateType.VersionTolerant)]
+public sealed partial class JoinRoomRequest
+{
+    [MemoryPackOrder(0)] public string PlayerId { get; set; } = "";
+}
+
+[MemoryPackable(GenerateType.VersionTolerant)]
+public sealed partial class JoinRoomReply
+{
+    [MemoryPackOrder(0)] public bool Accepted { get; set; }
+}
 ```
 
+### Implement the Behavior
+
+Put the rule in `Server.Hotfix`. Checking capacity and adding a player
+happen in the same turn. An existing member can repeat the request even
+when all four seats are taken.
+
 ```csharp
-// Server.Hotfix
+using Lakona.Game.Server.Hotfix.Abstractions;
+
 [HotfixBehaviorOf(typeof(RoomActor))]
 public sealed partial class RoomBehavior
 {
     public ValueTask<JoinRoomReply> JoinAsync(
-        RoomActor self,
-        JoinRoomRequest request)
+        RoomActor self, JoinRoomRequest request)
     {
-        self.Members.Add(request.PlayerId);
+        var members = self.Members;
+        var accepted = members.Contains(request.PlayerId)
+            || (members.Count < 4 && members.Add(request.PlayerId));
         return new ValueTask<JoinRoomReply>(
-            new JoinRoomReply { Accepted = true });
+            new JoinRoomReply { Accepted = accepted });
     }
 }
 ```
 
-Public ordinary Behavior methods form the remotely callable Actor API by default.
-Property and event accessors, lifecycle hooks and timer callbacks are excluded. Use
-`[ActorMethod("stable-name")]` to preserve wire identity while a C# method name
-changes. Use `[ActorIgnore]` for public composition helpers that must not enter
-generation or remote dispatch. The attributes are mutually exclusive, and an
-explicit method name must not be empty.
+### Create, Call, and Destroy the Actor
 
-Generated Actor source explicitly enables its nullable context, independently
-of the consuming project's nullable setting. Optional module resolution retains
-its nullable return annotation; consumers do not need to suppress CS8669 for
-framework-generated code.
+Inject the generated `ActorAccess` into a Hotfix service. Import
+`Lakona.Game.Server.Hotfix` for the selectors and their extension methods.
+In a method with `ActorAccess actors` and `CancellationToken ct`,
+create a fresh room, join it, and retire it when the example ends.
 
-Generated selectors and the [Hotfix manifest](hotfix/architecture.md#contract-discovery)
-use the same Actor method keys and IDs. The loader verifies the key hash before
-registering the generated ID.
-Array identities preserve their rank and use the element type's assembly; nested
-generic identities include all enclosing type arguments, from outermost to
-innermost. This applies to both request and result types. The wire serializer
-determines which of these types can be sent over the network.
+```csharp
+var roomId = new RoomId("room-42");
+await actors.Place<RoomActor>(roomId).CreateAsync(ct);
 
-Behavior methods mutate only their target Actor's state. Calls to another
-Actor go through generated selectors so routing and placement intent remain
-explicit. Actor state must not store transport callbacks, session callback
-objects, Behavior instances, Hotfix delegates, or hand-written string
-dispatch.
+var reply = await actors.Route<RoomActor>(roomId).CallAsync(
+    static behavior => behavior.JoinAsync,
+    new JoinRoomRequest { PlayerId = "alice" },
+    ct);
+
+// At the end of the match, the coordinator retires the room.
+await actors.Place<RoomActor>(roomId).DestroyAsync(ct);
+```
+
+These are three separate operations. `Route` never creates a missing room,
+and a failed join does not undo creation. A real coordinator decides when
+to clean up on failure. See the [Agar room allocation example](../samples/Game.Unity.Agar/Server/Hotfix/Matchmaking/MatchmakingBehavior.Runtime.cs).
+Use [`EnsureAsync`](#creating-and-ensuring-actors) when an existing room
+is acceptable.
+
+## Defining an Actor
+
+### State and Behavior
+
+Define the stable class in `Server.App` as `Actor<TKey>` and declare one
+`[NodeRole]`. The role determines which nodes may host it. Choose an
+[Actor key](#identity-and-keys) that means the same thing wherever the
+Actor runs. For example, use the match's room ID, even if every participant
+is connected to a different gateway.
+
+In `Server.Hotfix`, bind one partial Behavior class to the stable type with
+`[HotfixBehaviorOf(typeof(RoomActor))]`. Put game decisions here. Use field
+initializers for collections and values that need no runtime context.
+Use [lifecycle hooks](#startup-and-shutdown-hooks) for initialization and
+cleanup that need services, timers, game rules, or the Actor context.
+
+### Identity and Keys
+
+Read the business key from `ActorContext.Key`. Parsing `ActorContext.Id`
+by stripping the Actor name would leave an escaped value.
+
+| Value | What it identifies | Example use |
+| --- | --- | --- |
+| `RoomId` | The game's typed key | Pass it to `Place` or `Route`. |
+| `self.Context.Key` | The decoded key string | Load the room's saved state. |
+| `self.Context.Id` | The logical Actor, including its type | Correlate operations across activations. |
+| `self.Context.ActivationId` | This live instance | Recognize a callback from a previous instance. |
+
+The Behavior can read `self.Context.ActivationId` from `[ActorStart]` onward,
+including ordinary calls, timers, and `[ActorStop]`. It is available for both
+local-only and distributed Actors. For distributed Actors it matches the
+Directory record's `ActivationId`.
+
+The value stays unchanged across Hotfix reloads and idempotent `EnsureAsync`
+calls. Destroying and recreating an Actor produces a new value even when its
+`ActorContext.Id` stays the same. The activation ID is random. It provides
+neither version ordering nor durable identity. External storage must enforce
+any conditional writes that use it. A context created with the public
+constructor has the default activation ID until the framework assigns a
+context during hosting.
+
+Actor IDs are global business identities. Keep node IDs, endpoints,
+connection IDs, callback state, and RPC sessions out of them. See
+[Actor and Method Identity](#actor-and-method-identity) for supported key
+types, formatting, and wire compatibility.
+
+### State Access Rules
 
 Stable Actor fields and properties should be `internal` unless they are an
 intentional public application contract. `Server.App` grants internal
@@ -123,68 +181,74 @@ whose `[HotfixBehaviorOf]` targets it. Access from a service, lifecycle helper,
 or another Actor's Behavior produces `LAKONA20031` as a build error.
 Explicitly public members are not restricted by this diagnostic.
 
-Actor classes do not expose activation or deactivation overrides. Initialize
-context-independent collections and value state with field initializers. Any
-initialization or cleanup that needs the Actor context, application services,
-timers, or business rules belongs exclusively in the matching Behavior's
-`[ActorStart]` or `[ActorStop]` method. This keeps stable Actors as state
-holders and gives each lifecycle phase one user-authored entry point.
+A Behavior may mutate only its target Actor's state. Store long-lived
+runtime handles on the stable Actor. Never keep transport or session
+callbacks, Behavior instances, or Hotfix delegates there. They can outlive
+their connection or keep a retired generation loaded. Use generated
+selectors for other Actors and avoid hand-written string dispatch.
 
-Actor request, reply, timer, and lifecycle DTOs are stable protocol contracts,
-not Actor state. Remote request and reply DTOs live in non-Hotfix assemblies
-and use `[MemoryPackable(GenerateType.VersionTolerant)]` with explicit,
-never-reassigned `MemoryPackOrder` values. This permits additive rolling
-changes without putting Hotfix types in the serialized graph.
+### Method and Data Contracts
 
-Lifecycle and timer methods also live on the Behavior:
+A public ordinary Behavior method takes the Actor and a request DTO and
+returns `ValueTask` or `ValueTask<TResult>`. It has no caller cancellation
+token. By default these methods are remotely callable. Property and event
+accessors, lifecycle hooks, and timer callbacks are excluded.
 
-```csharp
-[ActorStart]
-public ValueTask StartAsync(RoomActor self, ActorStartCall call) => default;
+Use `[ActorMethod("stable-name")]` to keep a wire name across a C# rename.
+Use `[ActorIgnore]` to exclude a public composition helper from generation
+and remote dispatch. These attributes are mutually exclusive. An explicit
+name must be nonempty.
 
-[ActorStop]
-public ValueTask StopAsync(RoomActor self, ActorStopCall call) => default;
-```
-
-`LAKONA20011` rejects Actor business methods placed in the stable App. Store
-long-lived runtime handles in stable Actor state; Hotfix objects must never
-keep an old generation alive.
+Requests, replies, timer arguments, and initialization arguments are stable
+contracts. Keep Hotfix types out of their serialized graphs. For remote
+request and reply DTOs use `[MemoryPackable(GenerateType.VersionTolerant)]`
+in a non-Hotfix assembly. Assign explicit `MemoryPackOrder` values and
+never reassign them, so later versions can add fields during a compatible
+rollout. [Initialization](#initialization-argument-contracts) and
+[timer arguments](#timer-argument-contracts) have different serialization
+rules.
 
 ## Calling Actors
 
-Generated APIs expose one injectable `ActorAccess` root:
+### Choosing a Selector
 
-```csharp
-public sealed class ActorAccess
-{
-    public LocalActor<TActor> Local<TActor>(RoomId id)
-        where TActor : Actor<RoomId>;
+The generated `ActorAccess` is the single injectable entry point for game
+code. First decide whether to call an existing Actor or manage its lifetime.
 
-    public ActorRoute<TActor> Route<TActor>(RoomId id)
-        where TActor : Actor<RoomId>;
+| Selector | Use it when |
+| --- | --- |
+| `Route<TActor>(id)` | An existing Actor may be local or remote. This is the normal business path. |
+| `Local<TActor>(id)` | You have proved this process owns the Actor and want to bypass route lookup. |
+| `Place<TActor>(id)` | You need to [create, ensure, or destroy](#actor-lifecycle) an activation. |
+| `Startup<TActor>(key)` | A business key must reach its assigned [Startup Actor](#startup-actors) replica. |
 
-    public ActorPlacement<TActor, RoomId> Place<TActor>(RoomId id)
-        where TActor : Actor<RoomId>;
+[Generated overloads](#generated-selector-types) bind each ordinary key
+type to `Actor<TKey>`. Passing the wrong key type fails compilation.
+A Startup selector takes the key type from the group's registration.
 
-    public StartupActor<TActor, string> Startup<TActor>(string key)
-        where TActor : Actor;
-}
-```
+**Ordinary calls, posts, and timers never create a missing Actor.**
+`Route` requires an Actor Directory, even in a one-node deployment. A
+process-local runtime alone supports `Local` and local placement. Actors
+marked `[ActorLocalOnly]` skip the Directory and route cache.
 
-Use the selector that expresses the caller's intent:
+### CallAsync and PostAsync
 
-- `Route(id)` is the normal business path. It locates and calls an existing
-  logical Actor locally or remotely.
-- `Local(id)` bypasses route lookup and calls only the current process. Use it
-  only after current-node ownership has already been proven.
-- `Place(id)` creates, ensures, or destroys an activation through the
-  cluster-aware lifecycle boundary.
-- `Startup(key)` calls an Actor group registered by
-  `[HotfixConfigureActors]` and preserves affinity for the business key.
+| What the caller needs | `CallAsync` | `PostAsync` |
+| --- | --- | --- |
+| Wait until the target mailbox accepts the work | Yes | Yes |
+| Wait for Behavior execution to finish | Yes | No |
+| Receive a result | If the method returns one | Only methods without a result support posts |
+| Observe an admission failure, including backpressure | Yes | Yes |
+| Observe a later Behavior failure | Yes | Execution-side diagnostics only |
 
-Ordinary `Route`, `Local`, calls, posts, and timers never create a missing
-Actor. Actor/key mismatches are compile errors because generated overloads bind
-each business key type to `Actor<TKey>`.
+Use `CallAsync` when completion matters, even for a method with no result.
+Use `PostAsync` when handing the work to the target mailbox is sufficient.
+A remote post waits for the receiving node's acceptance reply. Local and
+remote posts have the same completion rule.
+
+For example, a room coordinator needs the join decision. A caller that
+has proved local ownership can also queue a later tick if the Behavior
+defines a `RunTickAsync` method returning `ValueTask`.
 
 ```csharp
 var reply = await actors
@@ -198,193 +262,128 @@ await actors
     .Local<RoomActor>(roomId)
     .PostAsync(
         static behavior => behavior.RunTickAsync,
-        request,
+        tickRequest,
         cancellationToken);
 ```
-
-`CallAsync` waits for the Behavior reply and surfaces a typed call failure.
-`PostAsync` is acceptance-only: it completes when the target mailbox accepts
-ownership of the work. A remote route waits for the receiving node's acceptance
-reply, not for the Behavior to finish. Local and remote routes both report
-admission failures, including mailbox backpressure, to the caller. Subsequent
-Behavior failures belong to execution-side diagnostics; use `CallAsync` when
-the caller needs completion or failure, even for a method without a return value.
-
-Game.Server 0.53.32 aligns the local `Route.PostAsync` fast path with this
-contract. Rebuild the application's Hotfix assembly to regenerate that path.
-Code that relied on local Route posts finishing the Behavior before returning,
-or catching its exception, must use `CallAsync`. Self-posts are queued for a
-later turn rather than executed inline. Cancellation before acceptance can
-prevent admission; after acceptance it cannot withdraw the queued work. A
-remote timeout or cancellation before the acceptance reply arrives may leave
-the outcome unknown, so it is not evidence that retrying cannot duplicate work.
-
-For local and remote Actor calls and posts, the caller owns the distributed-work
-admission token until the mailbox accepts the message. Rejection or an exception before acceptance
-releases that token on the calling path. After acceptance, the execution
-callback releases it in `finally`, whether the Behavior succeeds or fails.
-Returning from `PostAsync`, or canceling or timing out a call's result wait,
-does not release an accepted message's token: shutdown must still wait for
-queued and executing work to finish. Cancellation between the initial check
-and mailbox admission follows the same pre-acceptance cleanup.
-The generated local call path uses the framework Actor runtime's internal
-mailbox acceptance notification. A custom `IActorRuntime` cannot replace that
-runtime when a distributed-work admission gate is supplied; it is rejected
-before dispatch rather than reporting an unverified drain.
-
-Local acceptance-only posts start a new wait-dependency chain when their turn
-runs. A sender that has finished its turn can therefore receive a call back
-from the posted work, including after multiple posts or a self-post. The
-originating trace context is retained independently. Calls that wait for a
-reply still propagate the wait chain and reject a circular dependency such
-as A waiting for B while B calls A. Business code must not keep the sender's
-turn waiting for posted work through a separate completion signal: that
-application-defined dependency is outside the runtime's call-chain tracking.
 
 The method selector must be a direct static lambda in the form
 `static behavior => behavior.MethodAsync`. This keeps Go to Definition pointed
 at the implementation and binds method identity without retaining an old
-Hotfix generation. The calling node does not construct the Behavior; only the
-node executing the Actor resolves its application dependencies.
+Hotfix generation. Only the executing node constructs the
+Behavior and resolves its dependencies.
 
-Inside one Actor turn, code may call methods on `self` directly. Across Actor
-boundaries, use `ActorAccess`. `IActorRuntime` is a generated-support and advanced local runtime API.
-It remains public because generated code, tests,
-diagnostics, and framework integrations may live in user assemblies, but it is
-process-local and not the recommended daily business API. Framework code that
-already holds a canonical `ActorId` may use generated
-`LocalExact<TActor>(actorId)`; this performs neither route lookup nor creation.
+### Calling Other Actors
 
-Local `IActorRuntime.AskAsync<TActor, TResult>` and remote reply conversion
-accept a successful `null` reply for reference types and `Nullable<T>`.
-Non-null replies must match the requested type; `null` cannot represent a
-non-nullable value type. Nullable reference annotations (`string` versus
-`string?`) are compile-time checks, not distinct runtime reply types.
-Handler failures and cancellation remain failures, not successful null replies.
+To update the current Actor, continue the turn directly using `self` and
+Behavior helpers. To reach another Actor, use `ActorAccess` and choose
+whether to wait for completion. A self-post queues a later turn. Waiting
+for that turn to finish from the current turn can deadlock. See
+[Cross-Actor Calls and Circular Dependencies](#cross-actor-calls-and-circular-dependencies).
 
-## Actor Turns And Hotfix Generations
+## Execution Model
 
-One accepted call, post, lifecycle hook, or timer callback executes as one
-serialized mailbox turn. When execution begins, the runtime acquires one
-Hotfix dispatch snapshot and uses it for the whole turn. Publishing a newer
-generation affects later turns; it cannot switch Behavior midway through an
-in-flight turn.
+### Mailboxes and Actor Turns
+
+Each activation runs one mailbox turn at a time. Calls, posts, lifecycle
+hooks, and timer callbacks all follow that rule. Different Actors can run
+concurrently. In the room example, only one join can check and fill the
+last seat. A second join runs against the updated roster.
+
+Mailbox capacity is bounded. A full mailbox can reject a call or post
+before the Behavior runs. Treat acceptance, execution, and receipt of a
+reply as separate events.
+
+### Asynchronous Execution
+
+When a Behavior awaits an incomplete operation, the thread can run other
+work. The Actor keeps its turn until the returned
+`ValueTask` completes. Other queued messages for that activation must
+wait, including timer ticks. Keep state changes inside that turn. Work
+that continues independently after the method returns cannot rely on
+mailbox serialization.
+
+### Cross-Actor Calls and Circular Dependencies
+
+A call waiting for a reply carries a chain of dependencies. If A waits
+for B and B calls back into A, the runtime rejects the cycle.
+
+A local post starts a fresh wait chain when its turn runs. After the
+sender's turn ends, the posted work can call the sender back, including
+after a series of posts or a self-post. Trace context still propagates.
+Never hold the sender's turn open by waiting on an application-defined
+completion signal from posted work. The runtime cannot track that
+dependency.
+
+### Actor Turns and Hotfix Generations
+
+A turn acquires its Hotfix dispatch snapshot when execution begins and
+uses it through completion, including across `await`. Reload changes the
+Behavior for later turns and preserves the stable Actor instance.
+
+```mermaid
+sequenceDiagram
+    participant M as Room mailbox
+    participant R as Room Actor
+    participant H as Hotfix
+    M->>R: Begin Alice's join with V1
+    Note over M: Bob's join waits in the queue
+    H->>H: Publish V2
+    R-->>M: Finish Alice's turn with V1
+    M->>R: Begin Bob's join with V2
+    Note over R: Same roster, new rule
+```
 
 This rule applies equally to local and remote posts. Remote admission validates
 the method and decodes the stable request DTO without keeping that generation
 leased for the queue's lifetime. A method removed before execution fails through
-the mailbox's normal failure path; the runtime does not fall back to an old
+the mailbox's normal failure path. The runtime cannot fall back to an older
 generation. Post acceptance still acknowledges enqueueing, not business success.
 
-Generated dispatch retains stable method identity and serialized arguments,
-never a Behavior delegate. The executing node resolves the Behavior from the
-acquired generation and releases that generation after the turn completes.
-This lets an old collectible assembly unload after all of its accepted work
-has drained.
+### Cancellation and Timeouts
 
-Actor work items also carry the originating RPC publication scope across the
-mailbox boundary. Notifications published during an awaited `CallAsync` can
-therefore join the originating response's delivery barrier. This does not
-change mailbox serialization. Posted work and work that outlives the request
-cannot extend an already closed response scope.
+Cancellation can prevent admission. After admission a timeout or
+cancellation stops the caller waiting, but queued or executing work
+continues. No side effects are rolled back. A remote caller can lose the
+acceptance reply and still have its work executed. Retrying blindly can
+duplicate a change. See [Retry and Idempotency](#retry-and-idempotency).
 
-Caller cancellation and timeout stop waiting for a result. Before mailbox
-admission, cancellation can prevent admission; after admission, queued and
-running work continues. Behavior methods accept only the Actor and request DTO,
-with no caller `CancellationToken`. Cancellation does not roll back side effects
-or prove that work stopped. Model cancellable business operations explicitly,
-for example with an operation id and a separate cancellation command. Framework
-lifecycle and timer cancellation remain independent of ordinary calls.
+For a cancellable game operation, give it an operation ID and define a
+separate cancellation command. Framework cancellation for lifecycle hooks
+and timers is independent of ordinary caller cancellation.
 
-## Identity And Keys
+## Actor Lifecycle
 
-The Actor base type declares its business key:
+### Creating and Ensuring Actors
 
-```csharp
-public sealed class RoomActor : Actor<RoomId>
-{
-}
-```
+Use `actors.Place<TActor>(key)` for explicit lifecycle operations. Choose
+the operation by deciding what an existing activation means to the game.
 
-Supported keys are `string`, `bool`, `char`, the signed and unsigned 8-, 16-,
-32-, and 64-bit integer types, `Guid`, and enum values with nonnegative numeric
-values. A wrapper may expose a public readable, non-indexed `Value` property
-of one of these types; its value must not be null. Other key types are rejected.
-Formatting is culture-independent, and the formatted key is URI-escaped in
-the canonical identity:
+| Operation | Absent | Already active |
+| --- | --- | --- |
+| `CreateAsync` | Create a new activation. | Fail, even if a concurrent caller won ownership. |
+| `EnsureAsync` | Create and wait for readiness. | Reuse the existing activation. |
+| `DestroyAsync` | Succeed without doing work. | Retire only the exact activation found. |
 
-```text
-<actor-name>/<escaped-key-value>
-```
+`CreateAsync` requires absence across the cluster. `EnsureAsync` and
+`DestroyAsync` are idempotent. A delayed destroy cannot retire a replacement
+that has since taken the same key.
 
-`ActorContext.Id` is the complete type-qualified runtime identity.
-`ActorContext.Key` is the decoded business-key portion. Behavior that needs a
-room, user, queue, or zone key uses `Key`; it must not strip the Actor-name
-prefix from `Id` itself.
+Create and Ensure carry the Hotfix version that minted the lifecycle
+capability. The selected owner rejects an obsolete generation before creating
+state. Destroy remains valid across a Hotfix reload when its exact activation
+proof still matches, so replacing Behavior cannot strand an activation that
+must be released.
 
-`ActorContext.ActivationId` identifies this particular in-memory activation.
-Behavior can read `self.Context.ActivationId` from `[ActorStart]` onward,
-including ordinary calls, timers, and `[ActorStop]`. It is available for both
-local-only and distributed Actors. For distributed Actors it matches the
-Directory record's `ActivationId`.
+### Initialization Arguments
 
-The value stays unchanged across Hotfix reloads and idempotent `EnsureAsync`
-calls. Destroying and recreating an Actor produces a new value even when its
-`ActorContext.Id` stays the same. Use it to distinguish instance lifetimes, for
-example when recognizing callbacks from an older activation. It is a random
-identity, not an ordered version or a persistent business id; external storage
-must enforce any conditional writes that use it. A context created directly
-with the public constructor has the default activation id until replaced by
-the framework-assigned context during hosting.
+**A successful ensure means the Actor is ready. It does not guarantee
+that this caller's input was applied.** Only the request that starts a
+new activation supplies its initial state. An already active Actor keeps
+its current state.
 
-Use `[ActorName]` to pin a long-lived Actor wire name and `[ActorMethod]` to pin
-a method wire name. Actor, request, and result type identities remain part of
-the generated method id.
-
-Actor ids are global business ids. They must not encode a node id, endpoint,
-connection id, callback state, or RPC session. Useful identities look like:
-
-```text
-user/player-123
-matchmaking/default
-room/room-456
-leaderboard/current
-```
-
-## Lifecycle
-
-Lifecycle has one business facade and one local transaction owner:
-
-```mermaid
-flowchart LR
-    B["ActorAccess.Place(id)"] --> O{"Operation"}
-    O -->|"CreateAsync"| C["Require absence"]
-    O -->|"EnsureAsync"| E["Return existing or create"]
-    O -->|"DestroyAsync"| D["Fence exact current activation"]
-    C --> P["Placement and Directory ownership"]
-    E --> P
-    D --> P
-    P --> A["ActorActivationCatalog transaction"]
-    A --> M["Start or drain mailbox"]
-```
-
-- `CreateAsync()` is strict across the cluster and fails if the logical Actor
-  already has an activation or another caller wins ownership.
-- `EnsureAsync()` is idempotent. It returns the existing activation or creates
-  one when absent.
-- `DestroyAsync()` is idempotent when absent. It captures and retires only the
-  exact activation found by the operation; a delayed request cannot destroy a
-  replacement.
-
-### Initialization input
-
-`Place<TActor>(key).EnsureAsync(arguments, cancellationToken)` supplies a detached
-MemoryPack snapshot to a new activation's `[ActorStart]` hook. Argument validation
-and startup execution use the same Hotfix dispatch snapshot. A missing or incompatible
-hook fails the activation; publishing a newer generation after startup succeeds
-does not invalidate that completed initialization. Declare that hook
-with `ActorStartCall<TArgs>` and use `TryGetArguments(out var args)` to distinguish
-an initialization snapshot from a parameterless activation:
+Pass a stable DTO to `EnsureAsync` and declare `ActorStartCall<TArgs>`
+on the matching `[ActorStart]` hook. In this example a player can start
+from a snapshot or load data from the game's store.
 
 ```csharp
 await actors.Place<PlayerActor>(playerId).EnsureAsync(initialSnapshot, cancellationToken);
@@ -398,54 +397,370 @@ public async ValueTask StartAsync(PlayerActor self, ActorStartCall<PlayerSnapsho
 }
 ```
 
-The example's Actor, DTO, and store are application-defined. Input must be a
-concrete non-generic MemoryPack DTO in a stable assembly, using the version-tolerant
-DTO conventions above. Serialized input is limited to one MiB, additionally subject
-to transport limits. Local activation also deserializes the snapshot; it does not
-share the caller's mutable object. A new activation rejects a mismatched contract
-or an untyped/missing Start hook instead of dropping the input. Parameterless
-`EnsureAsync(ct)` and existing `ActorStartCall` hooks remain supported.
+`PlayerActor`, `PlayerSnapshot`, and the store are application types.
+`TryGetArguments` distinguishes supplied input from a parameterless
+activation. `EnsureAsync(ct)` and untyped `ActorStartCall` hooks remain
+valid for parameterless activation.
 
-An existing active Actor is reused without applying new input. Ensures that join
-the same in-flight startup task on the owner await its result; only the request
-that starts that attempt chooses its input. A parameterless request can win too.
-Concurrency at the caller does not guarantee that requests join the same attempt.
-Ensure success means the
-activation became ready, not that this caller's input was applied. Directory
-ownership alone is insufficient: clustered Ensure confirms readiness at the exact
-owner/activation. This can add a remote round trip and make parameterless concurrent
-Ensure wait longer than earlier releases.
+The owner receives a detached MemoryPack snapshot even for local activation.
+The serialized limit is one MiB, subject to any tighter transport limit.
+A missing, untyped, or incompatible hook fails a new activation that has
+input. Validation and startup use the same Hotfix snapshot. Reload after
+successful startup neither repeats nor invalidates initialization.
 
-Startup failure completes waiters on that attempt with failure and uses normal
-failed-create compensation. Those waiters do not automatically retry. Once cleanup
-finishes, a request that previously observed no Directory entry but reaches the owner
-late can start a new activation with its own input, even if it was issued concurrently
-with the failed request. An explicit retry can also start a new attempt. This can
-execute ActorStart again for the same Actor ID on a new instance after the failed
-instance is removed; it does not reinitialize a successfully running instance.
-ActorStart external side effects should therefore tolerate retries across activation
-attempts. Cancelling a follower stops its wait,
-not shared startup. The initiating operation retains existing cancellation and drain
-semantics. Cleanup cannot roll back a committed application database transaction or
-other external side effects. Inputs are not stored in Directory or replayed on future
-activations; applications must not resubmit stale initial snapshots after an Actor
-has progressed and retired.
+The Directory never stores or replays this input. After an Actor has
+progressed and retired, resubmitting its initial snapshot can restore
+stale state. See [Initialization Argument Contracts](#initialization-argument-contracts)
+for nested DTOs, formatters, and validation.
 
-#### Contract diagnostics and nested data
+### Startup and Shutdown Hooks
 
-From Game.Server 0.53.14, `LAKONA20064` is a compile error on `[ActorStart]`
-parameters whose `ActorStartCall<TArgs>` root violates a statically known rule:
-the root must be a concrete, non-generic class (including its containing types),
-carry `[MemoryPackable]`, and belong outside Hotfix. The analyzer recognizes the
-current project's `LakonaProjectRole` and referenced assemblies' role metadata.
-It reports the type, assembly, violated constraints and repair hints. Keep the
-Game.Server compiler extension enabled in Hotfix projects. Runtime scanning and
-serialization retain validation, including collectible load contexts, which
-cannot generally be determined at compile time. An unmarked referenced assembly
-is not proof that its eventual runtime load context is stable.
+Define each hook on the matching Behavior. The stable Actor has no
+activation or deactivation overrides. Each phase has one application
+entry point.
 
-The root marker does not make its entire object graph serializable. For example,
-put these contracts in App or a stable shared contract project:
+```csharp
+[ActorStart]
+public ValueTask StartAsync(RoomActor self, ActorStartCall call) => default;
+
+[ActorStop]
+public ValueTask StopAsync(RoomActor self, ActorStopCall call) => default;
+```
+
+1. Creation attaches the stable Actor to its runtime context. A distributed
+   activation acquires Directory ownership. The Actor opens for ordinary
+   work only after startup succeeds.
+2. Destruction closes admission and drains accepted work before running
+   `[ActorStop]`. A racing call is rejected. It cannot queue behind shutdown
+   and reopen the Actor.
+3. The runtime conditionally releases the exact Directory claim and removes
+   the activation. A stop-hook exception is reported while cleanup continues.
+
+### Destruction and Self-Deactivation
+
+An external coordinator uses `Place(id).DestroyAsync()`. An Actor deciding
+that its own lifetime has ended calls `self.Context.RequestDeactivation()`
+during an active turn. Failure of the turn discards the request. After a
+successful reply, the runtime closes admission and schedules normal
+destruction.
+
+### Concurrent Creation and Failure Recovery
+
+**Concurrent ensures.** Requests that reach the owner during the same
+startup attempt can join its task. They await the same result. The first
+request might be parameterless, and concurrent calls need not reach the
+same attempt. Cancelling a follower stops only that wait. The initiating
+operation retains its own cancellation and drain rules.
+
+**Readiness.** Directory ownership may precede completion of `[ActorStart]`.
+A clustered ensure confirms readiness at the exact owner and activation.
+Even a parameterless ensure may need an extra remote round trip.
+
+**Failed startup.** Waiters on that attempt receive the failure without
+automatic retry. Failed creation drains accepted work, releases the exact
+claim, and removes the instance without running `[ActorStop]`. A timeout
+or cancellation of the start wait does not prove the hook has finished.
+The owner must keep the claim until that work finishes.
+
+**Later attempts.** A request that previously saw no Directory entry may
+arrive after cleanup and start a new attempt with its own input. An explicit
+retry can do the same. Make external effects of `[ActorStart]` safe to
+repeat across instances. Cleanup cannot undo a committed database write.
+A successfully running instance is never reinitialized by ensure.
+
+If the runtime cannot confirm drain or exact release, it keeps admission
+closed and retains the fenced claim for recovery or a later destroy retry.
+See [Activation Ownership](#activation-ownership).
+
+## Startup Actors
+
+### Registration
+
+A Startup Actor group runs one stateful replica on each eligible node.
+`Startup<TActor>(key)` binds a business key to one exact replica. Use it
+when a queue or leaderboard needs a stable owner. Stateless load balancing
+and virtual activation on demand would give different ownership guarantees.
+
+The Actor's `[NodeRole]` and the node's `Lakona:Node:Roles` determine capable
+hosts. Register the group in the Hotfix assembly's single optional
+startup root.
+
+```csharp
+[HotfixStartup]
+public static class GameHotfixStartup
+{
+    [HotfixConfigureActors]
+    public static void Actors(ActorHostBuilder actors)
+    {
+        actors.RegisterStartup<MatchmakingActor, MatchmakingQueueId>();
+    }
+}
+```
+
+### Key Affinity
+
+The parameterless registration uses rendezvous hashing for the first owner.
+Pass a selector to `RegisterStartup<TActor, TKey>(selector)` when the product
+needs another initial placement policy. Policy changes affect only keys without
+an existing affinity unless the product performs an explicit migration.
+
+Startup affinity guarantees at most one live owner for each Actor type and
+business key. Node joins, load changes, candidate ordering, selector changes,
+and Hotfix publication do not move an existing key while its exact owner
+incarnation remains live. An unreachable or indeterminate owner is not treated
+as dead. Ambiguity fails closed. Lakona selects a replacement only
+after Membership commits the removal of that incarnation.
+
+### Ownership and Failover
+
+A pending affinity reserves the original target and generation for recovery.
+Delivery waits for the exact replica to confirm retention. If its reply is
+lost, the next call can retry retention for that generation. A delayed reply
+cannot move the key back after failover. A withdrawn or incompatible
+descriptor pauses calls while the owner stays in Membership. After rollback
+the same owner can serve the key again. Calls resolve the existing replica
+activation. Only replica creation may acquire a missing directory claim.
+
+Hotfix publication replaces Behavior on the existing replica without changing
+its affinity identity. An incompatible Behavior change requires explicit state
+migration or unavailability. A parallel owner would violate affinity. Failover
+preserves single ownership but does not preserve process-memory Actor state.
+
+The framework advertises a replica only after `[ActorStart]` succeeds and
+withdraws it before removal. Detailed affinity partitioning, recovery, and
+Membership transitions belong to
+[Sticky Actor Placement](cluster.md#sticky-actor-placement).
+
+## Timers
+
+### Creating and Canceling Timers
+
+Create timers in a turn of the owning Actor. For example, add an
+`internal TimerId TickTimer` field to the room in `Server.App`, register a
+periodic timer from a Behavior method, and put the callback on that
+Behavior. Timer types live in `Lakona.Game.Server.Hotfix.Timers`.
+
+```csharp
+[ActorStart]
+public ValueTask StartAsync(RoomActor self, ActorStartCall call)
+{
+    self.TickTimer = self.CreatePeriodicTimer(
+        static (RoomBehavior behavior) => behavior.OnTimerAsync,
+        TimeSpan.Zero,
+        TimeSpan.FromSeconds(1));
+    return default;
+}
+
+[ActorTimer]
+private ValueTask OnTimerAsync(
+    RoomActor self,
+    TimerTick tick)
+{
+    return default;
+}
+```
+
+`CreateOnceTimer` omits the period. Both creation methods register
+synchronously and return `TimerId`. Store the id in stable Actor state only
+when early cancellation is needed. `DestroyTimer` is synchronous and prevents
+future delivery without waiting for a callback already running.
+
+Creation and cancellation require the owner's active turn and Hotfix
+scope. An async callback can do either after an `await`. Its scope lasts
+until the returned `ValueTask` completes, faults, or is canceled. Destroying
+a missing or completed timer is harmless. Canceling another activation's
+timer is rejected.
+
+### Passing Arguments
+
+Use the overload without arguments when the callback only needs Actor state.
+`TimerTick` exposes `TimerId` for cancellation. These registrations carry no
+business payload and skip argument serialization and reconstruction. For the
+`TArgs` overloads, pass the argument after the timing values
+and declare `TimerTick<TArgs>` to receive a creation-time snapshot. Each periodic
+tick reconstructs that snapshot. Changes to `tick.Args` do not carry forward.
+Keep evolving state on the Actor. Both forms retain the same activation ownership,
+mailbox ordering, cancellation and current-generation dispatch semantics.
+
+For supported data shapes, serialization checks, and concrete type rules,
+see [Timer Argument Contracts](#timer-argument-contracts).
+
+### Execution and Scheduling
+
+Each timer has at most one pending or running callback. For a periodic timer,
+the next due time is `max(actualStart + period, completion)` using a monotonic
+clock. Slow callbacks do not build a historical backlog. Queue pressure delays
+accepted callbacks rather than silently dropping them. Callback failures are
+reported without retrying that execution. Periodic timers continue with their
+next round, while one-shot timers end.
+
+Timers live in process memory. They cannot guarantee exactly-once business
+effects. Plan for application recovery after process loss or use a durable
+scheduler. See [Timer Configuration](configuration.md#timers) for capacity
+and [Observability](observability.md#instrumentation-scopes) for diagnostics.
+
+### Hotfix and Actor Lifetime
+
+A timer belongs to one exact activation. Stopping it cancels future
+callbacks. A pending tick cannot reach a replacement with the same key.
+
+An `[ActorTimer]` method returns `ValueTask` and accepts either
+`(ActorType, TimerTick<TArgs>)` or `(ActorType, TimerTick)`. Even a public
+timer callback is excluded from Actor RPC. It cannot also declare `[ActorMethod]`, `[ActorIgnore]`, `[ActorStart]`,
+or `[ActorStop]`. Registrations retain serialized arguments and method
+identity, never a Hotfix delegate. The callback acquires the current generation
+when its mailbox turn begins.
+
+Timer callbacks follow their owning Actor's `NodeRole`, using the same local
+role filter as ordinary methods and lifecycle hooks. Initial load and reload
+exclude non-local callbacks before Behavior activation and dependency checks.
+Local Behaviors still require all their component dependencies to be enabled.
+
+When migrating an existing callback from `TimerTick<TArgs>` to `TimerTick`,
+cancel and recreate its timers, or restart the owning activation during rollout.
+The argument type participates in the method identity, so a Hotfix reload alone
+does not redirect registrations made against the old signature. Keeping existing
+generic callbacks requires no migration.
+
+## Failure Handling
+
+### Call Failures
+
+Generated `CallAsync` operations return the Behavior reply on success and
+throw `ActorCallException` with a structured `ActorCallStatus` on failure.
+
+```csharp
+try
+{
+    var reply = await actors
+        .Route<RoomActor>(roomId)
+        .CallAsync(
+            static behavior => behavior.JoinAsync,
+            request,
+            cancellationToken);
+}
+catch (ActorCallException ex)
+    when (ex.Status == ActorCallStatus.ActorNotFound)
+{
+    // The room has gone away or was never created.
+}
+```
+
+Statuses distinguish missing or expired routes, timeout, backpressure,
+unavailable Behavior, unavailable node, serialization failure,
+deserialization failure, execution failure, and cancellation. If a remote
+Behavior throws an unexpected exception during a call, the wire status is
+`ExecutionFailed` and the caller receives `ActorCallException` with
+`Status == ActorCallStatus.Failed`. An unreachable target node produces
+`NodeUnavailableException`. Transport exceptions are translated
+at the Actor boundary so application code does not catch private cluster-RPC
+exceptions.
+
+An absent target produces `ActorNotFound`. Timers never resolve or
+recreate an Actor by ID. A business rejection such as a full room belongs
+in the reply. For a post, only failures through admission reach the caller.
+
+Local `IActorRuntime.AskAsync<TActor, TResult>` and remote reply conversion
+accept a successful `null` reply for reference types and `Nullable<T>`.
+Non-null replies must match the requested type. `null` cannot represent a
+non-nullable value type. Nullable reference annotations (`string` versus
+`string?`) are compile-time checks, not distinct runtime reply types.
+Handler failures and cancellation remain failures, not successful null replies.
+
+### Placement Failures
+
+Business placement errors surface as `ActorPlacementException`. Framework
+integration may receive typed `ActorHostingException` cases for duplicate
+hosting, type mismatch, remote ownership, Directory unavailability, or stop
+failure. These are activation failures, not call failures.
+
+### Retry and Idempotency
+
+Automatic retry is permitted only when local or remote evidence proves the
+Behavior did not enter its mailbox. A stale exact route may be invalidated,
+resolved again, and retried once under that proof. Timeout, disconnect,
+cancellation, and any other failure after possible execution are indeterminate
+and are not retried automatically. A rejection belongs to a single dispatch.
+When an accepted turn observes a downstream actor missing, the caller still
+receives the failure, but the outer operation cannot be retried on that
+evidence. This also applies to reentrant calls and local Startup Actor selection.
+
+For operations with external effects, reconcile an unknown outcome or
+use a game-owned idempotency key before retrying. In particular, distinguish
+a failed wait from a failed operation.
+
+## Diagnostics and Observability
+
+Default Actor diagnostics expose aggregate Actor-type and mailbox counts, not
+per-Actor identity or request state. Metrics and default diagnostic JSON must
+not include Actor ids, message payloads, request values, session ids, tokens,
+or user identifiers. Metric collection reads maintained aggregate counters. It
+must not enumerate every live mailbox during a scrape.
+
+Low-cardinality fields may include Actor type, message type, timeout reason,
+queue totals, and processed, rejected, or slow-message counts.
+
+Concrete meters, activities, tags, dashboards, and alert guidance belong to
+[Observability](observability.md).
+
+## Contract Reference
+
+### Actor and Method Identity
+
+Supported keys are `string`, `bool`, `char`, the signed and unsigned 8-, 16-,
+32-, and 64-bit integer types, `Guid`, and enum values with nonnegative numeric
+values. A wrapper may expose a public readable, non-indexed `Value` property
+of one of these types. Its value must not be null. Other key types are rejected.
+Formatting is culture-independent, and the formatted key is URI-escaped in
+the canonical identity.
+
+```text
+<actor-name>/<escaped-key-value>
+```
+
+For example, with the corresponding Actor names pinned, these are logical
+identities for a player, a queue, a room, and a leaderboard.
+
+```text
+user/player-123
+matchmaking/default
+room/room-456
+leaderboard/current
+```
+
+Use `[ActorName]` to pin a long-lived Actor wire name and `[ActorMethod]` to pin
+a method wire name. Actor, request, and result type identities remain part of
+the generated method id.
+
+Generated selectors and the [Hotfix manifest](hotfix/architecture.md#contract-discovery)
+use the same Actor method keys and IDs. The loader verifies the key hash before
+registering the generated ID.
+Array identities preserve their rank and use the element type's assembly. Nested
+generic identities include all enclosing type arguments, from outermost to
+innermost. This applies to both request and result types. The wire serializer
+determines which of these types can be sent over the network.
+
+### Generated Selector Types
+
+Each key type gets a generated overload. For example, the room's selectors
+accept a `RoomId`. A group registered with a `string` affinity key gets
+a separate Startup overload.
+
+| Example on `ActorAccess` | Result | Constraint |
+| --- | --- | --- |
+| `Route<TActor>(RoomId id)` | `ActorRoute<TActor>` | `TActor : Actor<RoomId>` |
+| `Local<TActor>(RoomId id)` | `LocalActor<TActor>` | `TActor : Actor<RoomId>` |
+| `Place<TActor>(RoomId id)` | `ActorPlacement<TActor, RoomId>` | `TActor : Actor<RoomId>` |
+| `Startup<TActor>(string key)` | `StartupActor<TActor, string>` | `TActor : Actor` |
+
+### Initialization Argument Contracts
+
+Use a concrete, non-generic MemoryPack class from a stable assembly as
+the root of `ActorStartCall<TArgs>`. Use version-tolerant layout and
+explicit field orders as for [Actor messages](#method-and-data-contracts).
+The [compiler checks](#compiler-diagnostics) cover the root. Nested
+members still need serializable types. For example, put all three of
+these types in App or a stable shared project.
 
 ```csharp
 [MemoryPackable(GenerateType.VersionTolerant)]
@@ -479,304 +794,120 @@ public sealed partial class InventoryItem
 
 Custom member formatters are supported through MemoryPack's
 `MemoryPackCustomFormatterAttribute<T>` or formatter/provider APIs. A registered
-external member may need `[MemoryPackAllowSerialize]`; that attribute suppresses
+external member may need `[MemoryPackAllowSerialize]`. That attribute suppresses
 the generator diagnostic, but does not install a formatter. Register provider
 formatters before serialization on callers and before deserialization on owners.
-Keep contracts, formatter implementations and registrations in stable assemblies;
-do not put collectible Hotfix types in process-wide formatter caches. The root
-still requires `[MemoryPackable]`; wrapping an external value in a stable root DTO
+Keep contracts, formatter implementations and registrations in stable assemblies.
+Do not put collectible Hotfix types in process-wide formatter caches. The root
+still requires `[MemoryPackable]`. Wrapping an external value in a stable root DTO
 does not remove its member serialization obligations. See the upstream
 [MemoryPack formatter documentation](https://github.com/Cysharp/MemoryPack#customformatter).
 
-Executable examples: [nested DTOs](../tests/Lakona.Game.Testing.Fixtures.App/CounterActor.cs),
-[custom member formatter](../tests/Lakona.Game.Testing.Fixtures.App/CounterExternalId.cs),
-and [local/cross-node activation tests](../tests/Lakona.Game.Testing.Tests/ActorClusterLifecycleTests.cs).
-These tests use real Ensure and Actor calls, verify detached nested data and
-formatter output, reuse an active Actor, and cover failed startup and retry.
-For the full artifact-loading host path, see
-[public host integration testing](contributing/testing.md#full-application-host-tests).
+See the executable examples for [nested DTOs](../tests/Lakona.Game.Testing.Fixtures.App/CounterActor.cs),
+a [custom member formatter](../tests/Lakona.Game.Testing.Fixtures.App/CounterExternalId.cs),
+and [local and cross-node activation](../tests/Lakona.Game.Testing.Tests/ActorClusterLifecycleTests.cs).
+They exercise real ensures and calls, detached nested data, formatter
+output, reuse, failed startup, and retry. For the complete artifact
+loading path, see [public host integration testing](contributing/testing.md#full-application-host-tests).
 
-Deploy Game.Server 0.53.12 or newer on participating nodes before using this feature.
-Argument-bearing activation and readiness confirmation use a new cluster RPC method;
-older nodes reject it rather than silently treating it as parameterless creation.
-This is not a guarantee of mixed-version operation.
+### Timer Argument Contracts
 
-Create and Ensure carry the Hotfix version that minted the lifecycle
-capability. The selected owner rejects an obsolete generation before creating
-state. Destroy remains valid across a Hotfix reload when its exact activation
-proof still matches, so replacing Behavior cannot strand an activation that
-must be released.
+Timer registrations store JSON snapshots. Their argument types, including
+array elements and generic arguments, must come from stable assemblies
+such as `Server.App`. Hotfix-private dependencies cannot own them.
 
-An Actor that owns the decision that its business lifetime has ended calls
-`Context.RequestDeactivation()`. The request is valid only during an active
-turn, is discarded if that turn fails, and closes new admission after a
-successful reply before scheduling normal destruction. External coordinators
-use `Place(id).DestroyAsync()`.
-
-Creation attaches the stable Actor to its runtime context, then opens admission
-only after Directory ownership and `[ActorStart]` succeed. Destruction closes
-admission first, drains already accepted work, runs `[ActorStop]`, conditionally
-releases the exact Directory claim, and then removes the activation. Calls
-racing with stop are rejected; they cannot queue behind deactivation and reopen
-the Actor. Stop-hook exceptions are reported while cleanup continues.
-
-Failed creation follows the same drain, exact claim release, and removal order,
-without running `[ActorStop]`. A cancelled or timed-out start wait does not
-prove that `[ActorStart]` has finished; its claim must remain held until that
-accepted work finishes.
-
-If drain or exact claim release cannot be confirmed, admission remains closed
-and the fenced claim remains recoverable for a later destroy retry. Lifecycle
-state never moves backward, and a retired Actor is never reopened.
-
-Local retirement uses the Catalog cell's exact owner/incarnation/activation
-proof, rather than looking up a possibly newer Directory record before running
-`[ActorStop]`. Exact destroy requests are checked against that local proof;
-conditional release cannot remove a replacement claim. Directory failures still
-surface after local retirement and keep its recovery evidence for a retry.
-
-`[ActorLocalOnly]` Actors skip Directory and route-cache work. Process-local
-composition supports `Local` and local placement; `Route` requires clustered
-composition and fails when Actor Directory is absent.
-
-Business placement errors surface as `ActorPlacementException`. Framework
-integration may receive typed `ActorHostingException` cases for duplicate
-hosting, type mismatch, remote ownership, Directory unavailability, or stop
-failure. These are activation failures, not call failures.
-
-## Startup Actors
-
-Startup Actors are explicitly deployed, strongly stateful Actor groups. Each
-capable node hosts one physical replica, while `.Startup(key)` binds a business
-key to one exact replica. They are not stateless workers, ordinary
-load-balanced calls, or virtual Actors.
-
-The Actor's `[NodeRole]` and the node's `Lakona:Node:Roles` determine capable
-hosts. Register a group from the Hotfix assembly's single optional startup
-root:
-
-```csharp
-[HotfixStartup]
-public static class GameHotfixStartup
-{
-    [HotfixConfigureActors]
-    public static void Actors(ActorHostBuilder actors)
-    {
-        actors.RegisterStartup<MatchmakingActor, MatchmakingQueueId>();
-    }
-}
-```
-
-The parameterless registration uses rendezvous hashing for the first owner.
-Pass a selector to `RegisterStartup<TActor, TKey>(selector)` when the product
-needs another initial placement policy. Policy changes affect only keys without
-an existing affinity unless the product performs an explicit migration.
-
-Startup affinity guarantees at most one live owner for each Actor type and
-business key. Node joins, load changes, candidate ordering, selector changes,
-and Hotfix publication do not move an existing key while its exact owner
-incarnation remains live. An unreachable or indeterminate owner is not treated
-as dead; ambiguity fails closed. Only Membership committing that incarnation
-out permits selection of a replacement.
-
-A pending affinity reserves the original target and generation for recovery.
-Delivery waits for the exact replica to confirm retention. If its reply is
-lost, the next call can retry retention for that generation. A delayed reply
-cannot move the key back after failover. A withdrawn or incompatible
-descriptor pauses calls while the owner stays in Membership. After rollback
-the same owner can serve the key again. Calls resolve the existing replica
-activation. Only replica creation may acquire a missing directory claim.
-
-Hotfix publication replaces Behavior on the existing replica without changing
-its affinity identity. An incompatible Behavior change requires explicit state
-migration or unavailability; it must not create a parallel owner. Failover
-preserves single ownership but does not preserve process-memory Actor state.
-
-The framework advertises a replica only after `[ActorStart]` succeeds and
-withdraws it before removal. Detailed affinity partitioning, recovery, and
-Membership transitions belong to
-[Sticky Actor Placement](cluster.md#sticky-actor-placement).
-
-## Timers
-
-Create Actor-owned timers inside the owner's active turn and select a method on
-its Behavior directly:
-
-```csharp
-self.TimerId = self.CreatePeriodicTimer(
-    static (RoomBehavior behavior) => behavior.OnTimerAsync,
-    TimeSpan.Zero,
-    TimeSpan.FromSeconds(1));
-
-[ActorTimer]
-private ValueTask OnTimerAsync(
-    RoomActor self,
-    TimerTick tick)
-{
-    return default;
-}
-```
-
-`CreateOnceTimer` omits the period. Both creation methods register
-synchronously and return `TimerId`; store the id in stable Actor state only
-when early cancellation is needed. `DestroyTimer` is synchronous and prevents
-future delivery without waiting for a callback already running.
-
-An `[ActorTimer]` method returns `ValueTask`, accepts
-`(ActorType, TimerTick<TArgs>)` or `(ActorType, TimerTick)`, and is excluded from Actor RPC even when
-public. It cannot also declare `[ActorMethod]`, `[ActorIgnore]`, `[ActorStart]`,
-or `[ActorStop]`. Registrations retain serialized arguments and method
-identity, never a Hotfix delegate. The callback acquires the current generation
-when its mailbox turn begins.
-
-Timer callbacks follow their owning Actor's `NodeRole`, using the same local
-role filter as ordinary methods and lifecycle hooks. Initial load and reload
-exclude non-local callbacks before Behavior activation and dependency checks;
-local Behaviors still require all their component dependencies to be enabled.
-
-Use the overload without arguments when the callback only needs Actor state.
-`TimerTick` exposes `TimerId` for cancellation. These registrations carry no
-business payload and skip argument serialization and reconstruction. Existing
-`TArgs` overloads remain supported: pass the argument after the timing values
-and declare `TimerTick<TArgs>` to receive a creation-time snapshot. Each periodic
-tick reconstructs that snapshot; changes to `tick.Args` do not carry forward.
-Keep evolving state on the Actor. Both forms retain the same activation ownership,
-mailbox ordering, cancellation and current-generation dispatch semantics.
-
-When migrating an existing callback from `TimerTick<TArgs>` to `TimerTick`,
-cancel and recreate its timers, or restart the owning activation during rollout.
-The argument type participates in the method identity, so a Hotfix reload alone
-does not redirect registrations made against the old signature. Keeping existing
-generic callbacks requires no migration.
-
-Timer argument declarations are checked during compilation (`LAKONA20055`
-and `LAKONA20056`) and again against the candidate's actual load context before
-publication. Argument types, including array elements and generic arguments,
-must come from stable assemblies such as `Server.App`. Hotfix-private
-dependencies cannot own these types either.
-
-The root argument cannot be generic except for nullable supported scalar values;
-wrap a collection in a stable named DTO. Supported data consists of scalar
+The only generic root allowed is a nullable supported scalar. Wrap a
+collection in a stable named DTO. Supported data consists of scalar
 values (including enums, `Guid`, dates, and `TimeSpan`), single-dimensional
 zero-based arrays, nested `List<T>` values, and concrete DTO classes using public
 properties. Public fields, `object`, interfaces, delegates, abstract types,
 custom structs, and unsupported framework types are rejected, including when
-nested in DTO properties. Declared type traversal is bounded to 32 levels;
-self-referential DTO declarations remain valid. Validation does not execute
+nested in DTO properties. Declared type traversal is bounded to 32 levels.
+Self-referential DTO declarations remain valid. Validation does not execute
 DTO constructors or getters. Actual reference cycles, excessive payload depth,
 and changes to serialized properties during reconstruction are rejected by the
-registration-time round-trip check. The original value graph is encoded once;
-the resulting JSON is compared with the reconstructed value's JSON, not with
-object equality. DTO getters must expose data without side effects.
+registration-time round-trip check. The check encodes the original value graph
+once and compares that JSON with the reconstructed value's JSON. Object
+equality plays no part in the check. DTO getters must expose data without side effects.
 
 Timer arguments do not support polymorphic values. Each non-null DTO, array,
 and list must have exactly its declared type, including nested
 properties and collection elements. Nullable scalars remain supported. A
 mismatch fails registration with the value path and both types instead of
 silently dropping derived properties. `sealed record` and `sealed class` are
-recommended, not required; inherited DTO declarations work when the argument
-is declared as its actual concrete type.
+recommended. Inherited DTO declarations also work when the argument is
+declared as its actual concrete type.
 
-Starting with Game.Server 0.49.26, callers passing a derived instance through a
-base declaration must use the concrete DTO type in the callback and creation
-call, or copy the intended data into the declared DTO. Apply the same rule to
-nested properties and collection element types. Existing non-polymorphic DTOs
-and the JSON payload format remain compatible.
+For example, if a base-typed property holds a derived DTO, declare the
+concrete type throughout the callback and registration or copy the intended
+data into the declared DTO. The same rule applies to collection elements.
 
-A timer belongs to one exact activation. Stopping that activation cancels
-future callbacks, and a pending tick cannot reach a replacement with the same
-key. Creation and cancellation require the owner's active turn and Hotfix
-scope. Missing or completed timers are ignored; canceling a timer owned by
-another activation is rejected.
+### Compiler Diagnostics
 
-An asynchronous callback can create or cancel timers after an `await`.
-Its Hotfix scope remains active until the returned `ValueTask` completes,
-faults, or is canceled.
+| Diagnostic | How to address it |
+| --- | --- |
+| `LAKONA20011` | Move business methods from the stable Actor to its Behavior. |
+| `LAKONA20031` | Access non-public Actor state only inside the Actor or its matching Behavior. |
+| `LAKONA20055`, `LAKONA20056` | Check the timer argument declaration and its nested types against the [timer contract](#timer-argument-contracts). |
+| `LAKONA20064` | Check the root type, assembly, and marker on `ActorStartCall<TArgs>`. |
 
-Each timer has at most one pending or running callback. For a periodic timer,
-the next due time is `max(actualStart + period, completion)` using a monotonic
-clock. Slow callbacks do not build a historical backlog. Queue pressure delays
-accepted callbacks rather than silently dropping them. Callback failures are
-reported without retrying that execution; periodic timers continue with their
-next round, while one-shot timers end.
+Keep the Game.Server compiler extension enabled in Hotfix projects.
+`LAKONA20064` requires a concrete class with `[MemoryPackable]` outside
+Hotfix. Neither the root nor its containing types may be generic. The
+analyzer reads the project's `LakonaProjectRole` and referenced assembly
+role metadata. It reports the type, assembly, violated constraints, and
+repair hints.
 
-The scheduler coalesces heap-change notifications into one pending wake marker.
-All registrations remain in the priority queue; a marker requests a fresh check
-of that queue, not one callback per notification. A pending marker is consumed
-before creating another timed wait. When a timed wait races a wakeup or shutdown,
-both wait branches are canceled/drained before another wake reader is started.
-Inserting an earlier deadline still interrupts the current wait. Coalescing does
-not change due ordering, periodic cadence, dispatch backpressure, or shutdown's
-wait for running callbacks.
+Runtime scanning and serialization still validate the actual load context.
+An unmarked reference cannot establish that a type lives outside a
+collectible assembly. Timer declarations are also checked against the
+candidate's load context before publication.
 
-Timers are process-memory resources and do not provide exactly-once business
-side effects. Process loss requires application recovery or a durable
-scheduler. The process-wide capacity and diagnostics are defined in
-[Timer Configuration](configuration.md#timers) and
-[Observability](observability.md#instrumentation-scopes).
+Generated Actor source explicitly enables its nullable context, independently
+of the consuming project's nullable setting. Optional module resolution retains
+its nullable return annotation. Consumers do not need to suppress CS8669 for
+framework-generated code.
 
-## Failure Model
+### Upgrade Notes
 
-Generated `CallAsync` operations return the Behavior reply on success and
-throw `ActorCallException` with a structured `ActorCallStatus` on failure:
+| Game.Server | Compatibility action |
+| --- | --- |
+| 0.53.32 | Rebuild Hotfix to regenerate the local `Route.PostAsync` fast path. Use `CallAsync` wherever code relied on waiting for the Behavior or catching its exception. |
+| 0.53.14 | Fix statically invalid `ActorStartCall<TArgs>` roots flagged by `LAKONA20064` at compilation. |
+| 0.53.12 | Upgrade every participating node before using initialization arguments. The new lifecycle RPC also confirms readiness. Older nodes reject the method. This does not imply mixed-version support. |
+| 0.49.26 | Replace polymorphic timer values with the declared concrete type. Existing non-polymorphic DTOs and the JSON format remain compatible. |
 
-```csharp
-try
-{
-    var reply = await actors
-        .Route<RoomActor>(roomId)
-        .CallAsync(
-            static behavior => behavior.JoinAsync,
-            request,
-            cancellationToken);
-}
-catch (ActorCallException ex)
-    when (ex.Status == ActorCallStatus.ActorNotFound)
-{
-    // The room has gone away or was never created.
-}
+## Runtime and Cluster Internals
+
+### Activation Ownership
+
+Game code uses one public Actor model in `Lakona.Game.Server.Actors`. Its
+mailbox is an execution mechanism. There is one local authority for the
+Actor instance, lifecycle state, Directory claim, and mailbox of each
+`ActorId`.
+
+```mermaid
+flowchart LR
+    B["Game business code"] --> A["Generated ActorAccess<br/>business-facing facade"]
+    A --> Q["Call an existing activation"]
+    A --> P["Create, ensure, or destroy"]
+    Q --> C["ActorActivationCatalog<br/>one local authority per ActorId"]
+    P --> C
+
+    subgraph Cell["One Actor activation"]
+        S["Stable Actor instance<br/>identity and mutable state"]
+        M["Mailbox<br/>bounded sequential dispatch"]
+        H["Current Hotfix Behavior<br/>game decisions"]
+        M --> H --> S
+    end
+
+    C --> Cell
+    D["Membership and Actor Directory"] -.-> Q
+    D -.-> P
 ```
 
-Statuses distinguish missing or expired routes, timeout, backpressure,
-unavailable Behavior, unavailable node, serialization failure,
-deserialization failure, execution failure, and cancellation. If a remote
-Behavior throws an unexpected exception during a call, the wire status is
-`ExecutionFailed` and the caller receives `ActorCallException` with
-`Status == ActorCallStatus.Failed`. An unreachable target node produces
-`NodeUnavailableException`. Transport exceptions are translated
-at the Actor boundary so application code does not catch private cluster-RPC
-exceptions.
-
-Automatic retry is permitted only when local or remote evidence proves the
-Behavior did not enter its mailbox. A stale exact route may be invalidated,
-resolved again, and retried once under that proof. Timeout, disconnect,
-cancellation, and any other failure after possible execution are indeterminate
-and are not retried automatically. A rejection belongs to a single dispatch.
-When an accepted turn observes a downstream actor missing, the caller still
-receives the failure, but the outer operation cannot be retried on that
-evidence. This also applies to reentrant calls and local Startup Actor selection.
-
-Missing Actor behavior is deterministic: calls return or throw
-`ActorNotFound`, and timers never resolve or recreate an Actor by id.
-
-## Diagnostics And Privacy
-
-Default Actor diagnostics expose aggregate Actor-type and mailbox counts, not
-per-Actor identity or request state. Metrics and default diagnostic JSON must
-not include Actor ids, message payloads, request values, session ids, tokens,
-or user identifiers. Metric collection reads maintained aggregate counters; it
-must not enumerate every live mailbox during a scrape.
-
-Low-cardinality fields may include Actor type, message type, timeout reason,
-queue totals, and processed, rejected, or slow-message counts.
-
-Concrete meters, activities, tags, dashboards, and alert guidance belong to
-[Observability](observability.md).
-
-## Runtime And Cluster Internals
-
 The programming model above is authoritative for game code. Framework
-maintenance follows these ownership boundaries:
+maintenance follows these ownership boundaries.
 
 - `Lakona.Game.Server.Actors` owns the process-local runtime, mailbox,
   `ActorActivationCatalog`, and the narrow `IActorDirectory` port.
@@ -785,16 +916,62 @@ maintenance follows these ownership boundaries:
   private node-to-node RPC.
 - Hotfix owns generation validation, publication, dispatch snapshots, service
   providers, retirement, and unload.
-- Configuration owns node roles, process budgets, and defaults; Observability
+- Configuration owns node roles, process budgets, and defaults. Observability
   owns concrete instruments and operational guidance.
 
 The process-local Catalog is the only local activation authority. Framework
 startup, placement, remote Host RPC, Hotfix rollback, shutdown, and recovery
-all converge on it; business code never mutates Catalog or Directory state.
-`AddLakonaGameServerActors()` installs only this process-local Actor runtime;
+all converge on it. Business code never mutates Catalog or Directory state.
+`AddLakonaGameServerActors()` installs only this process-local Actor runtime.
 `AddLakonaGameServer()` adds Membership, Actor Directory, and cluster routing.
 Every Directory acquire or release uses an exact `NodeReference` and
-`ActorActivationId`; there is no node-only ownership fallback.
+`ActorActivationId`. There is no node-only ownership fallback.
+
+Membership and the Directory locate and fence activations. Application
+state stays with the Actor. Local retirement uses the Catalog cell's
+exact owner, incarnation, and activation proof before `[ActorStop]`.
+It does not consult a possibly newer Directory record to identify the
+instance to retire. Exact destroy requests must match the local proof,
+and conditional release cannot remove a replacement claim. Directory
+failures after local retirement surface with recovery evidence for retry.
+A retired activation never reopens.
+
+`IActorRuntime` is a generated-support and advanced local runtime API.
+It remains public for generated code, tests, diagnostics, and integrations
+that live in application assemblies. It is process-local and
+not the recommended daily business API. Framework code with a canonical
+`ActorId` may call `LocalExact<TActor>(actorId)` without route lookup or
+creation.
+
+### Admission and Shutdown
+
+```mermaid
+flowchart LR
+    B["ActorAccess.Place(id)"] --> O{"Operation"}
+    O -->|"CreateAsync"| C["Require absence"]
+    O -->|"EnsureAsync"| E["Return existing or create"]
+    O -->|"DestroyAsync"| D["Fence exact current activation"]
+    C --> P["Placement and Directory ownership"]
+    E --> P
+    D --> P
+    P --> A["ActorActivationCatalog transaction"]
+    A --> M["Start or drain mailbox"]
+```
+
+For local and remote Actor calls and posts, the caller owns the distributed-work
+admission token until the mailbox accepts the message. Rejection or an
+exception before acceptance releases that token on the calling path.
+After acceptance, the execution
+callback releases it in `finally`, whether the Behavior succeeds or fails.
+Returning from `PostAsync`, or canceling or timing out a call's result wait,
+does not release an accepted message's token. Shutdown must still wait for
+queued and executing work to finish. Cancellation between the initial check
+and mailbox admission follows the same pre-acceptance cleanup.
+
+The generated local call path uses the framework Actor runtime's internal
+mailbox acceptance notification. A custom `IActorRuntime` cannot replace that
+runtime when a distributed-work admission gate is supplied. It is rejected
+before dispatch rather than reporting an unverified drain.
 
 Failed-create compensation has a framework-owned 30-second lifetime independent
 of caller cancellation, covering retirement and exact claim release. If drain
@@ -802,10 +979,35 @@ or release cannot be confirmed within the applicable timeout, the operation
 reports both the original creation failure and the compensation failure, and
 keeps the fenced Catalog entry available to recovery and a later destroy retry.
 Graceful shutdown drains activations while Directory and cluster transport are
-still available; runtime disposal is the final safety net and does not rerun
+still available. Runtime disposal is the final safety net and does not rerun
 lifecycle hooks.
 
-Continue with the owning authority for deeper mechanics:
+### Hotfix Dispatch
+
+Generated dispatch retains stable method identity and serialized arguments,
+never a Behavior delegate. The executing node resolves the Behavior from the
+acquired generation and releases that generation after the turn completes.
+This lets an old collectible assembly unload after all of its accepted work
+has drained.
+
+Actor work items also carry the originating RPC publication scope across the
+mailbox boundary. Notifications published during an awaited `CallAsync` can
+therefore join the originating response's delivery barrier. This does not
+change mailbox serialization. Posted work and work that outlives the request
+cannot extend an already closed response scope.
+
+### Timer Scheduling
+
+The scheduler coalesces heap-change notifications into one pending wake marker.
+All registrations remain in the priority queue. A marker requests a fresh check
+of that queue, not one callback per notification. A pending marker is consumed
+before creating another timed wait. When a timed wait races a wakeup or shutdown,
+both wait branches are canceled/drained before another wake reader is started.
+Inserting an earlier deadline still interrupts the current wait. Coalescing does
+not change due ordering, periodic cadence, dispatch backpressure, or shutdown's
+wait for running callbacks.
+
+### Related Architecture Documents
 
 - [Distributed identity and request lifetime](cluster.md#distributed-identity-and-request-lifetime)
 - [Cluster RPC composition](cluster.md#cluster-rpc-composition)
