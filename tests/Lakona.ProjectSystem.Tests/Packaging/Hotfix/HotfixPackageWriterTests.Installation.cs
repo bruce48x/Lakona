@@ -89,4 +89,75 @@ public sealed partial class HotfixPackageWriterTests
         }
         finally { Directory.Delete(root, recursive: true); }
     }
+
+    [Theory]
+    [InlineData("READY")]
+    [InlineData("Ready")]
+    [InlineData("checksums.sha256")]
+    [InlineData("HOTFIX.json")]
+    public async Task The_package_writer_reserves_installer_and_metadata_paths(string path)
+    {
+        var root = CreateTempRoot();
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            var source = Directory.CreateDirectory(Path.Combine(root, "source")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(source, "Work.dll"), "dll", token);
+            await File.WriteAllTextAsync(Path.Combine(source, path), "user asset", token);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                new HotfixPackageWriter().WritePackageAsync(source, Path.Combine(root, "out"),
+                    "Work", "net10.0", "test", InstallVersion, DateTimeOffset.UtcNow, token));
+            Assert.Contains(path, error.Message);
+            Assert.Equal("user asset", await File.ReadAllTextAsync(Path.Combine(source, path), token));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task Nested_assets_can_share_a_marker_name_and_survive_reinstall()
+    {
+        var root = CreateTempRoot();
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            var source = Directory.CreateDirectory(Path.Combine(root, "source")).FullName;
+            var assets = Directory.CreateDirectory(Path.Combine(source, "assets")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(source, "Work.dll"), "dll", token);
+            await File.WriteAllTextAsync(Path.Combine(assets, "READY"), "user asset", token);
+            var zip = await new HotfixPackageWriter().WritePackageAsync(source, Path.Combine(root, "out"),
+                "Work", "net10.0", "test", InstallVersion, DateTimeOffset.UtcNow, token);
+            var install = Path.Combine(root, "install");
+            var installer = new HotfixPackageInstaller();
+            await installer.InstallAsync(zip, install, token);
+            await installer.InstallAsync(zip, install, token);
+            var target = Path.Combine(install, "versions", InstallVersion);
+            Assert.Equal("user asset", await File.ReadAllTextAsync(Path.Combine(target, "assets", "READY"), token));
+            Assert.Empty(await File.ReadAllTextAsync(Path.Combine(target, "READY"), token));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("READY")]
+    [InlineData("ready")]
+    public async Task A_checksummed_ready_marker_cannot_be_supplied_by_the_package(string marker)
+    {
+        var root = CreateTempRoot();
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            var staging = await CreatePackageStagingAsync(root, InstallVersion);
+            await File.WriteAllTextAsync(Path.Combine(staging, marker), "from build output", token);
+            var hashes = new List<string>();
+            foreach (var file in Directory.EnumerateFiles(staging))
+                hashes.Add($"{await Sha256Async(file)} {Path.GetFileName(file)}");
+            var zip = await ZipPackageAsync(root, staging, hashes);
+            var installRoot = Path.Combine(root, "install");
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                new HotfixPackageInstaller().InstallAsync(zip, installRoot, token));
+            Assert.Contains("READY", failure.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(Path.Combine(installRoot, "versions", InstallVersion)));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
 }

@@ -237,6 +237,10 @@ stop the affected node, move that specific version outside the installation
 root for investigation and reinstall the original archive before restarting.
 Installation never changes the active pointer.
 
+The package root reserves `hotfix.json` and `checksums.sha256` for the packager
+and `READY` for the installer, including case variants. Nested application
+assets such as `data/READY` are ordinary checksummed files.
+
 Activate, status, and rollback use the running node's loopback-only HTTP admin
 endpoint. V1 deliberately has no remote upload, public management endpoint, or
 built-in cluster rollout command.

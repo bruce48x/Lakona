@@ -24,6 +24,7 @@ internal sealed class HotfixPackageInstaller
         try
         {
             await ZipFile.ExtractToDirectoryAsync(zipPath, staging, cancellationToken).ConfigureAwait(false);
+            HotfixPackageVerifier.ValidateReservedPaths(staging, package: true);
             var manifest = await ReadManifestAsync(staging, cancellationToken).ConfigureAwait(false);
             HotfixPackageVerifier.ValidateVersionName(manifest.Version);
             await HotfixPackageVerifier.VerifyChecksumsAsync(

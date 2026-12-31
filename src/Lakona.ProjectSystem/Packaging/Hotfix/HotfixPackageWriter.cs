@@ -93,6 +93,7 @@ internal sealed class HotfixPackageWriter
             {
                 throw new FileNotFoundException($"Hotfix publish output is missing '{assemblyFile}'.", assemblyPath);
             }
+            HotfixPackageVerifier.ValidateReservedPaths(buildOutputDirectory, package: false);
             // This is a fresh SDK publish output, not bin: preserve its resolved runtime
             // assets and relative paths, including native libraries and satellite assemblies.
             var sharedAssets = publishedHostDirectory is null

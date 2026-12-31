@@ -4,6 +4,23 @@ namespace Lakona.ProjectSystem.Packaging.Hotfix;
 
 internal static class HotfixPackageVerifier
 {
+    // Reserved names are portable across case-sensitive and insensitive hosts.
+    // A nested asset such as data/READY is unrelated to the root marker.
+    internal static void ValidateReservedPaths(string directory, bool package)
+    {
+        foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+        {
+            var name = Path.GetFileName(path);
+            if (name.Equals("READY", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("hotfix.json", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("checksums.sha256", StringComparison.OrdinalIgnoreCase))
+            {
+                if (package && name is "hotfix.json" or "checksums.sha256" && File.Exists(path)) continue;
+                throw new InvalidOperationException($"The Hotfix root path '{name}' is reserved for packaging and installation.");
+            }
+        }
+    }
+
     public static void ValidateVersionName(string version)
     {
         if (string.IsNullOrWhiteSpace(version)
