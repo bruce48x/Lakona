@@ -66,6 +66,13 @@ Keep handwritten code in separate files. A failed compilation leaves
 existing SDK files intact. Use the command after cloning a project,
 because the generated files are ignored by Git.
 
+Bulk generation requires the Web template marker, the original SDK import,
+or an intact generated file. Each file has its own generation checksum.
+For local edits and older unsigned SDKs, keep a copy of your work and
+review the folder. Run `lakona-tool client generate --name Browser --overwrite`.
+Omit `--overwrite` to create missing files without replacing unknown files.
+Update `Lakona.Game.Web` in the host so preview uses the same checks.
+
 Direct exports roll back
 the file pair together on failure. For static hosting, publish a fresh
 directory and switch traffic after both files are ready.

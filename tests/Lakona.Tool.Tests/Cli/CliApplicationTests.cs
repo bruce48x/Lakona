@@ -30,6 +30,7 @@ public sealed class CliApplicationTests
         Assert.Contains("lakona-tool client list", text.HelpText("test"));
         Assert.Contains("lakona-tool client generate", text.HelpText("test"));
         Assert.Equal(1, await app.RunAsync(["client", "generate", "--name"]));
+        Assert.Equal(1, await app.RunAsync(["client", "generate", "--overwrite"]));
         Assert.Equal(1, await app.RunAsync(["client", "generate", "--output", "Client"]));
         var root = Directory.CreateTempSubdirectory();
         try
@@ -44,6 +45,12 @@ public sealed class CliApplicationTests
             var command = new Lakona.Tool.Cli.Commands.ClientCommand(text, terminal);
             Assert.Equal(0, await command.RunAsync(["list"], root.FullName, TestContext.Current.CancellationToken));
             Assert.Contains(terminal.Output, line => line.Contains("Web"));
+            var script = Path.Combine(root.FullName, "Client", "lakona.js");
+            File.WriteAllText(script, "// my site");
+            Assert.Equal(1, await command.RunAsync(["generate"], root.FullName, TestContext.Current.CancellationToken));
+            Assert.Equal(1, await command.RunAsync(["generate", "--name", "Client"], root.FullName, TestContext.Current.CancellationToken));
+            Assert.Contains(terminal.Errors, line => line.Contains(script) && line.Contains("--overwrite"));
+            Assert.Equal("// my site", File.ReadAllText(script));
             Assert.Equal(0, await command.RunAsync(["add", "--client-engine", "unity", "--name", "UnityProject", "--dry-run"], root.FullName, TestContext.Current.CancellationToken));
             Assert.Contains(terminal.Output, line => line.Contains("UnityProject") && line.Contains("Shared.asmdef"));
             Assert.False(Directory.Exists(Path.Combine(root.FullName, "UnityProject")));

@@ -20,16 +20,19 @@ internal sealed class ClientCommand(ToolText text, ICliTerminal terminal)
         }
         if (args is ["generate", ..])
         {
-            if (args.Length != 1 && args is not [_, "--name", _])
-                throw new CliUsageException("lakona-tool client generate [--name <WebClient>]");
+            if (args.Length != 1 && args is not [_, "--name", _] and not [_, "--name", _, "--overwrite"])
+                throw new CliUsageException("lakona-tool client generate [--name <WebClient> [--overwrite]]");
             try
             {
-                var targets = await new LakonaWebSdkGenerator().GenerateAsync(root, args.Length == 3 ? args[2] : null,
+                var generator = new LakonaWebSdkGenerator();
+                var plan = generator.Plan(root, args.Length == 1 ? null : args[2]);
+                var targets = await generator.ExecuteAsync(plan, overwrite: args.Length == 4,
                     cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (plan.CleanupNotice != null) terminal.WriteErrorLine(plan.CleanupNotice);
                 foreach (var path in targets) terminal.WriteLine($"OK  {path}  (lakona.js, lakona.d.ts)");
                 return 0;
             }
-            catch (Exception ex) when (ex is LakonaProjectCreationException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is LakonaProjectCreationException or InvalidOperationException or IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidDataException)
             {
                 terminal.WriteErrorLine($"{text.ErrorPrefix}: {ex.Message}");
                 return 1;

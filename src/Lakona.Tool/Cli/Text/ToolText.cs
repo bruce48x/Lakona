@@ -82,7 +82,7 @@ internal sealed class ToolText
                   --output <目录>（默认当前目录）、--nugetforunity-source embedded|openupm（默认 openupm）、--deploy-profile none|compose（默认 none）
 
               lakona-tool client list
-              lakona-tool client generate [--name <WebClient>]
+              lakona-tool client generate [--name <WebClient> [--overwrite]]
               lakona-tool client add --client-engine <unity|tuanjie|godot|console|web> --name <UnityProject>
                   [--client-engine-version <version>] [--nugetforunity-source <openupm|embedded>]
                   [--template <minimal|arena>] [--transport <tcp|websocket|kcp>] [--serializer <json|memorypack>]
@@ -144,7 +144,7 @@ internal sealed class ToolText
                   --output <目錄>（預設目前目錄）、--nugetforunity-source embedded|openupm（預設 openupm）、--deploy-profile none|compose（預設 none）
 
               lakona-tool client list
-              lakona-tool client generate [--name <WebClient>]
+              lakona-tool client generate [--name <WebClient> [--overwrite]]
               lakona-tool client add --client-engine <unity|tuanjie|godot|console|web> --name <UnityProject>
                   [--client-engine-version <version>] [--nugetforunity-source <openupm|embedded>]
                   [--template <minimal|arena>] [--transport <tcp|websocket|kcp>] [--serializer <json|memorypack>]
@@ -206,7 +206,7 @@ internal sealed class ToolText
                   --output <directory> (default current directory), --nugetforunity-source embedded|openupm (default openupm), --deploy-profile none|compose (default none)
 
               lakona-tool client list
-              lakona-tool client generate [--name <WebClient>]
+              lakona-tool client generate [--name <WebClient> [--overwrite]]
               lakona-tool client add --client-engine <unity|tuanjie|godot|console|web> --name <UnityProject>
                   [--client-engine-version <version>] [--nugetforunity-source <openupm|embedded>]
                   [--template <minimal|arena>] [--transport <tcp|websocket|kcp>] [--serializer <json|memorypack>]

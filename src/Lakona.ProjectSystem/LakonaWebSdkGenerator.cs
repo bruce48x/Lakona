@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Xml.Linq;
+using Lakona.Game.Web;
 using Lakona.ProjectSystem.Generation.Domain;
 using Lakona.ProjectSystem.Packaging.Server;
 
@@ -9,10 +10,8 @@ public sealed class LakonaWebSdkGenerator
 {
     private static readonly string[] Assets = ["lakona.js", "lakona.d.ts"];
 
-    public async Task<IReadOnlyList<string>> GenerateAsync(string rootPath, string? name = null,
-        string? dotNetPath = null, CancellationToken cancellationToken = default)
+    public LakonaWebSdkPlan Plan(string rootPath, string? name = null)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
         var project = new LakonaProjectInspector().Inspect(Path.TrimEndingDirectorySeparator(rootPath));
         if (project.SharedPath == null || project.ServerPath == null)
@@ -25,32 +24,89 @@ public sealed class LakonaWebSdkGenerator
         var root = project.RootPath;
         var files = new ClientFileTransaction(root);
         files.CheckRecovery();
-        files.Read(Path.Combine(project.SharedPath, "Shared.csproj"));
-        files.Read(Path.Combine(project.ServerPath, "App", "Server.App.csproj"));
+        project = ClientProjectInputs.Bind(project, files);
+        var unconfirmed = new List<string>();
+        var conflicts = new List<string>();
         foreach (var client in clients)
+        {
+            var directory = client.Path;
+            files.CheckPath(directory);
+            var created = Directory.GetCreationTimeUtc(directory);
+            files.Recheck(() =>
+            {
+                if (!Directory.Exists(directory) || Directory.GetCreationTimeUtc(directory) != created)
+                    throw new IOException($"Web directory changed after preview. Review again: {directory}");
+            });
+            var index = files.Read(Path.Combine(directory, "index.html"));
+            var managed = index?.Split('\n').Any(line => line.Trim() == WebSdkFile.Marker) == true;
             foreach (var asset in Assets)
-                files.Read(Path.Combine(client.Path, asset), long.MaxValue);
+            {
+                var path = Path.Combine(directory, asset);
+                var content = files.Read(path, int.MaxValue);
+                if (content == null) continue;
+                if (files.IsPlainUtf8(path) && WebSdkFile.IsGenerated(asset, content)) managed = true;
+                else conflicts.Add(path);
+            }
+            if (name == null && !managed && !LegacyImport("main.js") && !LegacyImport("lakona-connection.js"))
+                unconfirmed.Add(directory);
 
-        var stage = Directory.CreateDirectory(Path.Combine(root, $".client-add-{Guid.NewGuid():N}")).FullName;
+            bool LegacyImport(string file)
+            {
+                var content = files.Read(Path.Combine(directory, file));
+                if (content == null) return false;
+                using var lines = new StringReader(content.TrimStart());
+                return lines.ReadLine()?.TrimEnd(';', ' ') == "import { LakonaGameClient } from \"./lakona.js\"";
+            }
+        }
+        var targets = clients.Select(c => c.Path).ToArray();
+        files.Recheck(() =>
+        {
+            var current = new LakonaProjectInspector().Inspect(root);
+            if (current.ServerPath != project.ServerPath ||
+                targets.Any(path => !current.Clients.Any(c => c.Engine == LakonaProjectClient.Web && c.Path == path)))
+                throw new IOException("Web project layout changed after preview. Review again.");
+        });
+        return new(project, files, targets, name != null, unconfirmed, conflicts);
+    }
+
+    public async Task<IReadOnlyList<string>> GenerateAsync(string rootPath, string? name = null,
+        string? dotNetPath = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return await ExecuteAsync(Plan(rootPath, name), false, dotNetPath, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<string>> ExecuteAsync(LakonaWebSdkPlan plan, bool overwrite = false,
+        string? dotNetPath = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        cancellationToken.ThrowIfCancellationRequested();
+        plan.Authorize(overwrite);
+        var project = plan.Project;
+        var root = project.RootPath;
+        var files = plan.Files.Fork();
+        files.Validate();
+        var stage = Directory.CreateDirectory(FilePublication.NewStage(root)).FullName;
         try
         {
-            await ExportAsync(root, project.SharedPath, project.ServerPath, stage, dotNetPath, cancellationToken)
+            await ExportAsync(root, project.SharedPath!, project.ServerPath!, stage, dotNetPath, cancellationToken)
                 .ConfigureAwait(false);
             foreach (var asset in Assets)
             {
                 var content = await File.ReadAllTextAsync(Path.Combine(stage, asset), cancellationToken).ConfigureAwait(false);
-                foreach (var client in clients)
+                foreach (var directory in plan.Targets)
                 {
-                    var path = Path.Combine(client.Path, asset);
+                    var path = Path.Combine(directory, asset);
                     if (files.Inputs[path] != content) files.Changes.Add(path, content);
                 }
             }
-            files.Publish(stage, cancellationToken);
-            return clients.Select(c => c.Path).ToArray();
+            plan.CleanupNotice = files.Publish(stage, cancellationToken);
+            return plan.Targets;
         }
         finally
         {
-            if (!File.Exists(Path.Combine(stage, "recover.txt"))) Directory.Delete(stage, recursive: true);
+            var cleanup = FilePublication.Cleanup(stage);
+            plan.CleanupNotice ??= cleanup;
         }
     }
 
@@ -85,8 +141,16 @@ public sealed class LakonaWebSdkGenerator
                 .ConfigureAwait(false);
             await Run(Path.Combine(work, "compiled", "Export.dll"), output).ConfigureAwait(false);
             foreach (var asset in Assets)
-                if (!File.Exists(Path.Combine(output, asset)) || new FileInfo(Path.Combine(output, asset)).Length == 0)
+            {
+                var path = Path.Combine(output, asset);
+                if (!File.Exists(path) || new FileInfo(path).Length == 0)
                     throw new LakonaProjectCreationException($"Web SDK generation did not produce {asset}.");
+                // Old analyzers do not include a receipt. Only adopt their output
+                // here, where we own the private, initially empty destination.
+                var content = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
+                if (!WebSdkFile.IsGenerated(asset, content))
+                    await File.WriteAllTextAsync(path, WebSdkFile.Generated(asset, content), token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {

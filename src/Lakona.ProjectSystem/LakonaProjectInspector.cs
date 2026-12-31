@@ -218,7 +218,8 @@ public sealed class LakonaProjectInspector
         var script = Path.Combine(path, "main.js");
         try
         {
-            return File.Exists(script) && ReadClientMetadata(script).Contains("LakonaGameClient", StringComparison.Ordinal);
+            return (File.Exists(script) && ReadClientMetadata(script).Contains("LakonaGameClient", StringComparison.Ordinal)) ||
+                   ReadClientMetadata(Path.Combine(path, "index.html")).Contains(Game.Web.WebSdkFile.Marker, StringComparison.Ordinal);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
     }

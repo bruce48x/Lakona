@@ -13,6 +13,15 @@ internal sealed class ClientFileTransaction(string root)
 
     internal void Recheck(Action check) => checks.Add(check);
 
+    internal ClientFileTransaction Fork()
+    {
+        var copy = new ClientFileTransaction(root);
+        foreach (var (path, value) in Inputs) copy.Inputs.Add(path, value);
+        foreach (var (path, original) in originals) copy.originals.Add(path, original);
+        copy.checks.AddRange(checks);
+        return copy;
+    }
+
     internal void CheckRecovery() => FilePublication.CheckRecovery(root);
 
     internal string? Read(string path, long limit = 1024 * 1024)
@@ -54,6 +63,9 @@ internal sealed class ClientFileTransaction(string root)
                 throw new IOException($"Project changed after preview. Review again: {path}");
         }
     }
+
+    internal bool IsPlainUtf8(string path) =>
+        originals[path].Bytes is { } bytes && bytes.AsSpan().SequenceEqual(System.Text.Encoding.UTF8.GetBytes(Inputs[path]!));
 
     internal byte[] Encode(string path, string text) => originals[path].Encode(path, text);
 

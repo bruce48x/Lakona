@@ -31,6 +31,7 @@ internal static class AdditionalClientRenderer
                 <!doctype html>
                 <html lang="en">
                 <meta charset="utf-8">
+                <meta name="lakona-client" content="web">
                 <title>Lakona</title>
                 <p id="status">Connecting…</p>
                 <script type="module" src="./main.js"></script>

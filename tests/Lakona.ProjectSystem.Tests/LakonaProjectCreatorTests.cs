@@ -6,7 +6,7 @@ using Xunit;
 
 namespace Lakona.ProjectSystem.Tests;
 
-public sealed class LakonaProjectCreatorTests
+public sealed partial class LakonaProjectCreatorTests
 {
     [Fact]
     public async Task Web_UsesPlainBrowserAssetsAndOnlyTheWebAppReferencesTheGenerator()
@@ -267,7 +267,7 @@ public sealed class LakonaProjectCreatorTests
             Assert.Equal(original, File.ReadAllText(serverProject));
             var other = Directory.CreateDirectory(Path.Combine(project.RootPath, "Other")).FullName;
             File.WriteAllText(Path.Combine(other, "index.html"), "");
-            File.WriteAllText(Path.Combine(other, "lakona-connection.js"), "");
+            File.Copy(Path.Combine(plan.ClientPath, "lakona-connection.js"), Path.Combine(other, "lakona-connection.js"));
             var protocol = Path.Combine(project.RootPath, "Shared", "Contracts", "Game", "GameProtocols.cs");
             File.WriteAllText(protocol, File.ReadAllText(protocol).Replace(" LoginAsync(", " JoinAsync("));
             await generator.GenerateAsync(project.RootPath, "Browser", cancellationToken: ct);
