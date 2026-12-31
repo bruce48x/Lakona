@@ -183,7 +183,7 @@ internal sealed class HotfixPackageWriter
         {
             "publish", projectPath, "-c", configuration, "-o", publishDirectory,
             "--self-contained", "false", "-p:UseAppHost=false", "-p:PublishTrimmed=false",
-            "-p:PublishSingleFile=false", "-p:PublishAot=false", "/nologo"
+            "-p:PublishSingleFile=false", "-p:PublishAot=false", "-p:SkipCopyHotfixOutput=true", "/nologo"
         };
         if (runtimeIdentifier is not null)
             arguments.AddRange(["-r", runtimeIdentifier]);

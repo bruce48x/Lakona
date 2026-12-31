@@ -31,7 +31,7 @@ internal sealed class OperationsRenderer : IPlanContributor
         WORKDIR /src
         COPY . .
         RUN dotnet publish Server/App/Server.App.csproj -c Release -o /app --disable-build-servers -p:UseSharedCompilation=false -nodeReuse:false
-        RUN dotnet publish Server/Hotfix/Server.Hotfix.csproj -c Release -o /app/hotfix --disable-build-servers -p:UseSharedCompilation=false -nodeReuse:false
+        RUN dotnet publish Server/Hotfix/Server.Hotfix.csproj -c Release -o /app/hotfix -p:SkipCopyHotfixOutput=true --disable-build-servers -p:UseSharedCompilation=false -nodeReuse:false
 
         FROM mcr.microsoft.com/dotnet/aspnet:10.0
         WORKDIR /app

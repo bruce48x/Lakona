@@ -9,6 +9,10 @@ internal sealed class HotfixRenderer : IPlanContributor
     public void AddFiles(LakonaProjectSpec spec, GenerationPlanBuilder builder)
     {
         _ = spec;
+        using var stream = typeof(HotfixRenderer).Assembly.GetManifestResourceStream("Lakona.Hotfix.targets")
+            ?? throw new InvalidOperationException("Missing Hotfix build targets.");
+        using var reader = new StreamReader(stream);
+        builder.AddFile("Server/Hotfix/Lakona.Hotfix.targets", reader.ReadToEnd());
         builder.AddFile("Server/Hotfix/Server.Hotfix.csproj", RenderProject());
         builder.AddFile("Server/Hotfix/Game/GameService.cs", RenderGameService());
         builder.AddFile("Server/Hotfix/Game/GameSessionLifecycle.cs", RenderGameSessionLifecycle());
@@ -40,18 +44,7 @@ internal sealed class HotfixRenderer : IPlanContributor
             <ProjectReference Include="..\App\Server.App.csproj" />
           </ItemGroup>
 
-          <Target Name="CopyHotfixOutput" AfterTargets="Build">
-            <PropertyGroup>
-              <LakonaHotfixOutputDir>$(ProjectDir)..\App\bin\$(Configuration)\$(TargetFramework)\hotfix\</LakonaHotfixOutputDir>
-            </PropertyGroup>
-            <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(LakonaHotfixOutputDir)" />
-            <Copy SourceFiles="$(TargetDir)$(AssemblyName).pdb" DestinationFolder="$(LakonaHotfixOutputDir)" Condition="Exists('$(TargetDir)$(AssemblyName).pdb')" />
-            <Copy SourceFiles="$(ProjectDepsFilePath)" DestinationFolder="$(LakonaHotfixOutputDir)" Condition="Exists('$(ProjectDepsFilePath)')" />
-            <WriteLinesToFile
-              File="$(LakonaHotfixOutputDir)reload.signal"
-              Lines="{ &quot;assembly&quot;: &quot;$(TargetFileName)&quot;, &quot;builtAtUtc&quot;: &quot;$([System.DateTime]::UtcNow.ToString('O'))&quot; }"
-              Overwrite="true" />
-          </Target>
+          <Import Project="Lakona.Hotfix.targets" />
         </Project>
         """;
     }

@@ -491,9 +491,9 @@ function Invoke-HotfixWatcherVerification {
     Set-ChatServiceWatcherLog -Token $token
 
     $reloadSignal = Join-Path (Split-Path -Parent $serverProject) "bin/Debug/net10.0/hotfix/reload.signal"
-    $previousSignal = Get-Content -LiteralPath $reloadSignal -Raw
+    $previousSignal = if (Test-Path -LiteralPath $reloadSignal) { Get-Content -LiteralPath $reloadSignal -Raw }
     Write-Step "Rebuild hotfix after changing ChatService"
-    Invoke-Checked -FilePath "dotnet" -Arguments @("build", $hotfixProject, "--nologo", "--no-restore", "--no-dependencies") -FailureMessage "Hotfix watcher rebuild failed"
+    Invoke-Checked -FilePath "dotnet" -Arguments @("build", $hotfixProject, "--nologo", "--no-restore", "--no-dependencies", "-p:LakonaHotfixReload=true") -FailureMessage "Hotfix watcher rebuild failed"
 
     if ((Get-Content -LiteralPath $reloadSignal -Raw) -eq $previousSignal) {
         throw "Hotfix rebuild did not write reload.signal: $reloadSignal"

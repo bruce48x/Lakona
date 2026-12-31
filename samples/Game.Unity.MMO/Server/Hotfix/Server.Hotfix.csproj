@@ -15,11 +15,5 @@
     <ProjectReference Include="..\App\Server.App.csproj" />
     <ProjectReference Include="../../../../src/Lakona.Game.Server.Hotfix.Generators/Lakona.Game.Server.Hotfix.Generators.csproj" PrivateAssets="all" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
-  <Target Name="CopyHotfixOutput" AfterTargets="Build">
-    <PropertyGroup><LakonaHotfixOutputDir>$(ProjectDir)..\App\bin\$(Configuration)\$(TargetFramework)\hotfix\</LakonaHotfixOutputDir></PropertyGroup>
-    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(LakonaHotfixOutputDir)" />
-    <Copy SourceFiles="$(TargetDir)$(AssemblyName).pdb" DestinationFolder="$(LakonaHotfixOutputDir)" Condition="Exists('$(TargetDir)$(AssemblyName).pdb')" />
-    <Copy SourceFiles="$(ProjectDepsFilePath)" DestinationFolder="$(LakonaHotfixOutputDir)" Condition="Exists('$(ProjectDepsFilePath)')" />
-    <WriteLinesToFile File="$(LakonaHotfixOutputDir)reload.signal" Lines="{ &quot;assembly&quot;: &quot;$(TargetFileName)&quot;, &quot;builtAtUtc&quot;: &quot;$([System.DateTime]::UtcNow.ToString('O'))&quot; }" Overwrite="true" />
-  </Target>
+  <Import Project="..\..\..\..\src\Lakona.ProjectSystem\Generation\Rendering\Server\Lakona.Hotfix.targets" />
 </Project>

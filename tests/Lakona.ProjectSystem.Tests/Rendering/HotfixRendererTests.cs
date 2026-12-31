@@ -66,6 +66,12 @@ public sealed class HotfixRendererTests
         var project = AssertPath(plan, "Server/Hotfix/Server.Hotfix.csproj").Content;
         Assert.Contains("""<Import Project="..\BuildTag.props" />""", project, StringComparison.Ordinal);
         Assert.Contains("<LakonaProjectRole>Hotfix</LakonaProjectRole>", project, StringComparison.Ordinal);
+        var targets = AssertPath(plan, "Server/Hotfix/Lakona.Hotfix.targets").Content;
+        Assert.Contains("Lakona.Hotfix.targets", project);
+        Assert.Contains("ReferenceCopyLocalPaths", targets);
+        Assert.Contains("LakonaHotfixReload", targets);
+        Assert.Contains("SkipCopyHotfixOutput", targets);
+        Assert.DoesNotContain("App\\bin", targets);
         Assert.DoesNotContain("LakonaHotfixProject", project, StringComparison.Ordinal);
         Assert.DoesNotContain("LakonaHotfixGenerateStableRpcServices", project, StringComparison.Ordinal);
         Assert.DoesNotContain("<CompilerVisibleProperty", project, StringComparison.Ordinal);

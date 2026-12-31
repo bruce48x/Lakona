@@ -58,11 +58,11 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
         [GameRules.cs](Server/Hotfix/Game/GameRules.cs). Rebuild only Hotfix.
 
         ```powershell
-        dotnet build "Server/Hotfix/Server.Hotfix.csproj"
+        dotnet build "Server/Hotfix/Server.Hotfix.csproj" -p:LakonaHotfixReload=true
         ```
 
         `Lakona:Hotfix:DebugWatcher=On` watches `reload.signal`. Check the server
-        log for activation and move again. Restore `5f` and rebuild to undo the change.
+        log for activation and move again. A normal build prepares the next startup without signaling the running host. Restore `5f` and rebuild to undo the change.
         Changes to `Shared/` contracts or `Server/App/` state require a full rebuild
         and restart.
 

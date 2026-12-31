@@ -1,0 +1,33 @@
+<Project>
+  <!-- Use the host that this build actually resolved, including its RID and output root. -->
+  <Target Name="PrepareLakonaHotfix" AfterTargets="Build"
+          Condition="'$(SkipCopyHotfixOutput)' != 'true' and '$(DesignTimeBuild)' != 'true' and '$(_IsPublishing)' != 'true' and '$(IsPublishing)' != 'true'">
+    <PropertyGroup>
+      <_LakonaAppProject>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '..', 'App', 'Server.App.csproj'))</_LakonaAppProject>
+    </PropertyGroup>
+    <ItemGroup>
+      <_LakonaApp Include="@(ReferenceCopyLocalPaths)"
+                  Condition="'%(ReferenceCopyLocalPaths.MSBuildSourceProjectFile)' == '$(_LakonaAppProject)' and '%(ReferenceCopyLocalPaths.Extension)' == '.dll' and '%(ReferenceCopyLocalPaths.DestinationSubDirectory)' == ''" />
+    </ItemGroup>
+    <Error Condition="'@(_LakonaApp->Count())' != '1' or !Exists('@(_LakonaApp)')"
+           Text="Expected a single built Server.App project reference. Build the host or use -p:SkipCopyHotfixOutput=true for compilation only." />
+    <PropertyGroup>
+      <_LakonaHostDirectory>@(_LakonaApp->'%(RootDir)%(Directory)')</_LakonaHostDirectory>
+      <_LakonaHotfixDirectory>$([MSBuild]::NormalizeDirectory('$(_LakonaHostDirectory)', 'hotfix'))</_LakonaHotfixDirectory>
+    </PropertyGroup>
+    <Error Condition="Exists('$(_LakonaHostDirectory)lakona-server.json')" Text="Cannot prepare development files in a packaged host." />
+    <ItemGroup>
+      <_LakonaPayload Include="$(TargetPath)" />
+      <_LakonaPayload Include="$(TargetDir)$(AssemblyName).pdb" Condition="Exists('$(TargetDir)$(AssemblyName).pdb')" />
+      <_LakonaPayload Include="$(ProjectDepsFilePath)" Condition="Exists('$(ProjectDepsFilePath)')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_LakonaPayload)" DestinationFolder="$(_LakonaHotfixDirectory)">
+      <Output TaskParameter="CopiedFiles" ItemName="FileWrites" />
+    </Copy>
+    <GetFileHash Files="$(TargetPath)" Algorithm="SHA256" Condition="'$(LakonaHotfixReload)' == 'true'">
+      <Output TaskParameter="Items" ItemName="_LakonaReload" />
+    </GetFileHash>
+    <WriteLinesToFile Condition="'$(LakonaHotfixReload)' == 'true'" Overwrite="true"
+                      File="$(_LakonaHotfixDirectory)reload.signal" Lines="@(_LakonaReload->'sha256:%(FileHash)')" />
+  </Target>
+</Project>
