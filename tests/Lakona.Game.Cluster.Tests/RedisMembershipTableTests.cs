@@ -93,9 +93,8 @@ public sealed class RedisMembershipTableTests : MembershipTableContractTests
 
     private async Task UpgradeAsync()
     {
-        var script = await File.ReadAllTextAsync(Path.Combine(FindRepositoryRoot(), "src",
-            "Lakona.Game.Clustering.Redis", "database", "redis", "upgrade-membership-v1.lua"),
-            TestContext.Current.CancellationToken);
+        var script = await MembershipIntegrationTestEnvironment.ReadInstallerAsync(
+            "Redis", "redis/upgrade-membership-v1.lua", TestContext.Current.CancellationToken);
         await connection!.GetDatabase().ScriptEvaluateAsync(script, [key!]);
     }
 

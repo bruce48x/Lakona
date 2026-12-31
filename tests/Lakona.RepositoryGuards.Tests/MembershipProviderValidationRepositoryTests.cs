@@ -19,6 +19,9 @@ public sealed class MembershipProviderValidationRepositoryTests
         AssertProvider(root, workflow, "MySql", "MySQL", "MySqlMembershipTableTests", "mysql", "LAKONA_TEST_MYSQL_CONNECTION");
         Assert.Equal(3, workflow.Split(RequiredEnvironmentVariable, StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain(RequiredEnvironmentVariable, regularWorkflow, StringComparison.Ordinal);
+        Assert.Contains("-Suite MembershipPermissions -ArtifactsPath artifacts/test", workflow, StringComparison.Ordinal);
+        Assert.Contains("LAKONA_TEST_MEMBERSHIP_PERMISSIONS: true", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("LAKONA_TEST_MEMBERSHIP_PERMISSIONS", regularWorkflow, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -31,6 +31,22 @@ public sealed class TestEvidenceTests
     }
 
     [Fact]
+    public void Runtime_permission_checks_require_both_databases()
+    {
+        using var fixture = new TemporaryDirectory();
+        const string tests = "Lakona.Game.Cluster.Tests.MembershipPermissionTests.";
+        var postgres = (tests + "PostgreSQL_runtime_grants", "Passed");
+        var mysql = (tests + "MySQL_runtime_grants", "Passed");
+        fixture.WriteFile("actual.trx", Report([postgres, mysql]));
+        var passed = Check(fixture, "MembershipPermissions");
+        Assert.True(passed.ExitCode == 0, passed.StandardError);
+        fixture.WriteFile("actual.trx", Report([postgres]));
+        Assert.NotEqual(0, Check(fixture, "MembershipPermissions").ExitCode);
+        fixture.WriteFile("actual.trx", Report([mysql]));
+        Assert.NotEqual(0, Check(fixture, "MembershipPermissions").ExitCode);
+    }
+
+    [Fact]
     public void Local_optional_skips_cannot_satisfy_a_required_suite()
     {
         using var fixture = new TemporaryDirectory();

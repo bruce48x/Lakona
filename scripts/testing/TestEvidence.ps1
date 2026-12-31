@@ -36,6 +36,13 @@ function Get-LakonaTestPolicy {
                           "$class.ConcurrentAllocationsReturnDistinctGenerations")
             }
         }
+        'MembershipPermissions' {
+            $class = "$cluster.MembershipPermissionTests"
+            return @{
+                Filter = 'Category=MembershipPermissions'
+                Cases = @("$class.PostgreSQL_runtime_grants", "$class.MySQL_runtime_grants")
+            }
+        }
         'Actors' {
             $classes = @(
                 'Lakona.Game.Server.Tests.Actors.ActorActivationCatalogTests'

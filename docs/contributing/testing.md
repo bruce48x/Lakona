@@ -308,6 +308,16 @@ TRX to the three external steps in that job. Each step must pass every
 shared case with the same theory arguments plus its selected provider tests.
 A successful local helper test cannot substitute for the storage contract.
 
+The separate `MembershipPermissions` suite verifies **both** relational
+providers with restricted runtime accounts. Its setup creates and removes a
+random account and an isolated schema or database per case. Only enable
+`LAKONA_TEST_MEMBERSHIP_PERMISSIONS=true` on disposable PostgreSQL and MySQL
+instances whose test administrators may create accounts and grant table
+access. The daily job uses its service containers and the existing provider
+connection variables. Ordinary provider checks do not manage accounts.
+The MySQL preflight lock test takes a write lock on its own temporary
+Membership table. It needs `LOCK TABLES` on the test database.
+
 The local Agar three-node E2E keeps a Unity client in an active match while
 `data-1` is restarted. After the topology change, the client must recover both
 connections, remain in the match, and receive at least ten newer world ticks.

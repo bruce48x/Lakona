@@ -356,36 +356,43 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
         try
         {
             if (schemaValidated) return;
+            await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-                await using (var marker = new MySqlCommand(
-                    "SELECT table_comment FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'lakona_membership_cluster';",
-                    connection))
-                {
-                    var value = await marker.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-                    if (!string.Equals(value as string, SchemaMarker, StringComparison.Ordinal))
-                    {
-                        throw new MembershipSchemaException(
-                            "Lakona MySQL Membership schema marker is missing or incompatible. " +
-                            $"Expected '{SchemaMarker}'. Stop every cluster node and apply " +
-                            "database/mysql/membership.sql with a deployment account.",
-                            new InvalidOperationException("Membership schema marker mismatch."));
-                    }
-                }
-
+                // Check data access before metadata. An inaccessible object may
+                // be absent from the catalog returned to the runtime account.
                 await using (var command = new MySqlCommand(ValidateSchemaSql, connection))
                 {
                     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
+                await using var marker = new MySqlCommand(
+                    "SELECT table_comment FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'lakona_membership_cluster';",
+                    connection);
+                var value = await marker.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                if (!string.Equals(value as string, SchemaMarker, StringComparison.Ordinal))
+                {
+                    throw new MembershipSchemaException(
+                        "Lakona MySQL Membership schema marker is missing or incompatible. " +
+                        $"Expected '{SchemaMarker}'. Verify the target database and inspect " +
+                        "database/mysql/membership.sql before upgrading offline.",
+                        new InvalidOperationException("Membership schema marker mismatch."));
+                }
                 schemaValidated = true;
             }
-            catch (MySqlException exception)
+            catch (MySqlException exception) when (exception.ErrorCode is
+                MySqlErrorCode.TableAccessDenied or MySqlErrorCode.ColumnAccessDenied or MySqlErrorCode.DatabaseAccessDenied)
             {
                 throw new MembershipSchemaException(
-                    "Lakona MySQL Membership schema is not installed, incompatible, or inaccessible. " +
-                    "Stop every cluster node, apply database/mysql/membership.sql with a deployment account, " +
-                    "and grant the runtime account SELECT, INSERT, UPDATE, and DELETE on the Membership tables.",
+                    "Lakona MySQL Membership access denied. Check the runtime account's table grants. " +
+                    "It needs SELECT, INSERT and UPDATE on the three Membership tables and DELETE on lakona_membership_member.",
+                    exception);
+            }
+            catch (MySqlException exception) when (exception.ErrorCode is
+                MySqlErrorCode.NoSuchTable or MySqlErrorCode.BadFieldError)
+            {
+                throw new MembershipSchemaException(
+                    "A required Lakona MySQL Membership table or column is missing. " +
+                    "Check the selected database before applying database/mysql/membership.sql offline with a deployment account.",
                     exception);
             }
         }

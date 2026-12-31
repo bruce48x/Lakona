@@ -243,9 +243,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE
 
 Do not make `lakona_runtime` the schema or table owner and do not grant it
 `CREATE`, `ALTER`, or `DROP`. At startup the provider performs one read-only
-shape check. A missing or incompatible schema and insufficient table access
-fail startup immediately with instructions to apply `membership.sql`; they are
-deployment errors, not transient table outages to retry.
+shape check. A missing table, missing column or incompatible marker identifies
+a schema problem. Check the target database and schema before scheduling an
+offline deployment. A denied read identifies a runtime grants problem and
+preserves the provider's original cause. Connection failures, authentication
+errors during connection, lock timeouts and cancellations retain the native
+error. These rules also apply to MySQL. Initial generation allocation still
+ends this startup on any failure, even if the underlying cause is temporary.
 
 `MySql` is supplied by the optional `Lakona.Game.Clustering.MySql` package and
 uses InnoDB transactions for the same table-wide and row-wide CAS contract.

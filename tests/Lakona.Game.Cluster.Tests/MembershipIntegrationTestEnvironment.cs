@@ -6,6 +6,18 @@ internal static class MembershipIntegrationTestEnvironment
 {
     private const string RequiredEnvironmentVariable = "LAKONA_REQUIRE_MEMBERSHIP_PROVIDER_TESTS";
 
+    internal static Task<string> ReadInstallerAsync(string provider, string script, CancellationToken ct)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "CONTRIBUTING.md")))
+                return File.ReadAllTextAsync(Path.Combine(directory.FullName, "src",
+                    $"Lakona.Game.Clustering.{provider}", "database", script), ct);
+        }
+
+        throw new DirectoryNotFoundException($"Could not find repository root from '{AppContext.BaseDirectory}'.");
+    }
+
     public static string RequireConnectionString(string variable)
         => ResolveConnectionString(
             variable,

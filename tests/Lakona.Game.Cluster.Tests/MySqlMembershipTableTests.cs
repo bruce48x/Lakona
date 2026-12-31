@@ -51,6 +51,62 @@ public sealed class MySqlMembershipTableTests : MembershipTableContractTests
     }
 
     [Fact]
+    public async Task PreflightReportsMissingColumnsAndPreservesTheProviderCause()
+    {
+        var table = await CreateIsolatedTableAsync(applySchema: true);
+        if (table is null) return;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var isolated = new MySqlConnectionStringBuilder(adminConnectionString!) { Database = databaseName };
+            await using var connection = new MySqlConnection(isolated.ConnectionString);
+            await connection.OpenAsync(ct);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "ALTER TABLE lakona_membership_member DROP COLUMN payload;";
+            await command.ExecuteNonQueryAsync(ct);
+            var failure = await Assert.ThrowsAsync<MembershipSchemaException>(() =>
+                table.ReadOrCreateAsync(ct).AsTask());
+            Assert.Contains("database/mysql/membership.sql", failure.Message, StringComparison.Ordinal);
+            Assert.Equal(MySqlErrorCode.BadFieldError, Assert.IsType<MySqlException>(failure.InnerException).ErrorCode);
+        }
+        finally
+        {
+            await DisposeTableAsync(table);
+        }
+    }
+
+    [Fact]
+    public async Task PreflightLockTimeoutKeepsItsProviderErrorAndCanBeRetried()
+    {
+        var table = await CreateIsolatedTableAsync(applySchema: true);
+        if (table is null) return;
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var isolated = new MySqlConnectionStringBuilder(adminConnectionString!) { Database = databaseName, Pooling = false };
+            await using var runtime = new MySqlMembershipTable(new MySqlDataSourceBuilder(isolated.ConnectionString)
+                .UseConnectionOpenedCallback(async (context, token) =>
+                {
+                    await using var limit = new MySqlCommand("SET SESSION lock_wait_timeout = 1;", context.Connection);
+                    await limit.ExecuteNonQueryAsync(token);
+                }).Build());
+            await using (var blocker = new MySqlConnection(isolated.ConnectionString))
+            {
+                await blocker.OpenAsync(ct);
+                await using var command = new MySqlCommand("LOCK TABLES lakona_membership_member WRITE;", blocker);
+                await command.ExecuteNonQueryAsync(ct);
+                var failure = await Assert.ThrowsAsync<MySqlException>(() => runtime.ReadOrCreateAsync(ct).AsTask());
+                Assert.Equal(MySqlErrorCode.LockWaitTimeout, failure.ErrorCode);
+            }
+            Assert.Empty((await runtime.ReadOrCreateAsync(ct)).Entries);
+        }
+        finally
+        {
+            await DisposeTableAsync(table);
+        }
+    }
+
+    [Fact]
     public Task HeartbeatRechecksMetadataAfterClusterChange() =>
         VerifyHeartbeatAfterClusterChangeAsync(async (cluster, ct) =>
         {
@@ -155,14 +211,8 @@ public sealed class MySqlMembershipTableTests : MembershipTableContractTests
     private async Task ApplyMembershipSchemaAsync()
     {
         var isolated = new MySqlConnectionStringBuilder(adminConnectionString!) { Database = databaseName };
-        var sqlPath = Path.Combine(
-            FindRepositoryRoot(),
-            "src",
-            "Lakona.Game.Clustering.MySql",
-            "database",
-            "mysql",
-            "membership.sql");
-        var sql = await File.ReadAllTextAsync(sqlPath, TestContext.Current.CancellationToken);
+        var sql = await MembershipIntegrationTestEnvironment.ReadInstallerAsync(
+            "MySql", "mysql/membership.sql", TestContext.Current.CancellationToken);
         await using var connection = new MySqlConnection(isolated.ConnectionString);
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         await using var command = new MySqlCommand(sql, connection);

@@ -77,7 +77,7 @@ jobs:
       - name: Run mandatory PostgreSQL Membership contract
         env:
           LAKONA_REQUIRE_MEMBERSHIP_PROVIDER_TESTS: true
-          LAKONA_TEST_POSTGRES_CONNECTION: Host=127.0.0.1;Port=5432;Database=lakona_cluster_tests;Username=lakona;Password=lakona_test_password
+          LAKONA_TEST_POSTGRES_CONNECTION: &membership-postgres Host=127.0.0.1;Port=5432;Database=lakona_cluster_tests;Username=lakona;Password=lakona_test_password
           MEMBERSHIP_CONTRACT: ${{ steps.memory.outputs.contract }}
         shell: pwsh
         run: >-
@@ -99,13 +99,24 @@ jobs:
       - name: Run mandatory MySQL Membership contract
         env:
           LAKONA_REQUIRE_MEMBERSHIP_PROVIDER_TESTS: true
-          LAKONA_TEST_MYSQL_CONNECTION: Server=127.0.0.1;Port=3306;Database=lakona_cluster_tests;User ID=root;Password=lakona_test_password;SslMode=None
+          LAKONA_TEST_MYSQL_CONNECTION: &membership-mysql Server=127.0.0.1;Port=3306;Database=lakona_cluster_tests;User ID=root;Password=lakona_test_password;SslMode=None
           MEMBERSHIP_CONTRACT: ${{ steps.memory.outputs.contract }}
         shell: pwsh
         run: >-
           ./scripts/testing/Invoke-TestSuite.ps1
           -Project tests/Lakona.Game.Cluster.Tests/Lakona.Game.Cluster.Tests.csproj
           -Suite MySql -ArtifactsPath artifacts/test -ContractResult $env:MEMBERSHIP_CONTRACT
+
+      - name: Verify isolated Membership runtime permissions
+        env:
+          LAKONA_TEST_MEMBERSHIP_PERMISSIONS: true
+          LAKONA_TEST_POSTGRES_CONNECTION: *membership-postgres
+          LAKONA_TEST_MYSQL_CONNECTION: *membership-mysql
+        shell: pwsh
+        run: >-
+          ./scripts/testing/Invoke-TestSuite.ps1
+          -Project tests/Lakona.Game.Cluster.Tests/Lakona.Game.Cluster.Tests.csproj
+          -Suite MembershipPermissions -ArtifactsPath artifacts/test -NoBuild
 
       - name: Run Actor Catalog and Directory consistency suites
         shell: pwsh

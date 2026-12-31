@@ -623,16 +623,6 @@ public abstract partial class MembershipTableContractTests
             inner.CleanupDefunctAsync(before, maximumRows, cancellationToken);
     }
 
-    private protected static string FindRepositoryRoot()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "CONTRIBUTING.md"))) return directory.FullName;
-        }
-
-        throw new DirectoryNotFoundException($"Could not find repository root from '{AppContext.BaseDirectory}'.");
-    }
-
     private protected Task VerifyHeartbeatAfterClusterChangeAsync(Func<Guid, CancellationToken, Task> changeCluster) =>
         RunAsync(async (table, ct) =>
         {

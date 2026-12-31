@@ -370,34 +370,42 @@ internal sealed class PostgresMembershipTable : IMembershipTable, IAsyncDisposab
         try
         {
             if (schemaValidated) return;
+            await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await using (var marker = dataSource.CreateCommand(
-                    "SELECT obj_description('lakona_membership_cluster'::regclass);"))
-                {
-                    var value = await marker.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-                    if (!string.Equals(value as string, SchemaMarker, StringComparison.Ordinal))
-                    {
-                        throw new MembershipSchemaException(
-                            "Lakona PostgreSQL Membership schema marker is missing or incompatible. " +
-                            $"Expected '{SchemaMarker}'. Stop every cluster node and apply " +
-                            "database/postgresql/membership.sql with a deployment account.",
-                            new InvalidOperationException("Membership schema marker mismatch."));
-                    }
-                }
-
-                await using (var command = dataSource.CreateCommand(ValidateSchemaSql))
+                // Check data access before metadata. An inaccessible object may
+                // be absent from the catalog returned to the runtime account.
+                await using (var command = new NpgsqlCommand(ValidateSchemaSql, connection))
                 {
                     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
+                await using var marker = new NpgsqlCommand(
+                    "SELECT obj_description('lakona_membership_cluster'::regclass, 'pg_class');",
+                    connection);
+                var value = await marker.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                if (!string.Equals(value as string, SchemaMarker, StringComparison.Ordinal))
+                {
+                    throw new MembershipSchemaException(
+                        "Lakona PostgreSQL Membership schema marker is missing or incompatible. " +
+                        $"Expected '{SchemaMarker}'. Verify the target schema and inspect " +
+                        "database/postgresql/membership.sql before upgrading offline.",
+                        new InvalidOperationException("Membership schema marker mismatch."));
+                }
                 schemaValidated = true;
             }
-            catch (PostgresException exception)
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.InsufficientPrivilege)
             {
                 throw new MembershipSchemaException(
-                    "Lakona PostgreSQL Membership schema is not installed, incompatible, or inaccessible. " +
-                    "Stop every cluster node, apply database/postgresql/membership.sql with a deployment account, " +
-                    "and grant the runtime account SELECT, INSERT, UPDATE, and DELETE on the Membership tables.",
+                    "Lakona PostgreSQL Membership access denied. Check the runtime account's schema USAGE and table grants. " +
+                    "It needs SELECT, INSERT and UPDATE on the three Membership tables and DELETE on lakona_membership_member.",
+                    exception);
+            }
+            catch (PostgresException exception) when (exception.SqlState is
+                PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.UndefinedColumn)
+            {
+                throw new MembershipSchemaException(
+                    "A required Lakona PostgreSQL Membership table or column is missing. " +
+                    "Check the selected schema and search path before applying database/postgresql/membership.sql offline with a deployment account.",
                     exception);
             }
         }
