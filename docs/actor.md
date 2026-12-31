@@ -582,7 +582,9 @@ out permits selection of a replacement.
 A pending affinity reserves the original target and generation for recovery.
 Delivery waits for the exact replica to confirm retention. If its reply is
 lost, the next call can retry retention for that generation. A delayed reply
-cannot move the key back after failover.
+cannot move the key back after failover. A withdrawn or incompatible
+descriptor pauses calls while the owner stays in Membership. After rollback
+the same owner can serve the key again.
 
 Hotfix publication replaces Behavior on the existing replica without changing
 its affinity identity. An incompatible Behavior change requires explicit state

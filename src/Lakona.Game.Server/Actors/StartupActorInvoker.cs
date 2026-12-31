@@ -148,6 +148,9 @@ internal sealed class StartupActorInvoker(
             .ConfigureAwait(false);
         if (existing is not null && membership.Current.TryGetMember(existing.Target, out var existingMember))
         {
+            if (!StartupActorIdentity.CanServe(existingMember, actorName, policyHash))
+                throw new StartupActorUnavailableException(typeof(TActor));
+
             if (existing.Pending)
             {
                 // Pending identifies the one target that may finish retention.
@@ -229,7 +232,9 @@ internal sealed class StartupActorInvoker(
             affinityTarget,
             ActorActivationId.New(),
             cancellationToken).ConfigureAwait(false);
-        if (replicaActivation.Record.OwnerReference != affinityTarget)
+        if (replicaActivation.Record.OwnerReference != affinityTarget
+            || !membership.Current.TryGetMember(affinityTarget, out var current)
+            || !StartupActorIdentity.CanServe(current, actorName, policyHash))
         {
             throw new StartupActorUnavailableException(typeof(TActor));
         }

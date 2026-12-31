@@ -98,6 +98,9 @@ internal sealed class StartupActorAffinityDirectory(
         var existing = shard.Lookup(id);
         if (existing is not null && snapshot.TryGetMember(existing.Target, out var current))
         {
+            // Withdrawing a descriptor changes availability, never ownership.
+            if (!StartupActorIdentity.CanServe(current, request.ActorName, request.PolicyHash))
+                throw new StartupActorUnavailableException(typeof(IActor));
             if (existing.Pending)
             {
                 var confirmed = await ConfirmAsync(shard, owner, existing, snapshot, request, ct).ConfigureAwait(false);
@@ -132,6 +135,8 @@ internal sealed class StartupActorAffinityDirectory(
             || !current.TryGetMember(pending.Target, out var member) || member?.State != ClusterMemberState.Active)
             throw new ActorDirectoryUnavailableException("Startup affinity ownership changed during retention.");
         var confirmed = shard.Confirm(owner, pending);
+        if (!StartupActorIdentity.CanServe(member, request.ActorName, request.PolicyHash))
+            throw new StartupActorUnavailableException(typeof(IActor));
         return confirmed;
     }
 

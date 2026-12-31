@@ -399,7 +399,7 @@ public sealed partial class StartupActorInvokerTests
             static (_, _, _) => new ValueTask<ActorTellResult>(ActorTellResult.Accepted),
             TestContext.Current.CancellationToken));
 
-        Assert.Equal(2, selectorCalls);
+        Assert.Equal(1, selectorCalls);
         Assert.Empty(remote.Invocations);
     }
 

@@ -136,6 +136,65 @@ public sealed partial class StartupActorInvokerTests
         Assert.Equal([network.B], network.Deliveries);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task A_live_owner_keeps_its_key_through_capability_withdrawal_and_rollback(
+        bool incompatible, bool pending)
+    {
+        var network = await AffinityNetwork.StartAsync();
+        if (pending)
+        {
+            network.Fault = "before";
+            await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(network.PostAsync);
+            network.Fault = null;
+        }
+        else
+        {
+            await network.PostAsync();
+        }
+        var original = await network.LookupAsync();
+        network.Preferred = network.B;
+        network.WithdrawA(incompatible);
+        await Assert.ThrowsAsync<StartupActorUnavailableException>(network.PostAsync);
+        await Assert.ThrowsAsync<StartupActorUnavailableException>(network.TryBindBAsync);
+        Assert.Equal(original, await network.LookupAsync());
+        Assert.Equal(1, network.Selections);
+        Assert.Equal(1, network.Retains);
+
+        network.Publish(network.A, network.B, network.Owner);
+        await network.PostAsync();
+        Assert.Equal(original with { Pending = false }, await network.LookupAsync());
+        Assert.Equal(pending ? [network.A] : new[] { network.A, network.A }, network.Deliveries);
+        Assert.Equal(1, network.Selections);
+
+        network.Publish(network.B, network.Owner);
+        await network.PostAsync();
+        Assert.Equal(network.B, network.Deliveries.Last());
+        Assert.Equal(2, (await network.LookupAsync()).Generation);
+        Assert.Equal(2, network.Selections);
+    }
+
+    [Fact]
+    public async Task Withdrawal_during_retention_cannot_authorize_dispatch()
+    {
+        var network = await AffinityNetwork.StartAsync();
+        network.AfterRetain = () =>
+        {
+            network.AfterRetain = null;
+            network.WithdrawA(incompatible: false);
+            return Task.CompletedTask;
+        };
+        await Assert.ThrowsAsync<StartupActorUnavailableException>(network.PostAsync);
+        Assert.Empty(network.Deliveries);
+        Assert.Equal(network.A, (await network.LookupAsync()).Target);
+        network.Publish(network.A, network.B, network.Owner);
+        await network.PostAsync();
+        Assert.Equal([network.A], network.Deliveries);
+    }
+
     // Three real shard participants. Only the transport is replaced, so the
     // test can fail either side of the replica's retention commit.
     private sealed class AffinityNetwork : IClusterClientFactory
