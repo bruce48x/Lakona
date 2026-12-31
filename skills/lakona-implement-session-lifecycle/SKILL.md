@@ -23,7 +23,7 @@ Implement product cleanup policy around Lakona's resumable Game Session. Keep co
 6. Use business actors or application services as the current ownership
    authority. Persist state through an application Store when it must survive
    process loss. Read current ownership before mutating it.
-7. Verify that the lifecycle event's session ID still matches the specific current ownership slot or mapping targeted by the cleanup. Treat a stale event as an idempotent no-op.
+7. Compare and mutate ownership in one actor turn or conditional store write. Expiration must match the current session. Disconnect must also match the connection to clear it. For recovery within the same session, apply only a newer committed `BindingVersion`. See [stale-event protection](references/session-lifecycle-shapes.md#stale-event-protection) for missing versions and overtaking disconnects.
 8. Keep disconnect handling compatible with reconnection. Perform irreversible room, match, presence, or actor cleanup on expiration unless the product explicitly requires an earlier transition.
 9. Reuse established constructor injection, generated actor selectors, logging, cancellation, and error-handling conventions.
 10. Build the Hotfix project and run focused lifecycle tests, including disconnect, expiration, reconnection, stale-event, and application-role cases relevant to the change.
@@ -61,7 +61,7 @@ Recovery preserves the selected handler identity. Active sessions and pending ex
   on exceptions, upgrade and verify compilation plus Hotfix loading before
   removing temporary suppressions. This does not change lifecycle policy.
 - Do not subscribe directly to `RpcSession.Disconnected`, depend on endpoint names, add an App-to-Hotfix bridge, or duplicate the framework lifecycle contract.
-- Do not store callbacks, transports, actor references, or durable game state in session items. Session items are a small scalar cache. Lifecycle calls expose only `Request`, containing `OwnerKey`, `SessionId`, and `ConnectionId`; they provide no item snapshot or call-context services. Constructor-inject dependencies.
+- Do not store callbacks, transports, actor references, or durable game state in session items. Session items are a small scalar cache. Lifecycle calls expose only `Request`, with `OwnerKey`, `SessionId`, and `ConnectionId`. Game.Server 0.61 adds `BindingVersion` to disconnect and resume requests. There is no item snapshot or call-context service provider. Constructor-inject dependencies.
 - Lifecycle callbacks are in-process notifications, not durable events. Failures are logged and contained without automatic retry or rollback of recovery. Use an application-owned durable mechanism when cleanup must survive callback failure or process loss.
 - Make cleanup idempotent. Missing actors, already-left rooms, repeated events, and superseded sessions need deliberate behavior.
 - Do not swallow cancellation or concrete cleanup failures. Follow project logging policy and avoid reporting success for incomplete durable cleanup.
@@ -84,7 +84,7 @@ for the following affected contracts; add tests only where coverage is missing:
 - expiration performing the intended durable cleanup
 - reconnection before expiration
 - per-session handler selection, no handler for non-generic creation, and resumed callback behavior
-- a stale event not clearing a replacement session
+- stale expiration, consecutive replacements completed in reverse order, a repeated recovery and a disconnect delivered before its own resume
 - application-defined multi-session handling, when the product has it
 - repeated cleanup and missing-state behavior
 - explicit termination remaining separate from disconnect and expiration

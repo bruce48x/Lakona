@@ -97,7 +97,10 @@ public sealed class GameHeartbeatService : IGameHeartbeatService
                     var resumed = await _sessions.TakeResumedSessionAsync(activeSession, connectionId, cancellationToken).ConfigureAwait(false);
                     if (resumed is not null)
                     {
-                        var context = new GameSessionBindingContext(resumed.Session, resumed.ConnectionId);
+                        var context = new GameSessionBindingContext(resumed.Session, resumed.ConnectionId)
+                        {
+                            BindingVersion = resumed.BindingVersion
+                        };
                         foreach (var handler in _handlers)
                         {
                             try

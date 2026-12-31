@@ -107,7 +107,7 @@ public sealed class AgarSessionLifecycleTests
         await ActivatorUtilities.CreateInstance<ControlSessionLifecycle>(provider).SessionResumedAsync(
             new HotfixLifecycleCall<GameSessionResumedRequest>(new GameSessionResumedRequest
             {
-                OwnerKey = "player-1", SessionId = resumedSessionId, ConnectionId = "control-2"
+                OwnerKey = "player-1", SessionId = resumedSessionId, ConnectionId = "control-2", BindingVersion = 2
             }));
 
         var snapshot = await actors.AskAsync<UserActor, PlayerSessionSnapshot>(
@@ -116,6 +116,75 @@ public sealed class AgarSessionLifecycleTests
             cancellationToken);
         Assert.Equal(expectedConnection, snapshot.ConnectionId);
         Assert.Equal("control-session", snapshot.ControlSessionId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Late_control_callbacks_cannot_overwrite_a_newer_binding_or_revive_a_disconnect(bool reliable)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await TestHotfix.LoadCurrentAsync(ct);
+        await using var provider = BuildLifecycleServices(includeActors: true).BuildReadyServiceProvider(ct);
+        var runtime = provider.GetRequiredService<IActorRuntime>();
+        var lifecycle = ActivatorUtilities.CreateInstance<ControlSessionLifecycle>(provider);
+        var registry = new InMemoryGameSessionRegistry();
+        var session = await registry.StartNewSessionAsync("player-1", ct);
+        await registry.SetReliablePushPolicyAsync(session, reliable, ct);
+        await registry.BindSessionAsync(session, "c0", ct);
+        var actorId = ActorIdentity.Create<UserActor, UserId>(new UserId(session.OwnerKey));
+        await provider.GetRequiredService<ActorActivationCatalog>().EnsureAsync<UserActor>(actorId, ct);
+        await LoginAndAttachUserAsync(runtime, session.OwnerKey, "c0", session.SessionId, ct);
+
+        ValueTask<PlayerSessionSnapshot> Snapshot() => runtime.AskAsync<UserActor, PlayerSessionSnapshot>(actorId,
+            (actor, _) => actor.GetSnapshotAsync(new PlayerSessionSnapshotRequest()), ct);
+        async Task<GameSessionSnapshot> ReplaceAsync(string connection)
+        {
+            await registry.BindSessionAsync(session, connection, ct);
+            if (reliable)
+                Assert.True(await registry.TryMarkReliableReplayReadyAsync(session, connection, ct));
+            var eventData = await registry.TakeResumedSessionAsync(session, connection, ct);
+            Assert.NotNull(eventData);
+            Assert.Null(await registry.TakeResumedSessionAsync(session, connection, ct));
+            return eventData;
+        }
+
+        ValueTask Resume(GameSessionSnapshot binding) => lifecycle.SessionResumedAsync(
+            new HotfixLifecycleCall<GameSessionResumedRequest>(new GameSessionResumedRequest
+            {
+                OwnerKey = session.OwnerKey, SessionId = session.SessionId,
+                ConnectionId = binding.ConnectionId, BindingVersion = binding.BindingVersion
+            }));
+        ValueTask Disconnect(GameSessionSnapshot binding) => lifecycle.SessionDisconnectedAsync(
+            new HotfixLifecycleCall<GameSessionDisconnectedRequest>(new GameSessionDisconnectedRequest
+            {
+                OwnerKey = session.OwnerKey, SessionId = session.SessionId,
+                ConnectionId = binding.ConnectionId, BindingVersion = binding.BindingVersion
+            }));
+
+        // Consume both notifications in order but deliver the earlier one last.
+        var older = await ReplaceAsync("c1");
+        var current = await ReplaceAsync("c2");
+        await Resume(current);
+        await Resume(older);
+        await Disconnect(older);
+        await Resume(new GameSessionSnapshot(session, "unversioned"));
+        Assert.Equal("c2", (await Snapshot()).ConnectionId);
+
+        await Disconnect((await registry.MarkConnectionDisconnectedAsync("c2", ct))!);
+        await Resume(current);
+        Assert.Empty((await Snapshot()).ConnectionId);
+        var overtaken = await ReplaceAsync("c3");
+        await Disconnect((await registry.MarkConnectionDisconnectedAsync("c3", ct))!);
+        await Resume(overtaken);
+        Assert.Empty((await Snapshot()).ConnectionId);
+
+        var next = await ReplaceAsync("c4");
+        await Resume(next);
+        Assert.Equal("c4", (await Snapshot()).ConnectionId);
+        await LoginAndAttachUserAsync(runtime, session.OwnerKey, "new", "other-session", ct);
+        await Resume(next);
+        Assert.Equal("new", (await Snapshot()).ConnectionId);
     }
 
     [Fact]

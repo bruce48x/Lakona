@@ -39,7 +39,8 @@ public sealed class ControlSessionLifecycle : IGameSessionLifecycle
                     {
                         UserId = call.Request.OwnerKey,
                         SessionId = call.Request.SessionId,
-                        ConnectionId = call.Request.ConnectionId
+                        ConnectionId = call.Request.ConnectionId,
+                        BindingVersion = call.Request.BindingVersion
                     }).ConfigureAwait(false);
         }
         catch (ActorNotFoundException)
@@ -97,6 +98,7 @@ public sealed class ControlSessionLifecycle : IGameSessionLifecycle
                         UserId = playerId,
                         ControlSessionId = call.Request.SessionId,
                         ConnectionId = call.Request.ConnectionId,
+                        BindingVersion = call.Request.BindingVersion,
                         DisconnectedAtUtc = DateTime.UtcNow,
                         Reason = "Control disconnect"
                     })

@@ -50,7 +50,7 @@ var session = await gameServer.StartSessionAsync<GameSessionLifecycle>(
 
 Multiple handler classes are allowed. Non-generic `StartSessionAsync` selects no business lifecycle handler. Recovery retains the selection; callbacks resolve it in the active Hotfix generation. Do not remove or rename a handler while live sessions or pending expiration callbacks reference it: publication rejects that change. Handler instances may serve multiple sessions concurrently, so keep session state in its business owner.
 
-The call exposes only `Request`, identifying framework state through `OwnerKey`, `SessionId`, and `ConnectionId`. It has no item snapshot, cancellation token, or service-provider properties. Constructor-inject dependencies and resolve product ownership through established actor keys or application services.
+The call exposes only `Request`, identifying framework state through `OwnerKey`, `SessionId`, and `ConnectionId`. Game.Server 0.61 adds `BindingVersion` to resume and disconnect. It has no item snapshot, cancellation token, or service-provider properties. Constructor-inject dependencies and resolve product ownership through established actor keys or application services.
 
 ## Default Policy Matrix
 
@@ -67,27 +67,34 @@ The project may choose a different visible-presence policy, but it must state an
 
 ## Stale-Event Protection
 
-A lifecycle event can race with reconnection or replacement. Before clearing domain state:
+Route by `OwnerKey` to the business owner. Check the exact session in the same actor turn or conditional store write that changes the binding. A snapshot read followed by an unconditional update can race with another login.
 
-1. Resolve the stable business actor from `OwnerKey` or the project's established mapping.
-2. Read its current framework-session ownership and any application-defined
-   session mapping relevant to the event.
-3. Compare the event `SessionId` with the specific current ownership slot.
-4. Mutate only the matching slot and its dependent state.
-5. Return successfully without mutation when the event is stale or already handled.
+- Expiration releases only the matching session. Never recreate an actor to process a late callback.
+- Disconnect records the version and clears only the matching connection. A disconnect may arrive before the resume for that version.
+- Resume replaces a live session's connection only if its committed version is newer. Reset the stored version on a new login.
 
-Conceptually:
+For example, inside the owning actor, with the event fields forwarded from the lifecycle request:
 
 ```csharp
-var snapshot = await userActor.GetSessionSnapshotAsync(cancellationToken);
+if (slot.OwnerKey != request.OwnerKey || slot.SessionId != request.SessionId || slot.Released)
+    return;
 
-if (snapshot.CurrentSessionId == call.Request.SessionId)
+if (disconnected)
 {
-    await userActor.ClearSessionAsync(call.Request.SessionId, cancellationToken);
+    if (request.BindingVersion < slot.LastBindingVersion)
+        return;
+    slot.LastBindingVersion = request.BindingVersion;
+    if (slot.ConnectionId == request.ConnectionId)
+        slot.ConnectionId = "";
+}
+else if (request.BindingVersion > slot.LastBindingVersion)
+{
+    slot.LastBindingVersion = request.BindingVersion;
+    slot.ConnectionId = request.ConnectionId;
 }
 ```
 
-Use the project's generated actor calls and actual key types. Pass the expected session ID into the mutation when possible so the actor enforces the compare-and-clear invariant atomically.
+Use this example only for disconnect and resume, with a nonnegative initial version of zero. Never infer recency from connection IDs or delivery order. If the project targets an older server or the registry supplies zero, verify the current binding through the authoritative owner as part of the update or leave the slot unchanged. A delayed resume for version 2 must never overwrite version 3 or reopen a disconnected version 2.
 
 ## Application-Defined Session Roles
 

@@ -82,7 +82,7 @@ internal sealed class GameSessionRpcLifecycleObserver : IRpcSessionLifecycleObse
 
         var sessionContext = new GameSessionBindingContext(
             snapshot.Session,
-            snapshot.ConnectionId);
+            snapshot.ConnectionId) { BindingVersion = snapshot.BindingVersion };
         foreach (var handler in _handlers)
         {
             try

@@ -321,6 +321,27 @@ Explicit termination does not produce an expiration callback. All callbacks
 must check the exact session identity before modifying current business state,
 because another session for the same owner may already exist.
 
+Connection replacement is ordered within a session. Starting with Game.Server
+0.61, the built-in registry assigns `BindingVersion` 1 on the first committed
+binding and advances it on each committed replacement, including reconnection
+after disconnect. Repeating an active binding and rolling back a reservation
+leave the version unchanged. The resumed and disconnected lifecycle requests
+carry this version. A value of zero means no committed order is available,
+including provisional snapshots and older registry implementations.
+
+Callbacks for consecutive bindings can finish out of order. Compare the owner,
+session and version inside the business mutation. Apply a resume only for a
+strictly newer version of that session. Retain the highest observed version on
+disconnect, even if its resume has not arrived. Clear only the matching current
+connection. Expiration still targets the exact session. Reset the comparison
+when installing a new session. A custom registry must supply ordered versions
+or provide an equivalent authoritative check before replacing a connection.
+
+The properties are additive and do not change the client wire protocol.
+Older handlers can ignore them but cannot enforce this ordering. Deploy the
+framework before handlers that read them. When forwarding events between
+nodes, update both ends before relying on ordered delivery to business state.
+
 These notifications are independent of the reliable push setting: session
 recovery exists with or without reliable delivery. Replay completion means
 the gateway finished sending the missing suffix. A

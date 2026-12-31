@@ -37,7 +37,8 @@ internal sealed class GameSessionHotfixLifecycleHandler : IGameSessionLifecycleH
         {
             OwnerKey = context.Session.OwnerKey,
             SessionId = context.Session.SessionId,
-            ConnectionId = context.ConnectionId
+            ConnectionId = context.ConnectionId,
+            BindingVersion = context.BindingVersion
         };
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -79,7 +80,8 @@ internal sealed class GameSessionHotfixLifecycleHandler : IGameSessionLifecycleH
         {
             OwnerKey = context.Session.OwnerKey,
             SessionId = context.Session.SessionId,
-            ConnectionId = context.ConnectionId
+            ConnectionId = context.ConnectionId,
+            BindingVersion = context.BindingVersion
         };
 
         cancellationToken.ThrowIfCancellationRequested();

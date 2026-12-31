@@ -57,6 +57,8 @@ public sealed class GameSessionBindingContext
     /// </summary>
     public string ConnectionId { get; }
 
+    /// <summary>Order of the committed connection within this session, or zero when unavailable.</summary>
+    public long BindingVersion { get; init; }
 }
 
 /// <summary>

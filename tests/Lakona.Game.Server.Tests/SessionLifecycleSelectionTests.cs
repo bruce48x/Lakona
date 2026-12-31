@@ -32,7 +32,8 @@ public sealed class SessionLifecycleSelectionTests
         var sibling = await server.StartSessionAsync<Control>("same-owner", token);
         var plain = await server.StartSessionAsync("same-owner", token);
         var handler = root.GetServices<IGameSessionLifecycleHandler>().OfType<GameSessionHotfixLifecycleHandler>().Single();
-        await handler.OnSessionDisconnectedAsync(new(control, "c1"), token);
+        await handler.OnSessionDisconnectedAsync(new(control, "c1") { BindingVersion = 7 }, token);
+        Assert.Equal(7L, first.BindingVersion);
         await handler.OnSessionDisconnectedAsync(new(realtime, "r1"), token);
         await handler.OnSessionDisconnectedAsync(new(plain, "plain"), token);
         Assert.Equal(["v1:control:disconnected", "v1:realtime:disconnected"], first.Events);
@@ -40,7 +41,8 @@ public sealed class SessionLifecycleSelectionTests
         var second = new Probe("v2");
         Assert.True((await Publish(manager, second, token)).Succeeded);
         Assert.True(first.Disposed);
-        await handler.OnSessionResumedAsync(new(control, "c2"), token);
+        await handler.OnSessionResumedAsync(new(control, "c2") { BindingVersion = 8 }, token);
+        Assert.Equal(8L, second.BindingVersion);
         await handler.OnSessionExpiredAsync(new(realtime, "r2"), token);
         Assert.Equal(["v2:control:resumed", "v2:realtime:expired"], second.Events);
         Assert.Equal(2, first.Events.Count);
@@ -226,6 +228,7 @@ public sealed class SessionLifecycleSelectionTests
     public sealed class Probe(string version)
     {
         public string Version { get; } = version;
+        public long BindingVersion { get; set; }
         public List<string> Events { get; } = [];
         public bool Disposed;
         public bool BlockExpiration;
@@ -236,8 +239,18 @@ public sealed class SessionLifecycleSelectionTests
     [HotfixLifecycle]
     public sealed class Control(Probe probe) : IGameSessionLifecycle, IDisposable
     {
-        public ValueTask SessionDisconnectedAsync(HotfixLifecycleCall<GameSessionDisconnectedRequest> call) { probe.Events.Add(probe.Version + ":control:disconnected"); return default; }
-        public ValueTask SessionResumedAsync(HotfixLifecycleCall<GameSessionResumedRequest> call) { probe.Events.Add(probe.Version + ":control:resumed"); return default; }
+        public ValueTask SessionDisconnectedAsync(HotfixLifecycleCall<GameSessionDisconnectedRequest> call)
+        {
+            probe.BindingVersion = call.Request.BindingVersion;
+            probe.Events.Add(probe.Version + ":control:disconnected");
+            return default;
+        }
+        public ValueTask SessionResumedAsync(HotfixLifecycleCall<GameSessionResumedRequest> call)
+        {
+            probe.BindingVersion = call.Request.BindingVersion;
+            probe.Events.Add(probe.Version + ":control:resumed");
+            return default;
+        }
         public async ValueTask SessionExpiredAsync(HotfixLifecycleCall<GameSessionExpiredRequest> call)
         {
             probe.Events.Add(probe.Version + ":control:expired");

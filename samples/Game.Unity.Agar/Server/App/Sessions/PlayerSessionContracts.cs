@@ -15,6 +15,9 @@ namespace Server.App.Sessions
 
         [MemoryPackOrder(2)]
         public string ConnectionId { get; set; } = "";
+
+        [MemoryPackOrder(3)]
+        public long BindingVersion { get; set; }
     }
 
     [MemoryPackable(GenerateType.VersionTolerant)]
@@ -160,6 +163,9 @@ namespace Server.App.Sessions
 
         [MemoryPackOrder(4)]
         public string ControlSessionId { get; set; } = "";
+
+        [MemoryPackOrder(5)]
+        public long BindingVersion { get; set; }
     }
 
     [MemoryPackable(GenerateType.VersionTolerant)]
@@ -212,6 +218,8 @@ namespace Server.App.Sessions
         public string SessionToken { get; set; } = "";
 
         public string ConnectionId { get; set; } = "";
+
+        public long ControlBindingVersion { get; set; }
 
         public string ControlSessionId { get; set; } = "";
 

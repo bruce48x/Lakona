@@ -46,6 +46,7 @@ public sealed class GameSessionResumedTests
         var call = Assert.Single(recording.Calls);
         Assert.Equal(session, call.Session);
         Assert.Equal("second", call.ConnectionId);
+        Assert.Equal(2L, call.BindingVersion);
     }
 
     [Fact]
@@ -97,6 +98,62 @@ public sealed class GameSessionResumedTests
         Assert.Null(await sessions.TakeResumedSessionAsync(new GameSessionKey("player", "wrong"), "second", TestContext.Current.CancellationToken));
         Assert.Equal("second", (await sessions.TakeResumedSessionAsync(session, "second", cancellationToken: TestContext.Current.CancellationToken))?.ConnectionId);
         Assert.Null(await sessions.TakeResumedSessionAsync(session, "second", cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Binding_versions_follow_commit_order_even_when_recovery_handlers_finish_in_reverse(bool reliable)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var sessions = new InMemoryGameSessionRegistry();
+        var session = await sessions.StartNewSessionAsync("player", ct);
+        await sessions.SetReliablePushPolicyAsync(session, reliable, ct);
+        var delayed = new DelayedHandler();
+        using var services = new ServiceCollection()
+            .AddSingleton<IGameSessionLifecycleHandler>(delayed)
+            .AddSingleton<IReliablePushRuntime>(new ReplayRuntime(sessions)).BuildServiceProvider();
+        var heartbeat = new GameHeartbeatService(sessions, services);
+        var request = new GameHeartbeatRequest { SessionId = session.SessionId };
+        await sessions.BindSessionAsync(session, "c0", ct);
+        await sessions.PrepareSessionBindingAsync(session, "aborted", ct);
+        await sessions.RollbackSessionBindingAsync(session, "aborted", ct);
+        await sessions.BindSessionAsync(session, "c1", ct);
+        var first = heartbeat.HeartbeatAsync("c1", request, ct).AsTask();
+        try
+        {
+            await delayed.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await sessions.BindSessionAsync(session, "c2", ct);
+            await heartbeat.HeartbeatAsync("c2", request, ct);
+            await heartbeat.HeartbeatAsync("c2", request, ct);
+            Assert.Equal("c2", Assert.Single(delayed.Calls).ConnectionId);
+        }
+        finally
+        {
+            delayed.Release.TrySetResult();
+            await first;
+        }
+
+        Assert.Equal([("c2", 3L), ("c1", 2L)], delayed.Calls.Select(c => (c.ConnectionId, c.BindingVersion)));
+        await sessions.BindSessionAsync(session, "c2", ct);
+        var disconnected = await sessions.MarkConnectionDisconnectedAsync("c2", ct);
+        Assert.Equal(3L, disconnected!.BindingVersion);
+    }
+
+    private sealed class DelayedHandler : RecordingHandler
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask OnSessionResumedAsync(GameSessionBindingContext context, CancellationToken cancellationToken = default)
+        {
+            if (context.ConnectionId == "c1")
+            {
+                Entered.SetResult();
+                await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            }
+            await base.OnSessionResumedAsync(context, cancellationToken);
+        }
     }
 
     private class RecordingHandler : IGameSessionLifecycleHandler

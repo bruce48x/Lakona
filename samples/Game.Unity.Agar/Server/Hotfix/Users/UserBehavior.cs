@@ -271,9 +271,11 @@ public sealed partial class UserBehavior
     public ValueTask MarkControlResumedAsync(UserActor self, PlayerSessionResumeRequest request)
     {
         var session = self.Session;
-        if (string.Equals(self.Session.UserId, request.UserId, StringComparison.Ordinal) &&
-            OwnsControlSession(session, request.SessionId) && session.SessionToken.Length != 0)
+        if (session.UserId == request.UserId && OwnsControlSession(session, request.SessionId) &&
+            session.SessionToken.Length != 0 && !string.IsNullOrWhiteSpace(request.ConnectionId) &&
+            request.BindingVersion > session.ControlBindingVersion)
         {
+            session.ControlBindingVersion = request.BindingVersion;
             session.ConnectionId = request.ConnectionId;
         }
         return default;
@@ -282,7 +284,14 @@ public sealed partial class UserBehavior
     public ValueTask MarkControlDisconnectedAsync(UserActor self, PlayerSessionDisconnectRequest request)
     {
         var session = self.Session;
-        if (OwnsControlSession(session, request.ControlSessionId) && session.ConnectionId == request.ConnectionId)
+        if (session.UserId != request.UserId || !OwnsControlSession(session, request.ControlSessionId) ||
+            request.BindingVersion < session.ControlBindingVersion)
+            return default;
+
+        // A disconnect can overtake the resume for its own binding. Retain the version
+        // even when that connection was never installed in this mailbox.
+        session.ControlBindingVersion = request.BindingVersion;
+        if (session.ConnectionId == request.ConnectionId)
         {
             session.ConnectionId = "";
         }

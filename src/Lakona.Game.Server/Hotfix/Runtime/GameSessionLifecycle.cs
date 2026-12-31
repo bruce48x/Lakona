@@ -44,6 +44,8 @@ public sealed class GameSessionDisconnectedRequest
 
     public string ConnectionId { get; set; } = "";
 
+    /// <summary>Order of the committed connection within this session, or zero when unavailable.</summary>
+    public long BindingVersion { get; set; }
 }
 
 public sealed class GameSessionExpiredRequest
@@ -64,4 +66,7 @@ public sealed class GameSessionResumedRequest
     public string SessionId { get; set; } = "";
 
     public string ConnectionId { get; set; } = "";
+
+    /// <summary>Order of the committed connection within this session, or zero when unavailable.</summary>
+    public long BindingVersion { get; set; }
 }

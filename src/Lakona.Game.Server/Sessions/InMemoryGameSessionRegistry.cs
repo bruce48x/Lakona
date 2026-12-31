@@ -936,7 +936,14 @@ public sealed class InMemoryGameSessionRegistry : IGameSessionEndpointBindingReg
 
     private static GameSessionSnapshot CreateSnapshot(SessionState state, string connectionId)
     {
-        return new GameSessionSnapshot(state.Session, connectionId);
+        // A prepared candidate has not acquired a binding version. Its previous connection
+        // remains observable (and can disconnect) until commit or rollback.
+        var provisional = state.PendingBinding is { } pending &&
+            pending.ConnectionId == connectionId && pending.PreviousConnectionId != connectionId;
+        return new GameSessionSnapshot(state.Session, connectionId)
+        {
+            BindingVersion = provisional ? 0 : state.BindingVersion
+        };
     }
 
     private GameSessionBindResult PrepareSessionBindingCore(
@@ -1053,7 +1060,8 @@ public sealed class InMemoryGameSessionRegistry : IGameSessionEndpointBindingReg
 
             var isReplacement = pending.DisconnectedAt is not null ||
                 (pending.PreviousConnectionId is not null && pending.PreviousConnectionId != connectionId);
-            state.HasCommittedBinding = true;
+            if (!state.HasCommittedBinding || isReplacement)
+                state.BindingVersion = checked(state.BindingVersion + 1);
             state.ReliablePushPolicy ??= pending.ReliablePushPolicy;
             state.ResumeNotificationPending |= isReplacement;
             if (isReplacement && state.ReliablePushPolicy == true)
@@ -1118,7 +1126,9 @@ public sealed class InMemoryGameSessionRegistry : IGameSessionEndpointBindingReg
 
         public bool ResumeNotificationPending { get; set; }
 
-        public bool HasCommittedBinding { get; set; }
+        public long BindingVersion { get; set; }
+
+        public bool HasCommittedBinding => BindingVersion != 0;
 
         public bool? ReliablePushPolicy { get; set; }
 
