@@ -138,7 +138,7 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
                 MembershipTableStatus.Joining,
                 endpoint,
                 version: 1,
-                iAmAliveTime: startedAt,
+                iAmAliveTime: HeartbeatTime(),
                 startTime: startedAt,
                 generation: generation.Value);
             joinCommitted = existing is null
@@ -159,6 +159,13 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
         CancellationToken cancellationToken = default) =>
         UpdateLocalAsync(
             entry => entry.WithDescriptor(MembershipTableStatus.Active, endpoint, labels, actorHosts, startupActors),
+            cancellationToken,
+            activating: true);
+
+    public ValueTask RefreshDescriptorAsync(ClusterMember descriptor, CancellationToken cancellationToken) =>
+        UpdateLocalAsync(
+            entry => entry.WithDescriptor(MembershipTableStatus.Active, endpoint, descriptor.Labels,
+                descriptor.ActorHosts, descriptor.StartupActors),
             cancellationToken);
 
     public ValueTask MarkStoppingAsync(CancellationToken cancellationToken = default) =>
@@ -303,19 +310,49 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
         }
     }
 
+    private DateTimeOffset HeartbeatTime()
+    {
+        // Sample at the resolution shared by the stores, including PostgreSQL.
+        var now = timeProvider.GetUtcNow();
+        return now.AddTicks(-(now.UtcTicks % TimeSpan.TicksPerMicrosecond));
+    }
+
+    private async ValueTask ConfirmHeartbeatAsync(MembershipTableEntry current, CancellationToken cancellationToken)
+    {
+        var now = HeartbeatTime();
+        if (current.IAmAliveTime >= now) return;
+        if (await table.TryUpdateIAmAliveAsync(current.Reference, now, cancellationToken).ConfigureAwait(false)) return;
+
+        // Rejection can mean a concurrent renewal or loss of this incarnation.
+        // A later structural change will still invalidate the original CAS.
+        var (_, observed) = await ReadLocalAsync(cancellationToken).ConfigureAwait(false);
+        if (observed.IAmAliveTime < now)
+            throw new InvalidOperationException("The membership table did not confirm the local heartbeat.");
+    }
+
     private async ValueTask UpdateLocalAsync(
         Func<MembershipTableEntry, MembershipTableEntry> update,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool activating = false)
     {
         var conflicts = 0;
         while (true)
         {
             var (snapshot, current) = await ReadLocalAsync(cancellationToken).ConfigureAwait(false);
             var next = update(current);
-            if (!current.CanTransitionTo(next.Status))
+            if (!current.CanTransitionTo(next.Status) ||
+                (!activating && current.Status == MembershipTableStatus.Joining && next.Status == MembershipTableStatus.Active))
             {
                 throw Fence(new ClusterMembershipFencedException(
                     $"Cannot transition this node from {current.Status} to {next.Status}."));
+            }
+
+            // A retry can already see Active if the activation response was lost.
+            // Refreshing capabilities later must not count as a heartbeat.
+            if (activating)
+            {
+                await ConfirmHeartbeatAsync(current, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
             if (!await table.TryUpdateAsync(next, current.Version, snapshot.Version, cancellationToken).ConfigureAwait(false))

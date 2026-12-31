@@ -475,7 +475,7 @@ public abstract partial class MembershipTableContractTests
         var (active, _, _) = await CreateActiveEntryAsync(table, ct);
         var now = active.IAmAliveTime.AddMinutes(10).AddSeconds(1);
         var time = new FixedTimeProvider(now);
-        var intercepted = new BeforeDeathTable(table);
+        var intercepted = new InterceptedTable(table);
         var manager = new MembershipTableManager(new NodeId("joining"), NodeIncarnationId.New(),
             new NodeEndpoint("tcp://127.0.0.1:22001"), new ClusterBuildTag(BuildTag),
             intercepted, new ClusterMembershipState(), time);
@@ -504,7 +504,7 @@ public abstract partial class MembershipTableContractTests
     {
         await table.AllocateGenerationAsync(BuildTag, ct);
         var (target, _, _) = await CreateActiveEntryAsync(table, ct);
-        var intercepted = new BeforeDeathTable(table);
+        var intercepted = new InterceptedTable(table);
         var now = new FixedTimeProvider(target.IAmAliveTime.AddHours(1));
         MembershipTableManager Observer() => new(new NodeId("observer"), NodeIncarnationId.New(),
             new NodeEndpoint("tcp://127.0.0.1:22001"), new ClusterBuildTag(BuildTag),
@@ -537,7 +537,7 @@ public abstract partial class MembershipTableContractTests
         await table.AllocateGenerationAsync(BuildTag, ct);
         var (active, _, _) = await CreateActiveEntryAsync(table, ct);
         var now = active.IAmAliveTime.AddSeconds(1);
-        var intercepted = new BeforeDeathTable(table);
+        var intercepted = new InterceptedTable(table);
         var manager = new MembershipTableManager(new NodeId("observer"), NodeIncarnationId.New(),
             new NodeEndpoint("tcp://127.0.0.1:22001"), new ClusterBuildTag(BuildTag),
             intercepted, new ClusterMembershipState(), new FixedTimeProvider(now));
@@ -564,9 +564,11 @@ public abstract partial class MembershipTableContractTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    private sealed class BeforeDeathTable(IMembershipTable inner) : IMembershipTable
+    private sealed class InterceptedTable(IMembershipTable inner) : IMembershipTable
     {
         public Func<Task>? BeforeDeath { get; set; }
+        public Func<NodeReference, DateTimeOffset, CancellationToken, ValueTask<bool>>? Heartbeat { get; set; }
+        public Action? AfterActivation { get; set; }
         public int DeathAttempts { get; private set; }
         public ValueTask<MembershipTableGeneration> AllocateGenerationAsync(string buildTag, CancellationToken cancellationToken = default) =>
             inner.AllocateGenerationAsync(buildTag, cancellationToken);
@@ -585,10 +587,13 @@ public abstract partial class MembershipTableContractTests
                 BeforeDeath = null;
                 if (callback is not null) await callback();
             }
-            return await inner.TryUpdateAsync(entry, expectedEntryVersion, expectedVersion, cancellationToken);
+            var updated = await inner.TryUpdateAsync(entry, expectedEntryVersion, expectedVersion, cancellationToken);
+            if (updated && entry.Status == MembershipTableStatus.Active) AfterActivation?.Invoke();
+            return updated;
         }
         public ValueTask<bool> TryUpdateIAmAliveAsync(NodeReference reference, DateTimeOffset timestamp, CancellationToken cancellationToken = default) =>
-            inner.TryUpdateIAmAliveAsync(reference, timestamp, cancellationToken);
+            Heartbeat?.Invoke(reference, timestamp, cancellationToken)
+                ?? inner.TryUpdateIAmAliveAsync(reference, timestamp, cancellationToken);
         public ValueTask<int> CleanupDefunctAsync(DateTimeOffset before, int maximumRows, CancellationToken cancellationToken = default) =>
             inner.CleanupDefunctAsync(before, maximumRows, cancellationToken);
     }

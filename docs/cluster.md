@@ -346,8 +346,17 @@ snapshot size check remains a defensive invariant. Upgrade all joining processes
 to receive this admission check; direct writes through `IMembershipTable` must
 preserve the same invariant.
 
-Structural updates preserve the stored `IAmAliveTime`; only the heartbeat
-operation advances it after insertion. `TryUpdateAsync` additionally compares
+The process start timestamp and its first contact with the table are separate.
+Each join attempt samples `IAmAliveTime` when proposing its new row. After
+connectivity checks and recovery, each activation attempt confirms a current
+heartbeat for the exact local incarnation before publishing Active. This also
+covers retries after an activation response was lost. A rejected heartbeat
+requires a reread showing an equal or later value on that same incarnation.
+A concurrent replacement invalidates the structural CAS. Clocks must be
+synchronized within the configured liveness margin.
+
+Structural updates, including descriptor refreshes, preserve the stored
+`IAmAliveTime`. Only the heartbeat operation advances it after insertion. `TryUpdateAsync` additionally compares
 the proposal's `IAmAliveTime` with the stored value when transitioning to `Dead`,
 in the same atomic commit as the row and view version checks. A heartbeat that
 wins this race rejects the stale death proposal without changing either version.

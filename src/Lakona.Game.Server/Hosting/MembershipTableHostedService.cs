@@ -122,7 +122,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, safetyToken);
         var descriptor = CreateDescriptor(includeCapabilities: preparingStartup || admissionGate.IsOpen);
-        await manager.ActivateAsync(descriptor.Labels, descriptor.ActorHosts, descriptor.StartupActors, budget.Token).ConfigureAwait(false);
+        await manager.RefreshDescriptorAsync(descriptor, budget.Token).ConfigureAwait(false);
         if (!safetyWindow.Check()) throw new ClusterMembershipFencedException("Membership safety window expired during descriptor refresh.");
         budget.Token.ThrowIfCancellationRequested();
     }
