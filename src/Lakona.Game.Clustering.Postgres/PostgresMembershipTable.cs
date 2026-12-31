@@ -327,10 +327,15 @@ internal sealed class PostgresMembershipTable : IMembershipTable, IAsyncDisposab
         ArgumentNullException.ThrowIfNull(reference);
         await ValidateSchemaAsync(cancellationToken).ConfigureAwait(false);
         await using var command = dataSource.CreateCommand(
-            "UPDATE lakona_membership_member SET i_am_alive = $3 WHERE node_id = $1 AND node_incarnation = $2 AND status <> 3 AND i_am_alive < $3;");
+            """
+            UPDATE lakona_membership_member SET i_am_alive = $3
+            WHERE node_id = $1 AND node_incarnation = $2 AND status <> 3 AND i_am_alive < $3
+              AND EXISTS (SELECT 1 FROM lakona_membership_cluster WHERE singleton AND incarnation = $4);
+            """);
         command.Parameters.AddWithValue(reference.Node.Value);
         command.Parameters.AddWithValue(reference.Incarnation.Value);
         command.Parameters.AddWithValue(timestamp);
+        command.Parameters.AddWithValue(reference.Cluster.Value);
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 

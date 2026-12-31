@@ -51,6 +51,18 @@ public sealed class MySqlMembershipTableTests : MembershipTableContractTests
     }
 
     [Fact]
+    public Task HeartbeatRechecksMetadataAfterClusterChange() =>
+        VerifyHeartbeatAfterClusterChangeAsync(async (cluster, ct) =>
+        {
+            var isolated = new MySqlConnectionStringBuilder(adminConnectionString!) { Database = databaseName };
+            await using var connection = new MySqlConnection(isolated.ConnectionString);
+            await connection.OpenAsync(ct);
+            await using var command = new MySqlCommand("UPDATE lakona_membership_cluster SET incarnation = @id;", connection);
+            command.Parameters.AddWithValue("@id", cluster.ToString("D"));
+            Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
+        });
+
+    [Fact]
     public Task UpgradePreservesGenerationAfterCleanup() =>
         VerifyGenerationUpgradeAsync(async ct =>
         {

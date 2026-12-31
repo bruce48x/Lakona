@@ -383,7 +383,10 @@ connectivity checks and recovery, each activation attempt confirms a current
 heartbeat for the exact local incarnation before publishing Active. This also
 covers retries after an activation response was lost. A rejected heartbeat
 requires a reread showing an equal or later value on that same incarnation.
-A concurrent replacement invalidates the structural CAS. Clocks must be
+A concurrent replacement invalidates the structural CAS. Every heartbeat
+write checks the cluster incarnation, stable name and process incarnation
+in the same operation. A copied member row in another cluster cannot accept
+heartbeats from the previous cluster. Clocks must be
 synchronized within the configured liveness margin.
 
 Structural updates, including descriptor refreshes, preserve the stored

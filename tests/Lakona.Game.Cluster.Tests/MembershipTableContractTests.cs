@@ -316,6 +316,31 @@ public abstract partial class MembershipTableContractTests
     });
 
     [Fact]
+    public Task HeartbeatRequiresTheExactClusterEvenWithTheSameNodeAndProcess() => RunAsync(async (table, ct) =>
+    {
+        var initial = await table.ReadOrCreateAsync(ct);
+        var current = Joining(initial.Cluster, "server-1", "11111111-1111-1111-1111-111111111111");
+        Assert.True(await table.TryInsertAsync(current, initial.Version, ct));
+        var installed = await table.ReadOrCreateAsync(ct);
+        var previousCluster = new NodeReference(
+            ClusterIncarnationId.New(), current.Reference.Node, current.Reference.Incarnation);
+        var later = current.IAmAliveTime.AddMinutes(1);
+
+        Assert.False(await table.TryUpdateIAmAliveAsync(previousCluster, later, ct));
+        Assert.False(await table.TryUpdateIAmAliveAsync(current.Reference, current.IAmAliveTime, ct));
+        Assert.False(await table.TryUpdateIAmAliveAsync(current.Reference, current.IAmAliveTime.AddSeconds(-1), ct));
+        var unchanged = await table.ReadOrCreateAsync(ct);
+        Assert.Equal(installed.Version, unchanged.Version);
+        AssertEntryEqual(current, Assert.Single(unchanged.Entries));
+
+        Assert.True(await table.TryUpdateIAmAliveAsync(current.Reference, later, ct));
+        Assert.False(await table.TryUpdateIAmAliveAsync(previousCluster, later.AddSeconds(1), ct));
+        var final = await table.ReadOrCreateAsync(ct);
+        Assert.Equal(installed.Version, final.Version);
+        AssertEntryEqual(current.WithIAmAliveTime(later), Assert.Single(final.Entries));
+    });
+
+    [Fact]
     public Task HeartbeatRefreshesLivenessWithoutCreatingAClusterWideChange() => RunAsync(async (table, ct) =>
     {
         var initial = await table.ReadOrCreateAsync(ct);
@@ -607,6 +632,28 @@ public abstract partial class MembershipTableContractTests
 
         throw new DirectoryNotFoundException($"Could not find repository root from '{AppContext.BaseDirectory}'.");
     }
+
+    private protected Task VerifyHeartbeatAfterClusterChangeAsync(Func<Guid, CancellationToken, Task> changeCluster) =>
+        RunAsync(async (table, ct) =>
+        {
+            var manager = StartupManager(table, new StartupClock());
+            var old = await manager.JoinAsync(ct);
+            var current = Assert.Single((await table.ReadOrCreateAsync(ct)).Entries);
+            // Simulate a new singleton identity with a copied member row in the
+            // isolated store. Keep the already initialized adapter alive.
+            var replacement = ClusterIncarnationId.New();
+            await changeCluster(replacement.Value, ct);
+            var newer = current.IAmAliveTime.AddMinutes(1);
+            Assert.False(await table.TryUpdateIAmAliveAsync(old, newer, ct));
+            var rebuilt = await table.ReadOrCreateAsync(ct);
+            var sameProcess = Assert.Single(rebuilt.Entries);
+            Assert.Equal(new NodeReference(replacement, old.Node, old.Incarnation), sameProcess.Reference);
+            Assert.Equal(current.IAmAliveTime, sameProcess.IAmAliveTime);
+            Assert.True(await table.TryUpdateIAmAliveAsync(sameProcess.Reference, newer, ct));
+            var final = await table.ReadOrCreateAsync(ct);
+            Assert.Equal(rebuilt.Version, final.Version);
+            AssertEntryEqual(sameProcess.WithIAmAliveTime(newer), Assert.Single(final.Entries));
+        });
 
     private protected Task VerifyGenerationUpgradeAsync(Func<CancellationToken, Task> simulateV1, Func<Task> install) =>
         RunAsync(async (table, ct) =>

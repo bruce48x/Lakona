@@ -66,6 +66,17 @@ public sealed class PostgresMembershipTableTests : MembershipTableContractTests
     }
 
     [Fact]
+    public Task HeartbeatRechecksMetadataAfterClusterChange() =>
+        VerifyHeartbeatAfterClusterChangeAsync(async (cluster, ct) =>
+        {
+            var isolated = new NpgsqlConnectionStringBuilder(connectionString!) { SearchPath = schemaName };
+            await using var setup = NpgsqlDataSource.Create(isolated.ConnectionString);
+            await using var command = setup.CreateCommand("UPDATE lakona_membership_cluster SET incarnation = $1;");
+            command.Parameters.AddWithValue(cluster);
+            Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
+        });
+
+    [Fact]
     public Task UpgradePreservesGenerationAfterCleanup() =>
         VerifyGenerationUpgradeAsync(async ct =>
         {

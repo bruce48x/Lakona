@@ -320,11 +320,16 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
         await ValidateSchemaAsync(cancellationToken).ConfigureAwait(false);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new MySqlCommand(
-            "UPDATE lakona_membership_member SET i_am_alive = @alive WHERE node_id = @node AND node_incarnation = @incarnation AND status <> 3 AND i_am_alive < @alive;",
+            """
+            UPDATE lakona_membership_member SET i_am_alive = @alive
+            WHERE node_id = @node AND node_incarnation = @incarnation AND status <> 3 AND i_am_alive < @alive
+              AND EXISTS (SELECT 1 FROM lakona_membership_cluster WHERE singleton = 1 AND incarnation = @cluster);
+            """,
             connection);
         command.Parameters.AddWithValue("@node", reference.Node.Value);
         command.Parameters.AddWithValue("@incarnation", reference.Incarnation.Value.ToString("D"));
         command.Parameters.AddWithValue("@alive", UtcTicks(timestamp));
+        command.Parameters.AddWithValue("@cluster", reference.Cluster.Value.ToString("D"));
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 
