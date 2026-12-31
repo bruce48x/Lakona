@@ -280,7 +280,7 @@ public sealed class HotfixCleanupTests
     public async Task Failed_publication_preserves_original_and_runtime_cleanup_failures()
     {
         var observer = new CandidateObserver { FailPrepare = true };
-        var manager = new HotfixManager(new CurrentDirectoryHotfixAssemblySource(Path.GetTempPath(), "unused.dll"), participants: [observer]);
+        await using var manager = new HotfixManager(new CurrentDirectoryHotfixAssemblySource(Path.GetTempPath(), "unused.dll"), participants: [observer]);
         var provider = new FailingProvider();
         var result = await manager.PublishCandidateAsync(Runtime("bad", provider), Snapshot("bad"), TestContext.Current.CancellationToken);
         Assert.False(result.Succeeded);
@@ -289,7 +289,6 @@ public sealed class HotfixCleanupTests
         Assert.Equal(1, provider.DisposeCalls);
         observer.FailPrepare = false;
         Assert.True((await manager.PublishCandidateAsync(Runtime("next", new EmptyProvider()), Snapshot("next"), TestContext.Current.CancellationToken)).Succeeded);
-        await manager.DisposeAsync();
     }
 
     private static HotfixRuntimeSnapshot Runtime(string version, IServiceProvider provider) =>
@@ -334,7 +333,8 @@ public sealed class HotfixCleanupTests
         public bool FailPrepare;
         public ValueTask ValidateAsync(HotfixRuntimeSnapshot previous, HotfixRuntimeSnapshot candidate, CancellationToken cancellationToken = default)
         {
-            candidate.LoadContext!.Unloading += _ => Unloaded = true;
+            // Synthetic publication candidates have a service provider but no assembly load context.
+            if (candidate.LoadContext is { } context) context.Unloading += _ => Unloaded = true;
             if (Cancel) throw new OperationCanceledException(cancellationToken);
             return default;
         }
