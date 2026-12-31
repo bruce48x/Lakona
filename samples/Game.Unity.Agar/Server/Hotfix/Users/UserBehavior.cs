@@ -37,9 +37,8 @@ public sealed partial class UserBehavior
         if (self.DeactivationRequested)
             throw new InvalidOperationException("The previous session is logging out. Please retry login.");
 
-        await EnsureProfileLoadedAsync(self, CancellationToken.None).ConfigureAwait(false);
         var result = await LoginAsync(self, request.Password).ConfigureAwait(false);
-        var previous = self.State.Session;
+        var previous = self.Session;
         if (previous.CurrentRoomId.Length != 0 && previous.ControlSessionId != request.ControlSessionId)
         {
             if (!self.RoomLeaveRetryTimer.IsValid)
@@ -92,7 +91,7 @@ public sealed partial class UserBehavior
         {
             self.DestroyTimer(self.RoomLeaveRetryTimer);
             self.RoomLeaveRetryTimer = default;
-            if (!self.State.IsOnline)
+            if (!self.ControlAttached)
                 RequestDeactivation(self);
         }
     }
@@ -101,54 +100,34 @@ public sealed partial class UserBehavior
     {
         var userId = self.Context.Key;
         var passwordHash = ComputePasswordHash(password);
-        var now = DateTime.UtcNow;
-
-        if (!self.RecordExists)
-        {
-            self.State = new UserState
-            {
-                UserId = userId,
-                PasswordHash = passwordHash,
-                CreatedAtUtc = now
-            };
-            self.RecordExists = true;
-        }
-        else if (!string.Equals(self.State.PasswordHash, passwordHash, StringComparison.Ordinal))
-        {
+        var prior = await _userStore.LoadAsync(userId).ConfigureAwait(false);
+        if (prior is not null && !string.Equals(prior.PasswordHash, passwordHash, StringComparison.Ordinal))
             throw new InvalidOperationException("Invalid password.");
-        }
 
-        self.State.SessionToken = Guid.NewGuid().ToString("N");
-
-        self.State.LoginCount += 1;
-        self.State.LastLoginAtUtc = now;
-        self.State.IsOnline = true;
-
-        var totals = await _userStore.SaveLoginAsync(new PersistedUser
+        var now = _userStore.UtcNow;
+        var candidate = new PersistedUser
         {
             UserId = userId,
             PasswordHash = passwordHash,
-            LoginCount = self.State.LoginCount,
-            CreatedAtUtc = self.State.CreatedAtUtc,
+            LoginCount = checked((prior?.LoginCount ?? 0) + 1),
+            CreatedAtUtc = prior?.CreatedAtUtc ?? now,
             LastLoginAtUtc = now
-        }).ConfigureAwait(false);
-        self.State.WinCount = totals.WinCount;
-        self.State.VictoryPoints = totals.VictoryPoints;
-
+        };
+        var totals = await _userStore.SaveLoginAsync(candidate).ConfigureAwait(false);
         return new UserLoginResult
         {
-            UserId = self.State.UserId,
-            SessionToken = self.State.SessionToken,
-            LoginCount = self.State.LoginCount,
-            LastLoginAtUtc = self.State.LastLoginAtUtc,
-            WinCount = Math.Max(0, self.State.WinCount),
-            VictoryPoints = Math.Max(0, self.State.VictoryPoints)
+            UserId = userId,
+            SessionToken = Guid.NewGuid().ToString("N"),
+            LoginCount = candidate.LoginCount,
+            LastLoginAtUtc = now,
+            WinCount = Math.Max(0, totals.WinCount),
+            VictoryPoints = Math.Max(0, totals.VictoryPoints)
         };
     }
 
     public ValueTask<PlayerSessionSnapshot> BeginControlReleaseAsync(UserActor self, ControlSessionRequest request)
     {
-        var session = self.State.Session;
+        var session = self.Session;
         if (!OwnsControlSession(session, request.SessionId) ||
             (request.ConnectionId is not null && session.ConnectionId != request.ConnectionId))
         {
@@ -163,10 +142,10 @@ public sealed partial class UserBehavior
 
     public ValueTask CompleteControlReleaseAsync(UserActor self, ControlSessionRequest request)
     {
-        var session = self.State.Session;
+        var session = self.Session;
         if (OwnsControlSession(session, request.SessionId) && session.SessionToken.Length == 0)
         {
-            self.State.IsOnline = false;
+            self.ControlAttached = false;
             if (self.PendingRoomLeaves.Count == 0)
                 RequestDeactivation(self);
         }
@@ -185,21 +164,15 @@ public sealed partial class UserBehavior
 
     private static void AttachSession(UserActor self, UserLoginResult login, UserLoginAndAttachRequest request)
     {
-        var userId = NormalizeUserId(login.UserId);
-        EnsureState(self, userId);
-
-        self.State.UserId = userId;
-        var session = self.State.Session;
-        session.SessionToken = login.SessionToken;
-        session.ConnectionId = request.ConnectionId;
-        session.ControlSessionId = request.ControlSessionId;
-        session.RealtimeSessionId = "";
-        session.MatchmakingTicketId = "";
-        session.AssignedTicketId = "";
-        session.CurrentRoomId = "";
-        session.CurrentMatchId = "";
-        session.SeatIndex = -1;
-        session.RuntimeGateway = new GatewayEndpointDescriptor();
+        // Publish the new binding once, after persistence and previous-room bookkeeping succeeded.
+        self.Session = new PlayerSessionState
+        {
+            UserId = login.UserId,
+            SessionToken = login.SessionToken,
+            ConnectionId = request.ConnectionId,
+            ControlSessionId = request.ControlSessionId
+        };
+        self.ControlAttached = true;
     }
 
     public ValueTask AttachRealtimeAsync(UserActor self, PlayerRealtimeAttachRequest request)
@@ -207,7 +180,7 @@ public sealed partial class UserBehavior
         var userId = NormalizeUserId(request.UserId);
         EnsureState(self, userId);
 
-        var session = self.State.Session;
+        var session = self.Session;
         if (!string.Equals(session.SessionToken, request.SessionToken, StringComparison.Ordinal) ||
             !string.Equals(session.CurrentRoomId, request.RoomId, StringComparison.Ordinal) ||
             !string.Equals(session.CurrentMatchId, request.MatchId, StringComparison.Ordinal))
@@ -225,7 +198,7 @@ public sealed partial class UserBehavior
         var userId = NormalizeUserId(request.UserId);
         EnsureState(self, userId);
 
-        var session = self.State.Session;
+        var session = self.Session;
         if (!string.Equals(session.RealtimeSessionId, request.RealtimeSessionId, StringComparison.Ordinal))
         {
             return;
@@ -233,7 +206,7 @@ public sealed partial class UserBehavior
 
         session.RealtimeSessionId = "";
 
-        var currentRoomId = self.State.Session.CurrentRoomId;
+        var currentRoomId = self.Session.CurrentRoomId;
         if (!string.IsNullOrWhiteSpace(currentRoomId))
         {
             try
@@ -261,7 +234,7 @@ public sealed partial class UserBehavior
 
     public ValueTask<PlayerSessionQueueResult> MarkQueuedAsync(UserActor self, PlayerSessionQueueRequest request)
     {
-        var session = self.State.Session;
+        var session = self.Session;
         if (!OwnsControlSession(session, request.ControlSessionId) || session.SessionToken.Length == 0 ||
             session.CurrentRoomId.Length != 0)
             return ValueTask.FromResult(new PlayerSessionQueueResult());
@@ -272,7 +245,7 @@ public sealed partial class UserBehavior
 
     public ValueTask ClearQueueAsync(UserActor self, PlayerSessionQueueClearRequest request)
     {
-        var session = self.State.Session;
+        var session = self.Session;
         if (session.MatchmakingTicketId == request.TicketId)
             session.MatchmakingTicketId = "";
 
@@ -281,7 +254,7 @@ public sealed partial class UserBehavior
 
     public ValueTask<RoomAssignmentReply> AssignRoomAsync(UserActor self, PlayerRoomAssignment request)
     {
-        var session = self.State.Session;
+        var session = self.Session;
         if (!OwnsControlSession(session, request.ControlSessionId) || session.SessionToken.Length == 0 ||
             session.SessionToken != request.SessionToken || request.TicketId.Length == 0)
             return ValueTask.FromResult(new RoomAssignmentReply());
@@ -310,7 +283,7 @@ public sealed partial class UserBehavior
         var userId = NormalizeUserId(request.UserId);
         EnsureState(self, userId);
 
-        var session = self.State.Session;
+        var session = self.Session;
         if (string.IsNullOrWhiteSpace(request.RoomId) || string.Equals(session.CurrentRoomId, request.RoomId, StringComparison.Ordinal))
         {
             session.CurrentRoomId = "";
@@ -324,8 +297,8 @@ public sealed partial class UserBehavior
 
     public ValueTask MarkControlResumedAsync(UserActor self, PlayerSessionResumeRequest request)
     {
-        var session = self.State.Session;
-        if (string.Equals(self.State.UserId, request.UserId, StringComparison.Ordinal) &&
+        var session = self.Session;
+        if (string.Equals(self.Session.UserId, request.UserId, StringComparison.Ordinal) &&
             OwnsControlSession(session, request.SessionId) && session.SessionToken.Length != 0)
         {
             session.ConnectionId = request.ConnectionId;
@@ -335,7 +308,7 @@ public sealed partial class UserBehavior
 
     public ValueTask MarkControlDisconnectedAsync(UserActor self, PlayerSessionDisconnectRequest request)
     {
-        var session = self.State.Session;
+        var session = self.Session;
         if (OwnsControlSession(session, request.ControlSessionId) && session.ConnectionId == request.ConnectionId)
         {
             session.ConnectionId = "";
@@ -357,25 +330,16 @@ public sealed partial class UserBehavior
 
     private static void EnsureState(UserActor self, string userId)
     {
-        if (!self.SessionRecordExists)
-        {
-            self.State.Session = new PlayerSessionState
-            {
-                UserId = userId
-            };
-            self.SessionRecordExists = true;
-            return;
-        }
-
-        if (!string.IsNullOrWhiteSpace(self.State.Session.UserId) && !string.Equals(self.State.Session.UserId, userId, StringComparison.Ordinal))
+        if (!string.Equals(self.Context.Key, userId, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Player session actor id does not match the requested user id.");
         }
+        self.Session.UserId = userId;
     }
 
     private static PlayerSessionSnapshot BuildSnapshot(UserActor self)
     {
-        if (!self.SessionRecordExists)
+        if (string.IsNullOrEmpty(self.Session.UserId))
         {
             return new PlayerSessionSnapshot
             {
@@ -383,7 +347,7 @@ public sealed partial class UserBehavior
             };
         }
 
-        var session = self.State.Session;
+        var session = self.Session;
         return new PlayerSessionSnapshot
         {
             UserId = session.UserId,
@@ -407,40 +371,6 @@ public sealed partial class UserBehavior
         }
 
         return userId;
-    }
-
-    private static DateTime NormalizeUtc(DateTime value)
-    {
-        return value == default ? DateTime.UtcNow : value;
-    }
-
-    private async ValueTask EnsureProfileLoadedAsync(
-        UserActor self,
-        CancellationToken cancellationToken)
-    {
-        if (self.RecordLoaded)
-        {
-            return;
-        }
-
-        var userId = self.Context.Key;
-        var persisted = await _userStore
-            .LoadAsync(userId, cancellationToken)
-            .ConfigureAwait(false);
-        self.RecordLoaded = true;
-        if (persisted is null)
-        {
-            return;
-        }
-
-        self.RecordExists = true;
-        self.State.UserId = persisted.UserId;
-        self.State.PasswordHash = persisted.PasswordHash;
-        self.State.LoginCount = persisted.LoginCount;
-        self.State.CreatedAtUtc = NormalizeUtc(persisted.CreatedAtUtc);
-        self.State.LastLoginAtUtc = NormalizeUtc(persisted.LastLoginAtUtc);
-        self.State.WinCount = Math.Max(0, persisted.WinCount);
-        self.State.VictoryPoints = Math.Max(0, persisted.VictoryPoints);
     }
 
     private static GatewayEndpointDescriptor CloneGateway(GatewayEndpointDescriptor? gateway)
