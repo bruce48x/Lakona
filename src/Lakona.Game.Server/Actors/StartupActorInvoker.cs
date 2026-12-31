@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text.Json;
 using Lakona.Game.Cluster;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Abstractions;
@@ -145,25 +143,24 @@ internal sealed class StartupActorInvoker(
         CancellationToken cancellationToken)
         where TActor : class, IActor
     {
-        var affinityId = CreateAffinityId(actorName, policyHash, key);
+        var affinityId = StartupActorIdentity.CreateAffinityId(actorName, policyHash, key);
         var existing = await affinityDirectory.LookupAsync(affinityId, cancellationToken)
             .ConfigureAwait(false);
-        if (existing is not null)
+        if (existing is not null && membership.Current.TryGetMember(existing.Target, out var existingMember))
         {
-            var snapshot = membership.Current;
-            if (snapshot.TryGetMember(existing.Target, out var existingMember)
-                && existingMember!.State == ClusterMemberState.Active
-                && existingMember.StartupActors.Any(startup =>
-                    string.Equals(startup.Actor, actorName, StringComparison.Ordinal)
-                    && string.Equals(startup.PolicyHash, policyHash, StringComparison.Ordinal)))
+            if (existing.Pending)
             {
-                return await ToStickyTargetAsync<TActor>(
-                    actorName,
-                    existing.Target,
-                    candidates,
-                    actorDirectory,
-                    cancellationToken).ConfigureAwait(false);
+                // Pending identifies the one target that may finish retention.
+                // It never authorizes dispatch on its own.
+                var confirmed = await affinityDirectory.BindAsync(
+                    affinityId, existing.Target, actorName, policyHash, cancellationToken).ConfigureAwait(false);
+                if (confirmed != (existing with { Pending = false }))
+                    throw new ActorDirectoryUnavailableException("Startup affinity changed during retention.");
+                existing = confirmed;
             }
+
+            return await ToStickyTargetAsync<TActor>(
+                actorName, policyHash, existing, candidates, actorDirectory, membership, cancellationToken).ConfigureAwait(false);
         }
 
         StartupActorCandidate selected;
@@ -188,11 +185,8 @@ internal sealed class StartupActorInvoker(
         }
 
         var owner = membership.Current.Members.SingleOrDefault(member =>
-            member.State == ClusterMemberState.Active
-            && string.Equals(member.Reference.Node.Value, selected.NodeId, StringComparison.Ordinal)
-            && member.StartupActors.Any(startup =>
-                string.Equals(startup.Actor, actorName, StringComparison.Ordinal)
-                && string.Equals(startup.PolicyHash, policyHash, StringComparison.Ordinal)));
+            string.Equals(member.Reference.Node.Value, selected.NodeId, StringComparison.Ordinal)
+            && StartupActorIdentity.CanServe(member, actorName, policyHash));
         if (owner is null)
         {
             throw new StartupActorUnavailableException(typeof(TActor));
@@ -205,21 +199,22 @@ internal sealed class StartupActorInvoker(
             policyHash,
             cancellationToken).ConfigureAwait(false);
         return await ToStickyTargetAsync<TActor>(
-            actorName,
-            acquired.Target,
-            candidates,
-            actorDirectory,
-            cancellationToken).ConfigureAwait(false);
+            actorName, policyHash, acquired, candidates, actorDirectory, membership, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<(StartupActorTarget Target, int CandidateCount)> ToStickyTargetAsync<TActor>(
         string actorName,
-        NodeReference affinityTarget,
+        string policyHash,
+        StartupActorAffinityRecord affinity,
         IReadOnlyList<StartupActorCandidate> candidates,
         IActorDirectory actorDirectory,
+        IClusterMembership membership,
         CancellationToken cancellationToken)
         where TActor : class, IActor
     {
+        if (affinity.Pending || affinity.Generation <= 0)
+            throw new ActorDirectoryUnavailableException("Startup affinity is not confirmed.");
+        var affinityTarget = affinity.Target;
         var candidate = candidates.SingleOrDefault(item =>
             string.Equals(item.NodeId, affinityTarget.Node.Value, StringComparison.Ordinal));
         if (candidate is null)
@@ -245,13 +240,6 @@ internal sealed class StartupActorInvoker(
                 node,
                 replicaActivation.Record),
             candidates.Count);
-    }
-
-    private static ActorId CreateAffinityId<TKey>(string actorName, string policyHash, TKey key)
-    {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(key);
-        var digest = Convert.ToHexString(SHA256.HashData(payload));
-        return ActorId.From($"@startup-affinity/{actorName}/{policyHash}/{digest}");
     }
 
     private static void ExcludeOrThrow<TActor>(StartupActorTarget target, HashSet<NodeId> excluded, ref int? remainingAttempts)

@@ -579,6 +579,11 @@ incarnation remains live. An unreachable or indeterminate owner is not treated
 as dead; ambiguity fails closed. Only Membership committing that incarnation
 out permits selection of a replacement.
 
+A pending affinity reserves the original target and generation for recovery.
+Delivery waits for the exact replica to confirm retention. If its reply is
+lost, the next call can retry retention for that generation. A delayed reply
+cannot move the key back after failover.
+
 Hotfix publication replaces Behavior on the existing replica without changing
 its affinity identity. An incompatible Behavior change requires explicit state
 migration or unavailability; it must not create a parallel owner. Failover

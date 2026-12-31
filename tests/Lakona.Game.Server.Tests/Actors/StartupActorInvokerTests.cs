@@ -12,7 +12,7 @@ using Xunit;
 
 namespace Lakona.Game.Server.Tests.Actors;
 
-public sealed class StartupActorInvokerTests
+public sealed partial class StartupActorInvokerTests
 {
     [Fact]
     public void Startup_affinity_catalog_fence_rejects_a_delayed_old_owner_retain()
@@ -45,10 +45,13 @@ public sealed class StartupActorInvokerTests
             new NodeIncarnationId(Guid.Parse("52000002-0000-0000-0000-000000000000")));
         var id = ActorId.From("@startup-affinity/test/key");
 
-        var pending = shard.Bind(id, first, 1, pending: true);
+        var view = new MembershipViewId(1);
+        shard.Activate(first, view, []);
+        var pending = shard.Reserve(first, view, id, null, first);
         Assert.True(pending.Pending);
-        Assert.Throws<ActorDirectoryUnavailableException>(() => shard.Bind(id, other, 1, pending: true));
-        var bound = shard.Bind(id, first, 1, pending: false);
+        Assert.Throws<ActorDirectoryUnavailableException>(() => shard.Reserve(first, view, id, null, other));
+        Assert.Throws<ActorDirectoryUnavailableException>(() => shard.Confirm(first, pending with { Target = other }));
+        var bound = shard.Confirm(first, pending);
 
         Assert.False(bound.Pending);
         Assert.Equal(first, bound.Target);
@@ -64,10 +67,12 @@ public sealed class StartupActorInvokerTests
         var replacement = new NodeReference(cluster, new NodeId("node-b"),
             new NodeIncarnationId(Guid.Parse("52500002-0000-0000-0000-000000000000")));
         var id = ActorId.From("@startup-affinity/test/removed-pending");
-        shard.Bind(id, removed, 4, pending: true);
+        var view = new MembershipViewId(2);
+        var original = new StartupActorAffinityRecord(id, removed, 4, Pending: true);
+        shard.Activate(replacement, view, [original]);
 
-        var pending = shard.ReplacePendingTarget(id, removed, replacement);
-        var bound = shard.Bind(id, replacement, pending.Generation, pending: false);
+        var pending = shard.Reserve(replacement, view, id, original, replacement);
+        var bound = shard.Confirm(replacement, pending);
 
         Assert.Equal(5, pending.Generation);
         Assert.True(pending.Pending);
@@ -156,7 +161,7 @@ public sealed class StartupActorInvokerTests
         Assert.True(first[0].Pending);
         Assert.Equal(first, retry);
         Assert.Throws<ActorDirectoryUnavailableException>(() =>
-            shard.Bind(ActorId.From("@startup-affinity/test/late"), oldOwner, 1));
+            shard.Confirm(oldOwner, first[0]));
     }
 
     [Fact]
@@ -214,8 +219,8 @@ public sealed class StartupActorInvokerTests
         var cluster = new ClusterIncarnationId(
             Guid.Parse("50000000-0000-0000-0000-000000000000"));
         var membership = new ImmediateTestClusterMembership(CreateMembership(cluster, 1, "node-a", "node-b"));
-        var directory = new TestActorDirectory();
-        var affinity = new StartupActorAffinityDirectory();
+        var directory = await RegisterReplicasAsync(membership.Current);
+        var affinity = new TestAffinityDirectory();
         var invoker = new StartupActorInvoker(
             new StubHotfixAccessor(snapshot),
             new ClusterCapabilityIndex(membership),
@@ -264,8 +269,8 @@ public sealed class StartupActorInvokerTests
             cluster,
             new MembershipViewId(1),
             [Member("node-a", 1, hotfixVersion: "build-1"), Member("node-b", 2, hotfixVersion: "build-2")]));
-        var directory = new TestActorDirectory();
-        var affinity = new StartupActorAffinityDirectory();
+        var directory = await RegisterReplicasAsync(membership.Current);
+        var affinity = new TestAffinityDirectory();
         var remote = new RecordingRemoteInvoker();
         var first = new StartupActorInvoker(
             new StubHotfixAccessor(versionOne),
@@ -307,8 +312,8 @@ public sealed class StartupActorInvokerTests
         var hotfix = new HotfixRuntimeSnapshot(new NoopHotfixInvoker(), new EmptyServiceProvider(), [declaration], "build-1");
         var cluster = new ClusterIncarnationId(Guid.Parse("50000000-0000-0000-0000-000000000000"));
         var membership = new ImmediateTestClusterMembership(CreateMembership(cluster, 1, "node-a", "node-b"));
-        var affinity = new StartupActorAffinityDirectory();
-        var directory = new TestActorDirectory();
+        var affinity = new TestAffinityDirectory();
+        var directory = await RegisterReplicasAsync(membership.Current);
         var first = new StartupActorInvoker(
             new StubHotfixAccessor(hotfix), new ClusterCapabilityIndex(membership),
             new LocalActorNodeIdentity("node-a"), new RecordingRemoteInvoker(), new RemoteActorOptions(),
@@ -317,7 +322,8 @@ public sealed class StartupActorInvokerTests
         var firstResult = await first.CallAsync<TestActor, string, Request, string>(
             "tenant", "test", "Ping", 1, new("first"),
             static (id, _, _) => new(id.Value), TestContext.Current.CancellationToken);
-        membership.Current = CreateMembership(cluster, 2, "node-b");
+        membership.Current = new ClusterMembershipSnapshot(cluster, new MembershipViewId(2),
+            membership.Current.Members.Where(m => m.Reference.Node.Value == "node-b").ToArray());
         var remote = new RecordingRemoteInvoker();
         var second = new StartupActorInvoker(
             new StubHotfixAccessor(hotfix), new ClusterCapabilityIndex(membership),
@@ -348,8 +354,8 @@ public sealed class StartupActorInvokerTests
             "build-1");
         var cluster = new ClusterIncarnationId(Guid.Parse("50000000-0000-0000-0000-000000000000"));
         var initial = CreateMembership(cluster, 1, "node-a");
-        var directory = new TestActorDirectory();
-        var affinity = new StartupActorAffinityDirectory();
+        var directory = await RegisterReplicasAsync(initial);
+        var affinity = new TestAffinityDirectory();
         var firstMembership = new ImmediateTestClusterMembership(initial);
         var first = new StartupActorInvoker(
             new StubHotfixAccessor(snapshot),
@@ -410,8 +416,8 @@ public sealed class StartupActorInvokerTests
         var cluster = new ClusterIncarnationId(
             Guid.Parse("50000000-0000-0000-0000-000000000000"));
         var membership = new ImmediateTestClusterMembership(CreateMembership(cluster, 1, "node-a", "node-b"));
-        var directory = new TestActorDirectory();
-        var affinity = new StartupActorAffinityDirectory();
+        var directory = await RegisterReplicasAsync(membership.Current);
+        var affinity = new TestAffinityDirectory();
         var remote = new RecordingRemoteInvoker();
         var invoker = new StartupActorInvoker(
             new StubHotfixAccessor(snapshot),
@@ -720,6 +726,34 @@ public sealed class StartupActorInvokerTests
         }
 
         throw new InvalidOperationException("Could not find an affinity id owned by the test node.");
+    }
+
+    private static async Task<TestActorDirectory> RegisterReplicasAsync(ClusterMembershipSnapshot membership)
+    {
+        var directory = new TestActorDirectory();
+        foreach (var member in membership.Members)
+        {
+            var id = StartupActorIdentity.CreateReplicaId("test", member.Reference.Node);
+            await directory.AcquireAsync(id, member.Reference, ActorActivationId.New(), TestContext.Current.CancellationToken);
+        }
+        return directory;
+    }
+
+    private sealed class TestAffinityDirectory : IStartupActorAffinityDirectory
+    {
+        private readonly Dictionary<ActorId, StartupActorAffinityRecord> records = [];
+
+        public ValueTask<StartupActorAffinityRecord?> LookupAsync(ActorId id, CancellationToken cancellationToken) =>
+            new(records.GetValueOrDefault(id));
+
+        public ValueTask<StartupActorAffinityRecord> BindAsync(ActorId id, NodeReference target,
+            string actorName, string policyHash, CancellationToken cancellationToken)
+        {
+            var existing = records.GetValueOrDefault(id);
+            if (existing?.Target != target)
+                records[id] = new StartupActorAffinityRecord(id, target, (existing?.Generation ?? 0) + 1);
+            return new(records[id]);
+        }
     }
 
     private sealed record Request(string Value);

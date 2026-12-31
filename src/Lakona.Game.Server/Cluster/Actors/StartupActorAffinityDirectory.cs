@@ -8,7 +8,10 @@ using MemoryPack;
 
 namespace Lakona.Game.Cluster.Actors;
 
-internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirectory
+internal sealed class StartupActorAffinityDirectory(
+    IClusterMembership membership,
+    IClusterClientFactory clients,
+    LocalActorNodeIdentity localNode) : IStartupActorAffinityDirectory
 {
     internal const int MaximumRowsPerShard = 4096;
     private static int LookupId => ClusterProtocol.Methods.StartupAffinityLookup;
@@ -27,45 +30,38 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
         Enumerable.Range(0, StartupActorAffinityLayout.ShardCount).Select(_ => new AffinityShard()).ToArray();
     private readonly SemaphoreSlim[] recoveryGates = Enumerable.Range(0, StartupActorAffinityLayout.ShardCount)
         .Select(_ => new SemaphoreSlim(1, 1)).ToArray();
-    private readonly IClusterMembership? membership;
-    private readonly IClusterClientFactory? clients;
-    private readonly LocalActorNodeIdentity? localNode;
-
-    public StartupActorAffinityDirectory() { }
-    public StartupActorAffinityDirectory(IClusterMembership membership, IClusterClientFactory clients, LocalActorNodeIdentity localNode)
-        => (this.membership, this.clients, this.localNode) = (membership, clients, localNode);
 
     public async ValueTask<StartupActorAffinityRecord?> LookupAsync(ActorId id, CancellationToken cancellationToken)
-        => membership is null ? LocalLookup(id) : FromReply(id, await RouteAsync(LookupRpc, Request(id), cancellationToken).ConfigureAwait(false));
+        => FromReply(id, await RouteAsync(LookupRpc, Request(id), cancellationToken).ConfigureAwait(false));
 
     public async ValueTask<StartupActorAffinityRecord> BindAsync(
         ActorId id, NodeReference target, string actorName, string policyHash,
         CancellationToken cancellationToken)
     {
-        if (membership is null) return LocalBind(id, target);
         var request = Request(id, target);
         request.ActorName = actorName;
         request.PolicyHash = policyHash;
-        return FromReply(id, await RouteAsync(BindRpc, request, cancellationToken).ConfigureAwait(false))
-            ?? throw new ActorDirectoryUnavailableException("Startup affinity bind returned no target.");
+        var result = FromReply(id, await RouteAsync(BindRpc, request, cancellationToken).ConfigureAwait(false));
+        return result is { Pending: false, Generation: > 0 } ? result
+            : throw new ActorDirectoryUnavailableException("Startup affinity bind returned no confirmed target.");
     }
 
     private async ValueTask<AffinityReply> RouteAsync(RpcMethod<AffinityRequest, AffinityReply> method, AffinityRequest request, CancellationToken ct)
     {
-        var snapshot = membership!.Current;
+        var snapshot = membership.Current;
         var id = ActorId.From(request.Id);
         var owner = StartupActorAffinityLayout.GetOwner(StartupActorAffinityLayout.GetShard(id), snapshot)
             ?? throw new StartupActorUnavailableException(typeof(IActor));
         StampAuthority(request, owner, snapshot.View);
-        if (owner.Node == localNode!.NodeId) return await HandleAsync(method, request, ct).ConfigureAwait(false);
+        if (owner.Node == localNode.NodeId) return await HandleAsync(method, request, ct).ConfigureAwait(false);
         var member = snapshot.Members.Single(value => value.Reference == owner);
-        var client = await clients!.GetClientAsync(new RouteLocation(new RouteKey("startup-affinity"), owner, snapshot.View, member.ClusterEndpoint), ct).ConfigureAwait(false);
+        var client = await clients.GetClientAsync(new RouteLocation(new RouteKey("startup-affinity"), owner, snapshot.View, member.ClusterEndpoint), ct).ConfigureAwait(false);
         return await client.CallAsync(method, request, ct).ConfigureAwait(false);
     }
 
-    private async ValueTask<AffinityReply> HandleAsync(RpcMethod<AffinityRequest, AffinityReply> method, AffinityRequest request, CancellationToken ct)
+    internal async ValueTask<AffinityReply> HandleAsync(RpcMethod<AffinityRequest, AffinityReply> method, AffinityRequest request, CancellationToken ct)
     {
-        var snapshot = membership!.Current;
+        var snapshot = membership.Current;
         var id = ActorId.From(request.Id);
         var shardId = request.Shard >= 0 ? request.Shard : StartupActorAffinityLayout.GetShard(id);
         if ((uint)shardId >= StartupActorAffinityLayout.ShardCount)
@@ -80,7 +76,7 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
         if (method.MethodId == CatalogLookupId || method.MethodId == RetainId)
         {
             if (method.MethodId == RetainId && Target(request) != snapshot.Members
-                    .SingleOrDefault(member => member.Reference.Node == localNode!.NodeId)?.Reference)
+                    .SingleOrDefault(member => member.Reference.Node == localNode.NodeId)?.Reference)
                 throw new ActorDirectoryUnavailableException("Startup affinity catalog retain reached the wrong exact replica.");
             var replica = catalog[shardId];
             if (method.MethodId == CatalogLookupId)
@@ -92,50 +88,51 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
             var retained = replica.FencedBind(authority, new MembershipViewId(request.View), id, Target(request), Math.Max(1, request.Generation));
             return Reply(retained, true);
         }
-        if (owner?.Node != localNode!.NodeId) return new AffinityReply();
+        if (owner?.Node != localNode.NodeId) return new AffinityReply();
         await EnsureOwnerShardAsync(shardId, owner, snapshot, ct).ConfigureAwait(false);
         if (method.MethodId == LookupId)
         {
             return Reply(LocalLookup(id), false);
         }
-        var target = Target(request);
-        var existing = LocalLookup(id);
-        if (existing?.Pending == true)
-        {
-            if (snapshot.TryGetMember(existing.Target, out var pendingMember))
-            {
-                if (pendingMember?.State == ClusterMemberState.Active)
-                {
-                    await RetainAsync(id, existing.Target, existing.Generation, snapshot, ct).ConfigureAwait(false);
-                    return Reply(LocalBind(id, existing.Target, existing.Generation, pending: false), false);
-                }
-
-                throw new StartupActorUnavailableException(typeof(IActor));
-            }
-        }
-        if (existing is not null && snapshot.TryGetMember(existing.Target, out var current)
-            && current?.State == ClusterMemberState.Active
-            && current.StartupActors.Any(value =>
-                string.Equals(value.Actor, request.ActorName, StringComparison.Ordinal)
-                && string.Equals(value.PolicyHash, request.PolicyHash, StringComparison.Ordinal)))
+        var shard = shards[shardId];
+        var existing = shard.Lookup(id);
+        if (existing is not null && snapshot.TryGetMember(existing.Target, out var current))
         {
             if (existing.Pending)
             {
-                await RetainAsync(id, existing.Target, existing.Generation, snapshot, ct).ConfigureAwait(false);
-                existing = LocalBind(id, existing.Target, existing.Generation, pending: false);
+                var confirmed = await ConfirmAsync(shard, owner, existing, snapshot, request, ct).ConfigureAwait(false);
+                return Reply(confirmed, false);
             }
             return Reply(existing, false);
         }
-        if (!snapshot.TryGetMember(target, out var member) || member?.State != ClusterMemberState.Active
-            || !member.StartupActors.Any(value =>
-                string.Equals(value.Actor, request.ActorName, StringComparison.Ordinal)
-                && string.Equals(value.PolicyHash, request.PolicyHash, StringComparison.Ordinal)))
+
+        var target = Target(request);
+        if (!snapshot.TryGetMember(target, out var member)
+            || !StartupActorIdentity.CanServe(member, request.ActorName, request.PolicyHash))
             throw new StartupActorUnavailableException(typeof(IActor));
-        var pending = existing?.Pending == true
-            ? shards[shardId].ReplacePendingTarget(id, existing.Target, target)
-            : LocalBind(id, target, (existing?.Generation ?? 0) + 1, pending: true);
-        await RetainAsync(id, target, pending.Generation, snapshot, ct).ConfigureAwait(false);
-        return Reply(LocalBind(id, target, pending.Generation, pending: false), true);
+        var pending = shard.Reserve(owner, snapshot.View, id, existing, target);
+        return Reply(await ConfirmAsync(shard, owner, pending, snapshot, request, ct).ConfigureAwait(false), true);
+    }
+
+    private async ValueTask<StartupActorAffinityRecord> ConfirmAsync(
+        AffinityShard shard,
+        NodeReference owner,
+        StartupActorAffinityRecord pending,
+        ClusterMembershipSnapshot snapshot,
+        AffinityRequest request,
+        CancellationToken ct)
+    {
+        var id = pending.AffinityId;
+        var retained = await RetainAsync(id, pending.Target, pending.Generation, snapshot, ct).ConfigureAwait(false);
+        if (retained != (pending with { Pending = false }))
+            throw new ActorDirectoryUnavailableException("Startup affinity replica did not confirm this exact generation.");
+
+        var current = membership.Current;
+        if (StartupActorAffinityLayout.GetOwner(StartupActorAffinityLayout.GetShard(id), current) != owner
+            || !current.TryGetMember(pending.Target, out var member) || member?.State != ClusterMemberState.Active)
+            throw new ActorDirectoryUnavailableException("Startup affinity ownership changed during retention.");
+        var confirmed = shard.Confirm(owner, pending);
+        return confirmed;
     }
 
     private async ValueTask EnsureOwnerShardAsync(
@@ -165,14 +162,15 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
                     var existing = recovered.FirstOrDefault(value => value.AffinityId == row.AffinityId);
                     if (existing is not null && existing.Generation == row.Generation && existing.Target != row.Target)
                         throw new ActorDirectoryUnavailableException($"Conflicting Startup affinity generation for '{row.AffinityId.Value}'.");
-                    if (existing is null || row.Generation > existing.Generation)
+                    if (existing is null || row.Generation > existing.Generation
+                        || row.Generation == existing.Generation && existing.Pending && !row.Pending)
                     {
                         if (existing is not null) recovered.Remove(existing);
                         recovered.Add(row);
                     }
                 }
             }
-            var current = membership!.Current;
+            var current = membership.Current;
             if (StartupActorAffinityLayout.GetOwner(shardId, current) != owner || current.View.Value > snapshot.View.Value + 1)
                 throw new ActorDirectoryUnavailableException("Startup affinity ownership changed during recovery.");
             shard.Activate(owner, current.View, recovered);
@@ -188,9 +186,9 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
         CancellationToken cancellationToken)
     {
         if (member.Reference == authority) return [];
-        if (member.Reference.Node == localNode!.NodeId)
+        if (member.Reference.Node == localNode.NodeId)
             return shards[shardId].HandoffSnapshot(authority, snapshot.View);
-        var client = await clients!.GetClientAsync(
+        var client = await clients.GetClientAsync(
             new RouteLocation(new RouteKey("startup-affinity-owner"), member.Reference, snapshot.View, member.ClusterEndpoint),
             cancellationToken).ConfigureAwait(false);
         var request = Request(ActorId.From($"@startup-affinity-shard/{shardId}"));
@@ -207,12 +205,12 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
         ClusterMembershipSnapshot snapshot,
         CancellationToken cancellationToken)
     {
-        if (member.Reference.Node == localNode!.NodeId)
+        if (member.Reference.Node == localNode.NodeId)
         {
             var local = catalog[shardId];
             return local.FenceAndSnapshot(authority, snapshot.View);
         }
-        var client = await clients!.GetClientAsync(
+        var client = await clients.GetClientAsync(
             new RouteLocation(new RouteKey("startup-affinity-catalog"), member.Reference, snapshot.View, member.ClusterEndpoint),
             cancellationToken).ConfigureAwait(false);
         var request = Request(ActorId.From($"@startup-affinity-shard/{shardId}"));
@@ -222,23 +220,26 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
         return reply.Rows.Select(FromDto).ToArray();
     }
 
-    private async ValueTask RetainAsync(ActorId id, NodeReference target, long generation, ClusterMembershipSnapshot snapshot, CancellationToken ct)
+    private async ValueTask<StartupActorAffinityRecord> RetainAsync(ActorId id, NodeReference target, long generation, ClusterMembershipSnapshot snapshot, CancellationToken ct)
     {
-        if (target.Node == localNode!.NodeId)
+        if (target.Node == localNode.NodeId)
         {
             var localAuthority = StartupActorAffinityLayout.GetOwner(StartupActorAffinityLayout.GetShard(id), snapshot)
                 ?? throw new ActorDirectoryUnavailableException("Startup affinity has no Ready owner.");
             var local = catalog[StartupActorAffinityLayout.GetShard(id)];
-            local.FencedBind(localAuthority, snapshot.View, id, target, generation);
-            return;
+            return local.FencedBind(localAuthority, snapshot.View, id, target, generation);
         }
         var member = snapshot.Members.Single(value => value.Reference == target);
-        var client = await clients!.GetClientAsync(new RouteLocation(new RouteKey("startup-affinity-catalog"), target, snapshot.View, member.ClusterEndpoint), ct).ConfigureAwait(false);
+        var client = await clients.GetClientAsync(new RouteLocation(new RouteKey("startup-affinity-catalog"), target, snapshot.View, member.ClusterEndpoint), ct).ConfigureAwait(false);
         var request = Request(id, target); request.Generation = generation;
         var authority = StartupActorAffinityLayout.GetOwner(StartupActorAffinityLayout.GetShard(id), snapshot)
             ?? throw new ActorDirectoryUnavailableException("Startup affinity has no Ready owner.");
         StampAuthority(request, authority, snapshot.View);
-        await client.CallAsync(RetainRpc, request, ct).ConfigureAwait(false);
+        var reply = await client.CallAsync(RetainRpc, request, ct).ConfigureAwait(false);
+        if (!reply.Applied || !reply.Found || reply.Cluster == Guid.Empty || reply.Incarnation == Guid.Empty
+            || string.IsNullOrWhiteSpace(reply.Node))
+            throw new ActorDirectoryUnavailableException("Startup affinity retention was not confirmed by the requested replica.");
+        return FromReply(id, reply)!;
     }
 
     private static void StampAuthority(AffinityRequest request, NodeReference authority, MembershipViewId view)
@@ -250,15 +251,6 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
     }
 
     private StartupActorAffinityRecord? LocalLookup(ActorId id) => shards[StartupActorAffinityLayout.GetShard(id)].Lookup(id);
-    private StartupActorAffinityRecord LocalBind(ActorId id, NodeReference target, long generation = 1, bool pending = false)
-    {
-        var shard = shards[StartupActorAffinityLayout.GetShard(id)];
-        var existing = shard.Lookup(id);
-        if (existing is not null && existing.Target != target)
-            generation = Math.Max(generation, existing.Generation + 1);
-        return shard.Bind(id, target, generation, pending);
-    }
-
     internal static void Bind(RpcServiceRegistry registry, StartupActorAffinityDirectory directory)
     {
         var service = registry.RegisterSingleton(ClusterProtocol.ServiceId, directory, serviceName: "StartupAffinity");
@@ -380,34 +372,33 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
             }
         }
 
-        public IReadOnlyList<StartupActorAffinityRecord> Snapshot()
-        {
-            lock (gate) return records.Values.ToArray();
-        }
-
         public StartupActorAffinityRecord? Lookup(ActorId id)
         {
             lock (gate) return records.GetValueOrDefault(id);
         }
 
-        public StartupActorAffinityRecord Bind(ActorId id, NodeReference target, long generation, bool pending = false)
-        {
-            lock (gate) return BindUnderLock(id, target, generation, pending);
-        }
-
-        public StartupActorAffinityRecord ReplacePendingTarget(
-            ActorId id,
-            NodeReference expectedTarget,
-            NodeReference replacement)
+        public StartupActorAffinityRecord Reserve(
+            NodeReference owner, MembershipViewId view, ActorId id,
+            StartupActorAffinityRecord? observed, NodeReference target)
         {
             lock (gate)
             {
-                if (!records.TryGetValue(id, out var existing)
-                    || !existing.Pending
-                    || existing.Target != expectedTarget)
-                    throw new ActorDirectoryUnavailableException(
-                        $"Startup affinity Pending generation changed for '{id.Value}'.");
-                return BindUnderLock(id, replacement, checked(existing.Generation + 1), pending: true);
+                if (authority != owner || authorityView != view || records.GetValueOrDefault(id) != observed)
+                    throw new ActorDirectoryUnavailableException("Startup affinity changed before reservation.");
+                return BindUnderLock(id, target, checked((observed?.Generation ?? 0) + 1), pending: true);
+            }
+        }
+
+        public StartupActorAffinityRecord Confirm(NodeReference owner, StartupActorAffinityRecord pending)
+        {
+            lock (gate)
+            {
+                // The reply cannot reserve a newer generation or change its target.
+                // Concurrent confirmation of the same reservation is idempotent.
+                var current = records.GetValueOrDefault(pending.AffinityId);
+                if (authority != owner || current?.Generation != pending.Generation || current.Target != pending.Target)
+                    throw new ActorDirectoryUnavailableException("Startup affinity changed before confirmation.");
+                return BindUnderLock(pending.AffinityId, pending.Target, pending.Generation, pending: false);
             }
         }
 
@@ -429,20 +420,6 @@ internal sealed class StartupActorAffinityDirectory : IStartupActorAffinityDirec
             var record = new StartupActorAffinityRecord(id, target, generation, pending);
             records[id] = record;
             return record;
-        }
-
-        public void Restore(StartupActorAffinityRecord record)
-        {
-            lock (gate)
-            {
-                if (!records.ContainsKey(record.AffinityId) && records.Count >= MaximumRowsPerShard)
-                    throw new StartupActorSelectionException(typeof(IActor), "Startup Actor affinity shard capacity is exhausted during recovery.");
-                if (records.TryGetValue(record.AffinityId, out var existing)
-                    && existing.Generation == record.Generation && existing.Target != record.Target)
-                    throw new ActorDirectoryUnavailableException($"Conflicting Startup affinity generation for '{record.AffinityId.Value}'.");
-                if (existing is null || existing.Generation < record.Generation)
-                    records[record.AffinityId] = record;
-            }
         }
     }
 }
