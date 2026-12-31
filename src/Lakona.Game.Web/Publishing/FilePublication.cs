@@ -24,5 +24,102 @@ internal sealed record FileChange(string Path, byte[]? Original, byte[] Updated)
 
 internal static class FilePublication
 {
+    private const string Recovery = "recover.txt";
+
     internal static string NewStage(string root) => Path.Combine(root, $".client-add-{Guid.NewGuid():N}");
+
+    internal static void CheckRecovery(string root)
+    {
+        foreach (var directory in Directory.EnumerateDirectories(root, ".client-add-*"))
+        {
+            var journal = Path.Combine(directory, Recovery);
+            if (!File.Exists(journal)) continue;
+            throw new IOException($"An interrupted update needs review. Check {journal} before continuing.");
+        }
+    }
+
+    internal static string? Publish(string root, string stage, IReadOnlyList<FileChange> changes,
+        Action validate, CancellationToken token, string? destination = null, Action? handoff = null)
+    {
+        var journal = Path.Combine(stage, Recovery);
+        string Staged(int index) => Path.Combine(stage, $"change-{index}");
+        for (var i = 0; i < changes.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            File.WriteAllBytes(Staged(i), changes[i].Updated);
+        }
+        using var gate = new FileStream(Path.Combine(root, ".client-add.lock"), FileMode.CreateNew, FileAccess.Write,
+            FileShare.None, 1, FileOptions.DeleteOnClose);
+        CheckRecovery(root);
+        validate();
+        var installed = new Stack<(FileChange File, string Staged)>();
+        try
+        {
+            for (var i = 0; i < changes.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var item = changes[i];
+                var file = Staged(i);
+                var backup = file + ".bak";
+                File.AppendAllText(journal, $"{(item.Original == null ? "new" : backup)} -> {item.Path}\n");
+                if (item.Original == null) File.Move(file, item.Path);
+                else File.Replace(file, item.Path, backup);
+                installed.Push((item, file));
+                // The bytes actually displaced are decisive, even after a successful preflight.
+                if (item.Original != null && !FileChange.Matches(backup, item.Original))
+                    throw new IOException($"Concurrent save detected at {item.Path}.");
+            }
+            foreach (var change in changes)
+                if (!FileChange.Matches(change.Path, change.Updated))
+                    throw new IOException($"Concurrent save detected at {change.Path}.");
+            token.ThrowIfCancellationRequested();
+            if (handoff != null)
+            {
+                handoff();
+            }
+        }
+        catch (Exception failure)
+        {
+            var errors = new List<Exception> { failure };
+            while (installed.TryPop(out var item))
+            {
+                try { RollBack(item.File, item.Staged); }
+                catch (Exception error) { errors.Add(error); }
+            }
+            if (errors.Count != 1)
+                throw new IOException($"Review recovery files in {stage}", new AggregateException(errors));
+            File.Delete(journal);
+            throw;
+        }
+        File.Delete(journal);
+        return null;
+    }
+
+    private static void RollBack(FileChange item, string staged)
+    {
+        // Never move over a fresh save. If we lose a race, the journal and
+        // both versions stay in the private directory for manual recovery.
+        var displaced = staged + ".rollback";
+        File.Move(item.Path, displaced);
+        if (!FileChange.Matches(displaced, item.Updated))
+        {
+            File.Move(displaced, item.Path);
+            throw new IOException($"Concurrent edit retained at {item.Path}.");
+        }
+        if (item.Original != null) File.Move(staged + ".bak", item.Path);
+    }
+
+    internal static string? Cleanup(string stage)
+    {
+        try
+        {
+            if (Directory.Exists(stage) && !File.Exists(Path.Combine(stage, Recovery)))
+                Directory.Delete(stage, recursive: true);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"Clean up temporary files in {stage}. {ex.Message}";
+        }
+    }
 }

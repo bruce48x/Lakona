@@ -11,6 +11,42 @@ public sealed class ClientFileTransactionTests : IDisposable
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private string Stage() => Directory.CreateDirectory(FilePublication.NewStage(root)).FullName;
 
+    [Fact]
+    public void PublicationVerifiesWhatWasActuallyReplacedAndRevertsEarlierFiles()
+    {
+        var a = Path.Combine(root, "a");
+        var b = Path.Combine(root, "b");
+        File.WriteAllText(a, "first");
+        File.WriteAllText(b, "second");
+        FileChange[] changes = [new(a, "first"u8.ToArray(), [1]), new(b, "second"u8.ToArray(), [2])];
+        Assert.Throws<IOException>(() => FilePublication.Publish(root, Stage(), changes, () =>
+        {
+            foreach (var file in changes) file.VerifyOriginal();
+            File.WriteAllText(b, "edited during publication");
+        }, Token));
+        Assert.Equal("first", File.ReadAllText(a));
+        Assert.Equal("edited during publication", File.ReadAllText(b));
+        FilePublication.CheckRecovery(root);
+    }
+
+    [Fact]
+    public void RollbackKeepsLaterUserSaveAndBackupAndBlocksUncertainRecovery()
+    {
+        var a = Path.Combine(root, "a");
+        File.WriteAllText(a, "prior");
+        var stage = Stage();
+        var error = Assert.Throws<IOException>(() => FilePublication.Publish(root, stage,
+            [new(a, "prior"u8.ToArray(), [1])], () => { }, Token, "destination", () =>
+            {
+                File.WriteAllText(a, "late save");
+                throw new IOException("failure after file publication");
+            }));
+        Assert.Contains(stage, error.Message);
+        Assert.Equal("late save", File.ReadAllText(a));
+        Assert.Equal("prior", File.ReadAllText(Path.Combine(stage, "change-0.bak")));
+        Assert.Throws<IOException>(() => FilePublication.CheckRecovery(root));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

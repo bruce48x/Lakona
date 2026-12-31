@@ -9,11 +9,8 @@ internal sealed class ClientFileTransaction(string root)
     internal Dictionary<string, string> Changes { get; } = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     private readonly Dictionary<string, ProjectTextFile> originals = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-    internal void CheckRecovery()
-    {
-        if (Directory.EnumerateDirectories(root, ".client-add-*").Any(dir => File.Exists(Path.Combine(dir, "recover.txt"))))
-            throw new IOException("An interrupted update needs review. Check .client-add-*/recover.txt before continuing.");
-    }
+
+    internal void CheckRecovery() => FilePublication.CheckRecovery(root);
 
     internal string? Read(string path, long limit = 1024 * 1024)
     {
@@ -56,49 +53,15 @@ internal sealed class ClientFileTransaction(string root)
 
     internal byte[] Encode(string path, string text) => originals[path].Encode(path, text);
 
-    internal void Publish(string stage, CancellationToken token, string? clientPath = null)
+    internal string? Publish(string stage, CancellationToken token, string? destination = null, Action? handoff = null)
     {
-        using var gate = new FileStream(Path.Combine(root, ".client-add.lock"), FileMode.CreateNew, FileAccess.Write,
-            FileShare.None, 1, FileOptions.DeleteOnClose);
-        CheckRecovery();
-        Validate();
-        var written = new Stack<(string Path, string? Backup)>();
-        var journal = Path.Combine(stage, "recover.txt");
-        try
+        var changes = Changes.Select(pair =>
         {
-            foreach (var (path, content) in Changes)
-            {
-                token.ThrowIfCancellationRequested();
-                var file = Path.Combine(stage, $"change-{written.Count}");
-                File.WriteAllBytes(file, Encode(path, content));
-                var backup = Inputs[path] == null ? null : file + ".bak";
-                File.AppendAllText(journal, $"{backup ?? "new"} -> {path}\n");
-                if (backup != null) File.Replace(file, path, backup);
-                else File.Move(file, path);
-                written.Push((path, backup));
-            }
-            token.ThrowIfCancellationRequested();
-            if (clientPath != null) Directory.Move(Path.Combine(stage, "Client"), clientPath);
-        }
-        catch (Exception failure)
-        {
-            try
-            {
-                while (written.TryPop(out var item))
-                {
-                    if (File.ReadAllText(item.Path) != Changes[item.Path])
-                        throw new IOException($"Concurrent change at {item.Path}");
-                    if (item.Backup == null) File.Delete(item.Path);
-                    else File.Move(item.Backup, item.Path, overwrite: true);
-                }
-                File.Delete(journal);
-            }
-            catch (Exception rollback)
-            {
-                throw new IOException($"Review recovery files in {stage}", new AggregateException(failure, rollback));
-            }
-            throw;
-        }
-        File.Delete(journal);
+            var original = originals[pair.Key];
+            return new FileChange(pair.Key, original.Bytes, original.Encode(pair.Key, pair.Value));
+        }).ToArray();
+        if (destination != null)
+            handoff ??= () => Directory.Move(Path.Combine(stage, "Client"), destination);
+        return FilePublication.Publish(root, stage, changes, Validate, token, destination, handoff);
     }
 }
