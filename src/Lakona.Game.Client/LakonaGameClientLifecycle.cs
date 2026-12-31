@@ -227,12 +227,24 @@ namespace Lakona.Game.Client
                     }
                     recovery?.StopDeadline();
                 }
-                catch
+                catch (Exception failure)
                 {
                     lock (_stateGate)
                     {
                         candidate = false;
                         candidateRecovery = null;
+                    }
+                    if (recovery is not null && failure is GameSessionRecoveryRejectedException rejection)
+                    {
+                        // A rejected candidate cannot be retried. Commit the outcome before
+                        // disposal can time out, fail, or race the recovery deadline.
+                        try { FailRecovery(recovery, rejection, () => _core.ApplyRejection(rejection)); }
+                        finally
+                        {
+                            try { await client.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
+                            catch (Exception error) { _connectionLogger.LogError(error, "Rejected game connection cleanup failed."); }
+                        }
+                        return;
                     }
                     await client.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
                     throw;
@@ -294,8 +306,7 @@ namespace Lakona.Game.Client
         {
             if (reply?.Status == GameHeartbeatStatus.StateRefreshRequired)
             {
-                HandleReceiptFailure(source, static () => false,
-                    new GameSessionRecoveryRejectedException(GameSessionRecoveryStatus.StateRefreshRequired, reply.Message));
+                HandleReceiptFailure(source, static () => false, GameSessionRecoveryRejectedException.FromHeartbeat(reply)!);
                 return;
             }
             lock (_stateGate)
@@ -322,7 +333,7 @@ namespace Lakona.Game.Client
                 if (!CanApplyFrameworkNotification(source, isCandidate)) return;
                 if (error is ReliablePushCursorSaveException saveError && !_core.TryMarkCursorSaveFailed(saveError)) return;
                 if (error is GameSessionRecoveryRejectedException rejection)
-                    _core.ApplyRecoveryRejection(new GameSessionRecoveryHandshakeResult { Status = rejection.Status, Reason = rejection.Message });
+                    _core.ApplyRejection(rejection);
                 _receiptFailure = error;
                 _apiReady = false;
                 _dispatcher.ClearCurrent(source);
@@ -437,11 +448,7 @@ namespace Lakona.Game.Client
                 }
                 catch (GameSessionRecoveryRejectedException rejection)
                 {
-                    FailRecovery(recovery, rejection, () => _core.ApplyRecoveryRejection(new GameSessionRecoveryHandshakeResult
-                    {
-                        Status = rejection.Status,
-                        Reason = rejection.Message
-                    }));
+                    FailRecovery(recovery, rejection, () => _core.ApplyRejection(rejection));
                     return;
                 }
                 catch

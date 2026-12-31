@@ -632,8 +632,21 @@ disconnect notification count as one failure. If the replacement fails while
 the previous recovery is finishing cleanup, its recovery waits for that cleanup
 and then runs; the new failure is not discarded. Results from a retired heartbeat
 cannot change the replacement connection's state, and cancellation during
-shutdown does not start recovery. Explicit `StateLost` or `Terminated` heartbeat
-replies keep their session meaning rather than starting another connection.
+shutdown does not start recovery.
+
+Explicit `StateLost`, `Terminated` and `StateRefreshRequired` decisions end the
+current recovery attempt at either the handshake or the immediate heartbeat.
+The client preserves the server's reason, reports one disconnection, and
+never publishes or retries the rejected connection. A delayed or failed
+candidate cleanup cannot replace that outcome. A transport failure while
+waiting for the heartbeat remains retryable within the recovery window.
+On an already published connection, a periodic `StateLost` or `Terminated`
+reply ends the session and leaves the connection available for a new login.
+
+For a rolling upgrade deploy Game.Client 0.7.3 or later before Game.Server
+0.61.1. Older clients can retry explicit confirmation rejections. Older
+servers can accept a stale session claim as an anonymous keepalive. Both
+updates use the existing heartbeat payload and status codes.
 
 ```mermaid
 sequenceDiagram
@@ -651,8 +664,10 @@ sequenceDiagram
         E->>S: Commit replacement binding with replay hold if reliable
         E-->>C: Recovery handshake accepted
         C->>E: Immediate heartbeat confirms the session
-        E->>O: Recheck coverage under the delivery lock
-        alt Complete suffix available
+        alt Binding lost or session terminated
+            E-->>C: StateLost or Terminated
+        else Complete suffix available
+            E->>O: Recheck coverage under the delivery lock
             O-->>C: Send missing notifications in order
             O->>S: Open live delivery for this binding
             E-->>C: Heartbeat OK

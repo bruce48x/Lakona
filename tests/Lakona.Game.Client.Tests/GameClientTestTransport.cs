@@ -44,6 +44,7 @@ internal sealed class GameClientTestTransport : ITransport, IRpcScheduledTranspo
     public TimeSpan HeartbeatTimeout { get; init; } = TimeSpan.FromHours(2);
     public TimeSpan ResumeWindow { get; init; } = TimeSpan.FromSeconds(60);
     public GameHeartbeatStatus HeartbeatReplyStatus { get; set; } = GameHeartbeatStatus.Ok;
+    public string? HeartbeatReplyMessage { get; init; }
     public int BusinessRequestCount => Volatile.Read(ref _businessRequestCount);
     public CancellationToken ReceiveCancellation { get; private set; }
     public GameSessionRecoveryStatus RecoveryStatus { get; init; } = GameSessionRecoveryStatus.Resumed;
@@ -111,7 +112,11 @@ internal sealed class GameClientTestTransport : ITransport, IRpcScheduledTranspo
             }
             if (HeartbeatRelease is not null) await HeartbeatRelease.Task.WaitAsync(ct);
             heartbeatStatus = HeartbeatReplyStatus;
-            payload = LakonaInternalCodec.EncodeGameHeartbeatReply(new GameHeartbeatReply { Status = heartbeatStatus.Value });
+            payload = LakonaInternalCodec.EncodeGameHeartbeatReply(new GameHeartbeatReply
+            {
+                Status = heartbeatStatus.Value,
+                Message = HeartbeatReplyMessage
+            });
         }
         else if (request.ServiceId == GameSessionEstablishedRpcIds.ServiceId && request.MethodId == GameSessionEstablishedRpcIds.AckMethodId)
         {

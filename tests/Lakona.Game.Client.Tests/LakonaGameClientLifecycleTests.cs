@@ -518,11 +518,16 @@ public sealed class LakonaGameClientLifecycleTests
         Assert.Equal(1, transport.DisposeCount);
     }
 
-    [Fact]
-    public async Task Failed_recovery_candidate_is_released_before_retry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_recovery_candidate_is_released_before_retry(bool duringConfirmation)
     {
+        var ct = TestContext.Current.CancellationToken;
         var first = new GameClientTestTransport();
-        var failed = new GameClientTestTransport { ConnectError = new IOException("retry") };
+        var failed = duringConfirmation
+            ? new GameClientTestTransport { SuppressHeartbeatReplies = true }
+            : new GameClientTestTransport { ConnectError = new IOException("retry") };
         var replacement = new GameClientTestTransport();
         var transports = new Queue<GameClientTestTransport>([first, failed, replacement]);
         var scheduler = new ControlledRecoveryScheduler();
@@ -532,6 +537,11 @@ public sealed class LakonaGameClientLifecycleTests
         first.Disconnect();
         await scheduler.Waiting.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         scheduler.Step();
+        if (duringConfirmation)
+        {
+            await failed.HeartbeatSuppressed.Task.WaitAsync(Deadline, ct);
+            failed.Disconnect();
+        }
         await failed.Disposed.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         AssertState(client, LakonaGameConnectionState.Reconnecting);
         scheduler.Step();
@@ -564,6 +574,64 @@ public sealed class LakonaGameClientLifecycleTests
         Assert.Equal(2, attempts);
         AssertState(client, LakonaGameConnectionState.Disconnected);
         Assert.Throws<InvalidOperationException>(client.EnsureApiReady);
+    }
+
+    [Theory]
+    [InlineData(GameHeartbeatStatus.StateLost, GameSessionRecoveryStatus.StateLost, ClientSessionPhase.StateLost)]
+    [InlineData(GameHeartbeatStatus.Terminated, GameSessionRecoveryStatus.Terminated, ClientSessionPhase.Terminated)]
+    [InlineData(GameHeartbeatStatus.StateRefreshRequired, GameSessionRecoveryStatus.StateRefreshRequired, ClientSessionPhase.RefreshRequired)]
+    public async Task Confirmation_rejection_survives_slow_failing_cleanup_without_another_attempt(
+        GameHeartbeatStatus status, GameSessionRecoveryStatus expected, ClientSessionPhase phase)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var first = new GameClientTestTransport();
+        var release = GameClientTestTransport.Signal();
+        var second = new GameClientTestTransport
+        {
+            HeartbeatReplyStatus = status,
+            HeartbeatReplyMessage = "server decision",
+            DisposeRelease = release,
+            DisposeError = new IOException("candidate cleanup failed")
+        };
+        var neverUsed = new GameClientTestTransport();
+        var transports = new Queue<GameClientTestTransport>([first, second, neverUsed]);
+        var scheduler = new ControlledRecoveryScheduler();
+        await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(
+            () => transports.Dequeue(), new IntegerSerializer()) { RecoveryScheduler = scheduler });
+        var terminal = Channel.CreateUnbounded<Exception?>();
+        client.Disconnected += error => terminal.Writer.TryWrite(error);
+        await client.ConnectAsync(ct);
+        first.EstablishSession();
+        await first.EstablishedAcknowledged.Task.WaitAsync(Deadline, ct);
+        try
+        {
+            first.Disconnect();
+            await scheduler.Waiting.Task.WaitAsync(Deadline, ct);
+            scheduler.Step();
+            await second.Disposed.Task.WaitAsync(Deadline, ct);
+            Assert.True(second.HeartbeatEntered.Task.IsCompleted);
+            scheduler.Now += first.ResumeWindow;
+            var rejection = Assert.IsType<GameSessionRecoveryRejectedException>(
+                await terminal.Reader.ReadAsync(ct).AsTask().WaitAsync(Deadline, ct));
+            Assert.Equal(expected, rejection.Status);
+            Assert.Equal("server decision", rejection.Message);
+            Assert.Equal(phase, client.Snapshot.Phase);
+            if (status == GameHeartbeatStatus.Terminated)
+            {
+                Assert.Equal(SessionTerminationReason.Policy, client.Snapshot.Termination?.Reason);
+                Assert.Equal("server decision", client.Snapshot.Termination?.Message);
+            }
+            AssertState(client, LakonaGameConnectionState.Disconnected);
+            Assert.Throws<InvalidOperationException>(client.EnsureApiReady);
+        }
+        finally { release.TrySetResult(); }
+        await first.Disposed.Task.WaitAsync(Deadline, ct);
+        await client.DisposeAsync();
+        Assert.False(terminal.Reader.TryRead(out _));
+        Assert.Same(neverUsed, Assert.Single(transports));
+        Assert.Equal(1, scheduler.DelayCount);
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, second.DisposeCount);
     }
 
     [Theory]

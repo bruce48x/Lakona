@@ -130,14 +130,22 @@ namespace Lakona.Game.Client
         public void ApplyRecoveryRejection(GameSessionRecoveryHandshakeResult recovery)
         {
             if (recovery == null) throw new ArgumentNullException(nameof(recovery));
-            switch (recovery.Status)
+            ApplyRejection(recovery.Status, recovery.Reason, SessionTerminationReason.Application);
+        }
+
+        internal void ApplyRejection(GameSessionRecoveryRejectedException rejection) =>
+            ApplyRejection(rejection.Status, rejection.Reason, rejection.TerminationReason);
+
+        private void ApplyRejection(GameSessionRecoveryStatus status, string? reason, SessionTerminationReason terminationReason)
+        {
+            switch (status)
             {
                 case GameSessionRecoveryStatus.StateRefreshRequired:
                     _sessions.MarkRefreshRequired();
                     break;
                 case GameSessionRecoveryStatus.Terminated:
                     _sessions.ApplySessionTerminationNotice(
-                        new SessionTerminationNotice(SessionTerminationReason.Application, recovery.Reason));
+                        new SessionTerminationNotice(terminationReason, reason));
                     break;
                 default:
                     _sessions.MarkStateLost();
@@ -197,21 +205,8 @@ namespace Lakona.Game.Client
 
         internal void ApplyHeartbeatReply(GameHeartbeatReply reply)
         {
-            switch (reply.Status)
-            {
-                case GameHeartbeatStatus.Ok:
-                    return;
-                case GameHeartbeatStatus.StateRefreshRequired:
-                    _sessions.MarkRefreshRequired();
-                    return;
-                case GameHeartbeatStatus.StateLost:
-                    MarkStateLost();
-                    return;
-                case GameHeartbeatStatus.Terminated:
-                    ApplySessionTerminationNotice(
-                        new SessionTerminationNotice(SessionTerminationReason.Policy, reply.Message));
-                    return;
-            }
+            if (GameSessionRecoveryRejectedException.FromHeartbeat(reply) is { } rejection)
+                ApplyRejection(rejection);
         }
 
         public async ValueTask CompleteRecoveryAsync(RpcClientRuntime rpcClient, CancellationToken cancellationToken = default)
@@ -222,10 +217,8 @@ namespace Lakona.Game.Client
             using var payload = await rpcClient.CallRawAsync(GameHeartbeatRpcIds.ServiceId,
                 GameHeartbeatRpcIds.HeartbeatMethodId, request, deadline.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
             var reply = LakonaInternalCodec.DecodeGameHeartbeatReply(payload.Memory);
-            if (reply.Status == GameHeartbeatStatus.StateRefreshRequired)
-                throw new GameSessionRecoveryRejectedException(GameSessionRecoveryStatus.StateRefreshRequired, reply.Message);
-            if (reply.Status != GameHeartbeatStatus.Ok)
-                throw new InvalidOperationException(reply.Message ?? "Session recovery heartbeat failed.");
+            if (GameSessionRecoveryRejectedException.FromHeartbeat(reply) is { } rejection)
+                throw rejection;
         }
 
         private void ApplyHeartbeatPolicy(GameHeartbeatHandshakeSettings heartbeat)
