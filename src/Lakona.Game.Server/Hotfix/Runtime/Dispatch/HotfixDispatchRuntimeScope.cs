@@ -45,30 +45,37 @@ internal sealed class HotfixDispatchRuntimeScope : IDisposable
         return null;
     }
 
-    internal static HotfixDispatchRuntimeScope? TryEnter(HotfixRuntimeSnapshotLease lease)
+    // Resolve the candidate's dependencies before any participant can reserve
+    // resources. Entering the prepared scope later performs no service lookups.
+    internal readonly struct Binding
     {
-        ArgumentNullException.ThrowIfNull(lease);
+        private readonly HotfixRuntimeSnapshot snapshot;
+        private readonly ILakonaTimerBackend? timerBackend;
 
-        if (lease.Snapshot.DispatchTable is null)
+        internal Binding(HotfixRuntimeSnapshot snapshot)
         {
-            return null;
+            this.snapshot = snapshot;
+            timerBackend = snapshot.DispatchTable is null
+                ? null
+                : snapshot.Services.GetService<ILakonaTimerBackend>();
         }
 
-        var timerBackend = lease.Snapshot.Services.GetService<ILakonaTimerBackend>();
-        return new HotfixDispatchRuntimeScope(lease, timerBackend);
+        internal HotfixRuntimeSnapshotLease AcquireLease() =>
+            snapshot.TryAcquireLease(parent: null, this) ?? throw new ObjectDisposedException(nameof(HotfixRuntimeSnapshot));
+
+        internal HotfixDispatchRuntimeScope? Enter(HotfixRuntimeSnapshotLease lease)
+        {
+            if (!ReferenceEquals(snapshot, lease.Snapshot))
+                throw new InvalidOperationException("A prepared dispatch scope belongs to a different generation.");
+            return snapshot.DispatchTable is null ? null : new HotfixDispatchRuntimeScope(lease, timerBackend);
+        }
     }
 
     internal static HotfixDispatchRuntimeScope Enter(HotfixRuntimeSnapshotLease lease)
     {
         ArgumentNullException.ThrowIfNull(lease);
-
-        if (lease.Snapshot.DispatchTable is null)
-        {
-            throw new InvalidOperationException("A hotfix dispatch runtime scope requires a dispatch table.");
-        }
-
-        var timerBackend = lease.Snapshot.Services.GetService<ILakonaTimerBackend>();
-        return new HotfixDispatchRuntimeScope(lease, timerBackend);
+        return new Binding(lease.Snapshot).Enter(lease)
+            ?? throw new InvalidOperationException("A hotfix dispatch runtime scope requires a dispatch table.");
     }
 
     internal static IDisposable? EnterTimerScope()

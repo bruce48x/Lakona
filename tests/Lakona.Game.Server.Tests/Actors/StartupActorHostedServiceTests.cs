@@ -5,6 +5,9 @@ using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Hosting;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Abstractions;
+using Lakona.Game.Server.Hotfix.Dispatch;
+using Lakona.Game.Server.Hotfix.Loading;
+using Lakona.Game.Server.Hotfix.Timers;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -132,6 +135,102 @@ public sealed class StartupActorHostedServiceTests
             Assert.True(refresher.WasMarkedUnavailable);
             Assert.Empty(provider.GetRequiredService<StartupActorDescriptorCatalog>().Snapshot());
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_candidate_cannot_strand_the_started_publication_gate(bool cancel)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var provider = CreateProvider(["matchmaking"]);
+        var hosted = provider.GetRequiredService<StartupActorHostedService>();
+        await hosted.StartAsync(token);
+        var failing = new RejectingParticipant(cancel);
+        await using var manager = new HotfixManager(
+            new CurrentDirectoryHotfixAssemblySource(Path.GetTempPath(), "unused.dll"),
+            participants: [new StartupActorPublicationParticipant(hosted), failing]);
+        var services = new CandidateServices();
+        var table = new HotfixDispatchTable(2, []);
+        var candidate = new HotfixRuntimeSnapshot(new HotfixServiceInvoker(table), services,
+            table, services, null, null, "build-2", null, true, null);
+        var publication = manager.PublishCandidateAsync(candidate,
+            new HotfixSnapshot("build-2", null, DateTimeOffset.UtcNow, 2, [], null, null, null), token).AsTask();
+
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publication);
+        else
+        {
+            var result = await publication;
+            Assert.False(result.Succeeded);
+            Assert.Contains("activation failed", result.Diagnostics);
+            Assert.Contains("rollback failed", result.Diagnostics);
+        }
+        Assert.True(failing.RolledBackOnCandidate);
+        Assert.True(failing.Disposed);
+        Assert.Equal(1, services.Resolutions);
+        Assert.Equal(1, services.Disposals);
+        Assert.Throws<ObjectDisposedException>(() => candidate.AcquireLease());
+        var catalog = provider.GetRequiredService<StartupActorDescriptorCatalog>();
+        Assert.Equal("build-1", Assert.Single(catalog.Snapshot()).HotfixVersion);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        await using (var next = await hosted.PrepareAsync(
+            provider.GetRequiredService<IHotfixRuntimeAccessor>().Current, Snapshot("build-3"), deadline.Token))
+        {
+            await next.ActivateAsync(deadline.Token);
+            await next.CommitAsync(deadline.Token);
+        }
+        Assert.Equal("build-3", Assert.Single(catalog.Snapshot()).HotfixVersion);
+        await hosted.StopAsync(deadline.Token);
+        Assert.Empty(catalog.Snapshot());
+    }
+
+    private sealed class CandidateServices : IServiceProvider, IDisposable
+    {
+        public int Resolutions, Disposals;
+        public object? GetService(Type serviceType)
+        {
+            if (serviceType == typeof(ILakonaTimerBackend) && ++Resolutions > 1)
+                throw new InvalidOperationException("Candidate scope cannot be built twice.");
+            return null;
+        }
+
+        public void Dispose() => Disposals++;
+    }
+
+    private sealed class RejectingParticipant(bool cancel)
+        : IHotfixRuntimePublicationParticipant, IHotfixRuntimePublicationTransaction
+    {
+        private HotfixRuntimeSnapshot? prepared;
+        public bool RolledBackOnCandidate, Disposed;
+
+        public ValueTask<IHotfixRuntimePublicationTransaction> PrepareAsync(
+            HotfixRuntimeSnapshot previous, HotfixRuntimeSnapshot candidate, CancellationToken cancellationToken)
+        {
+            Assert.NotSame(candidate, HotfixDispatchRuntimeScope.CurrentSnapshot);
+            prepared = candidate;
+            return ValueTask.FromResult<IHotfixRuntimePublicationTransaction>(this);
+        }
+
+        public ValueTask ActivateAsync(CancellationToken cancellationToken)
+        {
+            Assert.Same(prepared, HotfixDispatchRuntimeScope.CurrentSnapshot);
+            if (cancel) throw new OperationCanceledException(cancellationToken);
+            throw new InvalidOperationException("activation failed");
+        }
+
+        public ValueTask CommitAsync(CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Rejected publication must not commit.");
+
+        public ValueTask RollbackAsync(CancellationToken cancellationToken)
+        {
+            RolledBackOnCandidate = ReferenceEquals(prepared, HotfixDispatchRuntimeScope.CurrentSnapshot);
+            if (!cancel) throw new InvalidOperationException("rollback failed");
+            return default;
+        }
+
+        public ValueTask DisposeAsync() { Disposed = true; return default; }
     }
 
     private static ServiceProvider CreateProvider(

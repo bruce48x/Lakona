@@ -12,10 +12,10 @@ public sealed class HotfixRuntimeSnapshotLease : IRpcServiceInvocationScope
     private readonly IDisposable? _dispatchRuntimeScope;
     private IDisposable? _lifecycleTimerScope;
 
-    internal HotfixRuntimeSnapshotLease(HotfixRuntimeSnapshot snapshot)
+    internal HotfixRuntimeSnapshotLease(HotfixRuntimeSnapshot snapshot, HotfixDispatchRuntimeScope.Binding? binding = null)
     {
         _snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
-        _dispatchRuntimeScope = HotfixDispatchRuntimeScope.TryEnter(this);
+        _dispatchRuntimeScope = (binding ?? new HotfixDispatchRuntimeScope.Binding(snapshot)).Enter(this);
     }
 
     internal HotfixRuntimeSnapshot? ActiveSnapshot => Volatile.Read(ref _snapshot);

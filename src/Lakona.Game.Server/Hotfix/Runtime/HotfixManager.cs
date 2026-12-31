@@ -6,14 +6,11 @@ using Lakona.Game.Server.Hotfix.Loading;
 using Lakona.Game.Server.Hotfix.Scanning;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Options;
 using System.Reflection;
-using Lakona.Game.Server.Hosting;
 
 namespace Lakona.Game.Server.Hotfix;
 
-public sealed class HotfixManager
+public sealed partial class HotfixManager
     : IHotfixManager,
       IHotfixVersionPublisher,
       IHotfixServiceProviderAccessor,
@@ -381,192 +378,11 @@ public sealed class HotfixManager
             [.. result.Diagnostics, .. warnings]);
     }
 
-    private async ValueTask ValidatePublicationCandidateAsync(
-        HotfixRuntimeSnapshot candidate,
-        CancellationToken cancellationToken)
-    {
-        _components.Validate(candidate);
-        _rootServices?.GetService<Sessions.GameSessionLifecycleBindings>()?.Validate(candidate.DispatchTable?.SessionLifecycleIdentities ?? []);
-        var previous = Volatile.Read(ref _publication).Runtime;
-        foreach (var participant in _publicationParticipants)
-        {
-            await participant.ValidateAsync(
-                previous,
-                candidate,
-                cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    internal async ValueTask<HotfixReloadResult> PublishCandidateAsync(
-        HotfixRuntimeSnapshot runtimeSnapshot,
-        HotfixSnapshot snapshot,
-        CancellationToken cancellationToken,
-        string? requestedVersion = null,
-        string? requestedPath = null,
-        IReadOnlyList<string>? dependencyWarnings = null)
-    {
-        ArgumentNullException.ThrowIfNull(runtimeSnapshot);
-        ArgumentNullException.ThrowIfNull(snapshot);
-        var rollbackTimeout = LakonaNodeLifecycle.ValidateShutdownTimeout(
-            _rootServices?.GetService<IOptions<HostOptions>>()?.Value.ShutdownTimeout ?? TimeSpan.FromSeconds(30));
-        var previousPublication = Volatile.Read(ref _publication);
-        var transactions = new List<IHotfixRuntimePublicationTransaction>(_publicationParticipants.Count);
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await ValidatePublicationCandidateAsync(runtimeSnapshot, cancellationToken).ConfigureAwait(false);
-            foreach (var participant in _publicationParticipants)
-            {
-                transactions.Add(await participant.PrepareAsync(
-                    previousPublication.Runtime,
-                    runtimeSnapshot,
-                    cancellationToken).ConfigureAwait(false));
-            }
-
-            using (runtimeSnapshot.AcquireLease())
-            {
-                await _components.StartAsync(runtimeSnapshot, _rootServices, cancellationToken).ConfigureAwait(false);
-                foreach (var transaction in transactions)
-                {
-                    await transaction.ActivateAsync(cancellationToken).ConfigureAwait(false);
-                }
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            var nextPublication = new HotfixPublicationState(
-                snapshot,
-                runtimeSnapshot,
-                runtimeSnapshot.DispatchTable ?? previousPublication.DispatchTable);
-            void Publish()
-            {
-                HotfixDispatch.ReplaceProvider(_dispatchTableProvider);
-                Volatile.Write(ref _publication, nextPublication);
-            }
-            if (_rootServices?.GetService<Sessions.GameSessionLifecycleBindings>() is { } sessionBindings)
-                sessionBindings.Publish(runtimeSnapshot.DispatchTable?.SessionLifecycleIdentities ?? [], Publish);
-            else
-                Publish();
-            _components.Commit();
-        }
-        catch (OperationCanceledException cancellationException)
-        {
-            IReadOnlyList<Exception> rollbackFailures;
-            using (runtimeSnapshot.AcquireLease())
-            {
-                rollbackFailures = await RollbackPublicationTransactionsAsync(transactions).ConfigureAwait(false);
-                rollbackFailures = [.. rollbackFailures, .. await RollbackComponentsAsync(runtimeSnapshot, rollbackTimeout).ConfigureAwait(false)];
-            }
-            var disposalFailures = await DisposePublicationTransactionsAsync(
-                transactions,
-                "cancellation").ConfigureAwait(false);
-            var resourceFailures = await RetireCandidateAsync(runtimeSnapshot).ConfigureAwait(false);
-            var cleanupExceptions = rollbackFailures
-                .Concat(disposalFailures.Select(static failure => failure.Exception))
-                .Concat(resourceFailures)
-                .ToArray();
-            if (cleanupExceptions.Length != 0)
-            {
-                throw new AggregateException(
-                    "Hotfix publication cancellation cleanup failed.",
-                    [cancellationException, .. cleanupExceptions]);
-            }
-            throw;
-        }
-        catch (Exception ex)
-        {
-            IReadOnlyList<Exception> rollbackFailures;
-            using (runtimeSnapshot.AcquireLease())
-            {
-                rollbackFailures = await RollbackPublicationTransactionsAsync(transactions).ConfigureAwait(false);
-                rollbackFailures = [.. rollbackFailures, .. await RollbackComponentsAsync(runtimeSnapshot, rollbackTimeout).ConfigureAwait(false)];
-            }
-            var disposalFailures = await DisposePublicationTransactionsAsync(
-                transactions,
-                "rollback").ConfigureAwait(false);
-            var resourceFailures = await RetireCandidateAsync(runtimeSnapshot).ConfigureAwait(false);
-            var cleanupExceptions = rollbackFailures
-                .Concat(disposalFailures.Select(static failure => failure.Exception))
-                .Concat(resourceFailures)
-                .ToArray();
-            var failure = cleanupExceptions.Length == 0
-                ? ex
-                : new AggregateException("Hotfix publication and cleanup failed.", [ex, .. cleanupExceptions]);
-            return RejectCandidate(
-                failure,
-                requestedVersion ?? snapshot.Version,
-                requestedPath ?? snapshot.SourcePath,
-                [
-                    HotfixDiagnostics.Message(ex),
-                    .. rollbackFailures.Select(static item => HotfixDiagnostics.Message(item)),
-                    .. disposalFailures.Select(static item => item.Diagnostic),
-                    .. resourceFailures.Select(static item => HotfixDiagnostics.Message(item))
-                ],
-                recordAttempt: true);
-        }
-
-        var cleanupFailures = new List<PublicationCleanupFailure>();
-        cleanupFailures.AddRange(await CommitPublicationTransactionsAsync(transactions).ConfigureAwait(false));
-        cleanupFailures.AddRange(await DisposePublicationTransactionsAsync(
-            transactions,
-            "published").ConfigureAwait(false));
-
-        _retirementTasks.RemoveAll(static task => task.IsCompletedSuccessfully);
-        if (!ReferenceEquals(previousPublication.Runtime, HotfixPublicationState.Empty.Runtime))
-        {
-            previousPublication.Runtime.Retire();
-            if (previousPublication.Runtime.RetirementCompletion.IsCompletedSuccessfully)
-            {
-                var failures = await ObserveAndLogRetirementAsync(
-                        previousPublication.Runtime,
-                        "retired",
-                        previousPublication.Snapshot.Version,
-                        previousPublication.Snapshot.SourcePath)
-                    .ConfigureAwait(false);
-                cleanupFailures.AddRange(failures.Select(static failure =>
-                    new PublicationCleanupFailure("published", "retirement", "previous runtime", failure)));
-            }
-            else
-            {
-                // Existing calls may still hold leases. Do not delay publication for their retirement.
-                _retirementTasks.Add(ObserveAndLogRetirementAsync(
-                    previousPublication.Runtime,
-                    "retired",
-                    previousPublication.Snapshot.Version,
-                    previousPublication.Snapshot.SourcePath));
-            }
-        }
-
-        var status = cleanupFailures.Count == 0 && (dependencyWarnings?.Count ?? 0) == 0
-            ? HotfixReloadStatus.Succeeded
-            : HotfixReloadStatus.SucceededWithWarnings;
-        var currentSnapshot = status == HotfixReloadStatus.Succeeded
-            ? snapshot
-            : snapshot.WithReloadStatus(status);
-        if (status == HotfixReloadStatus.SucceededWithWarnings)
-        {
-            var publication = Volatile.Read(ref _publication);
-            Volatile.Write(ref _publication, publication.WithSnapshot(currentSnapshot));
-        }
-
-        return new HotfixReloadResult(
-            status,
-            currentSnapshot,
-            requestedVersion ?? snapshot.Version,
-            requestedPath ?? snapshot.SourcePath,
-            [.. (dependencyWarnings ?? []), .. cleanupFailures.Select(static failure => failure.Diagnostic)]);
-    }
-
     internal async Task BeginStoppingAsync()
     {
         Interlocked.Exchange(ref _stopping, 1);
         await _reloadLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         _reloadLock.Release();
-    }
-
-    private async ValueTask<IReadOnlyList<Exception>> RollbackComponentsAsync(HotfixRuntimeSnapshot runtime, TimeSpan timeout)
-    {
-        using var rollback = new CancellationTokenSource(timeout);
-        return await _components.RollbackAsync(runtime, rollback.Token).ConfigureAwait(false);
     }
 
     public ValueTask DisposeAsync() => StopAsync(CancellationToken.None);
@@ -625,88 +441,6 @@ public sealed class HotfixManager
     public void Dispose()
     {
         DisposeAsync().AsTask().GetAwaiter().GetResult();
-    }
-
-    private async ValueTask<IReadOnlyList<Exception>> RollbackPublicationTransactionsAsync(
-        IReadOnlyList<IHotfixRuntimePublicationTransaction> transactions)
-    {
-        var failures = new List<Exception>();
-        for (var index = transactions.Count - 1; index >= 0; index--)
-        {
-            try
-            {
-                await transactions[index].RollbackAsync(CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                failures.Add(exception);
-                _diagnostics.Rollback(exception);
-            }
-        }
-        return failures;
-    }
-
-    private async ValueTask<IReadOnlyList<PublicationCleanupFailure>> DisposePublicationTransactionsAsync(
-        IReadOnlyList<IHotfixRuntimePublicationTransaction> transactions,
-        string phase)
-    {
-        var failures = new List<PublicationCleanupFailure>();
-        for (var index = transactions.Count - 1; index >= 0; index--)
-        {
-            var transaction = transactions[index];
-            try
-            {
-                await transaction.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                var failure = new PublicationCleanupFailure(
-                    phase,
-                    "disposal",
-                    transaction.GetType().FullName ?? transaction.GetType().Name,
-                    exception);
-                failures.Add(failure);
-                _diagnostics.Disposal(exception, failure.TransactionType, phase);
-            }
-        }
-
-        return failures;
-    }
-
-    private async ValueTask<IReadOnlyList<PublicationCleanupFailure>> CommitPublicationTransactionsAsync(
-        IReadOnlyList<IHotfixRuntimePublicationTransaction> transactions)
-    {
-        var failures = new List<PublicationCleanupFailure>();
-        foreach (var transaction in transactions)
-        {
-            try
-            {
-                await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                var failure = new PublicationCleanupFailure(
-                    "published",
-                    "commit",
-                    transaction.GetType().FullName ?? transaction.GetType().Name,
-                    exception);
-                failures.Add(failure);
-                _diagnostics.Commit(exception, failure.TransactionType);
-            }
-        }
-
-        return failures;
-    }
-
-    private sealed record PublicationCleanupFailure(
-        string Phase,
-        string Operation,
-        string TransactionType,
-        Exception Exception)
-    {
-        public string Diagnostic =>
-            $"Hotfix publication transaction {TransactionType} {Operation} failed during {Phase} cleanup: {HotfixDiagnostics.Message(Exception)}";
     }
 
     private string GetBuildTag()

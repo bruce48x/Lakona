@@ -45,6 +45,14 @@ commits after publication, or rolls back on failure. Transactions are disposed
 after completion. Startup Actors participate through this same transaction
 contract, with their own rollback bookkeeping.
 
+The manager checks the rollback deadline and resolves the candidate dispatch
+scope's timer backend before the first participant reserves resources.
+Preparation keeps its existing caller context. Activation and rollback enter
+the candidate with the same resolved dependencies. If the candidate is already
+closed, rollback cannot run against the serving generation. Transaction
+disposal and candidate retirement still proceed independently. Cancellation
+uses the same cleanup order and preserves failures alongside the cancellation.
+
 ### Upgrading to Game.Server 0.54.0
 
 The unused `IHotfixCandidateRollbackParticipant`,

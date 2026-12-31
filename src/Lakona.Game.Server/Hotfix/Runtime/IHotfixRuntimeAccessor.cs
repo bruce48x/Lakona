@@ -189,7 +189,8 @@ public sealed class HotfixRuntimeSnapshot
     public HotfixRuntimeSnapshotLease AcquireLease() =>
         TryAcquireLease(parent: null) ?? throw new ObjectDisposedException(nameof(HotfixRuntimeSnapshot));
 
-    internal HotfixRuntimeSnapshotLease? TryAcquireLease(HotfixDispatchRuntimeContext? parent)
+    internal HotfixRuntimeSnapshotLease? TryAcquireLease(HotfixDispatchRuntimeContext? parent,
+        HotfixDispatchRuntimeScope.Binding? binding = null)
     {
         while (true)
         {
@@ -217,7 +218,7 @@ public sealed class HotfixRuntimeSnapshot
 
         try
         {
-            return new HotfixRuntimeSnapshotLease(this);
+            return new HotfixRuntimeSnapshotLease(this, binding);
         }
         catch
         {
