@@ -50,7 +50,7 @@ public sealed class LakonaUnityRestorePlan
                 var installed = false;
                 try
                 {
-                    Directory.Move(restored, cache);
+                    StagedDirectory.Move(restored, cache);
                     installed = true;
                     if (files.Changes.Count == 0) files.Validate();
                     else if (!FileChange.Matches(manifest, files.Encode(manifest, expected)))

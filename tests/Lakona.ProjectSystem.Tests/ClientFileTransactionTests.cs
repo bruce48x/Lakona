@@ -122,6 +122,45 @@ public sealed class ClientFileTransactionTests : IDisposable
         Assert.True(File.Exists(Path.Combine(temporary, "previous", "old")));
     }
 
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
+    [Theory(Skip = "Windows directory renames honor child file sharing modes.", SkipUnless = nameof(IsWindows))]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Unity_cache_handoff_retries_only_the_prepared_directory_and_rolls_back_on_timeout(bool release)
+    {
+        var cache = Directory.CreateDirectory(Path.Combine(root, "Assets", "Packages")).FullName;
+        var manifest = Path.Combine(root, "Assets", "packages.config");
+        var temporary = Stage();
+        var restored = Directory.CreateDirectory(Path.Combine(temporary, "Assets", "Packages")).FullName;
+        File.WriteAllText(Path.Combine(cache, "old"), "prior");
+        const string before = "<packages/><!--prior-->";
+        const string after = "<packages/><!--next-->";
+        File.WriteAllText(manifest, before);
+        var plan = new LakonaUnityRestorePlan(root);
+        using var held = File.Open(Path.Combine(restored, "candidate"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        var publication = Task.Run(() => plan.Install(after, temporary, check: false), Token);
+        if (release)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            while (!publication.IsCompleted && !Directory.Exists(Path.Combine(temporary, "previous")))
+                await Task.Delay(10, timeout.Token);
+            held.Dispose();
+            await publication;
+            Assert.Equal(after, File.ReadAllText(manifest));
+            Assert.True(File.Exists(Path.Combine(cache, "candidate")));
+            Assert.Equal("prior", File.ReadAllText(Path.Combine(temporary, "previous", "old")));
+        }
+        else
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => publication);
+            Assert.Equal(before, File.ReadAllText(manifest));
+            Assert.Equal("prior", File.ReadAllText(Path.Combine(cache, "old")));
+            Assert.True(File.Exists(Path.Combine(restored, "candidate")));
+        }
+    }
+
     [Fact]
     public void UnityCacheFailureRestoresOriginalManifestAndPackageDirectory()
     {

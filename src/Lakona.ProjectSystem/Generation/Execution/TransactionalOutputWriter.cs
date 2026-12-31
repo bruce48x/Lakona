@@ -73,7 +73,7 @@ internal sealed class TransactionalOutputWriter
                 if (targetExisted)
                     Directory.Delete(targetRoot, recursive: false);
 
-                await MoveStagingDirectoryAsync(stagingRootFullPath, targetRoot, cancellationToken).ConfigureAwait(false);
+                await StagedDirectory.MoveAsync(stagingRootFullPath, targetRoot, cancellationToken).ConfigureAwait(false);
             }
             catch (IOException error)
             {
@@ -97,26 +97,6 @@ internal sealed class TransactionalOutputWriter
             }
 
             throw;
-        }
-    }
-
-    private static async Task MoveStagingDirectoryAsync(string stagingRoot, string targetRoot, CancellationToken cancellationToken)
-    {
-        const int maxRetries = 10;
-        for (var retry = 0; ; retry++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                Directory.Move(stagingRoot, targetRoot);
-                return;
-            }
-            catch (IOException error) when (OperatingSystem.IsWindows() && retry < maxRetries &&
-                (error.HResult & 0xffff) is 5 or 32 or 33 && !Path.Exists(targetRoot))
-            {
-                // An open child file can deny the rename. Retry the same completed staging directory.
-                await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
-            }
         }
     }
 
