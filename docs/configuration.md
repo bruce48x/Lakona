@@ -258,6 +258,13 @@ routes on separate listeners. Each `Lakona:Http:Listeners[]` entry has
 its own ID, bind address, request limits, and generated HTTP service
 contracts. HTTP listeners leave `Lakona:Endpoints[]` unchanged.
 
+Choose a unique `Id` per listener, a `Host` (IP address, `localhost`, or
+wildcard), and a `Port` from 1 to 65535. List at least one service and
+avoid duplicate names. Both limits must be positive. `MaximumBodyBytes`
+defaults to `1048576` (1 MiB) and `RequestTimeoutSeconds` to `30`.
+The [HTTP host](http.md#admission-and-failure-mapping) checks the body
+limit even when the caller omits `Content-Length`.
+
 For example, expose internal operations and public payment notifications
 on different sockets.
 
