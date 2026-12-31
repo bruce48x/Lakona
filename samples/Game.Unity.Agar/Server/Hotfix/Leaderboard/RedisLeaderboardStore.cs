@@ -54,26 +54,6 @@ public sealed class RedisLeaderboardStore(RedisLeaderboardState state, IConfigur
             await connection.CloseAsync(allowCommandsToComplete: true).ConfigureAwait(false);
         // The stable state owns final disposal, after all component Stop hooks.
     }
-    public async ValueTask<string?> GetCurrentPeriodAsync(
-        CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var value = await Database
-            .StringGetAsync(CurrentPeriodKey())
-            .ConfigureAwait(false);
-        return value.HasValue ? value.ToString() : null;
-    }
-
-    public async ValueTask SetCurrentPeriodAsync(
-        string periodStartLocalDate,
-        CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        ValidatePeriod(periodStartLocalDate);
-        _ = await Database
-            .StringSetAsync(CurrentPeriodKey(), periodStartLocalDate)
-            .ConfigureAwait(false);
-    }
 
     public async ValueTask<IReadOnlyList<LeaderboardPlayerState>> LoadPlayersAsync(
         string periodStartLocalDate,
@@ -127,11 +107,11 @@ public sealed class RedisLeaderboardStore(RedisLeaderboardState state, IConfigur
         }
 
         var transaction = Database.CreateTransaction();
-        _ = transaction.SortedSetAddAsync(
+        var score = transaction.SortedSetAddAsync(
             ScoresKey(periodStartLocalDate),
             player.PlayerId,
             Math.Max(0, player.VictoryPoints));
-        _ = transaction.HashSetAsync(
+        var wins = transaction.HashSetAsync(
             WinsKey(periodStartLocalDate),
             player.PlayerId,
             Math.Max(0, player.WinCount));
@@ -143,15 +123,14 @@ public sealed class RedisLeaderboardStore(RedisLeaderboardState state, IConfigur
             throw new InvalidOperationException(
                 $"Redis did not commit leaderboard update for '{player.PlayerId}'.");
         }
+        await Task.WhenAll(score, wins).ConfigureAwait(false);
     }
 
     private string KeyPrefix => state.KeyPrefix;
 
-    private RedisKey CurrentPeriodKey() => $"{KeyPrefix}:leaderboard:current-period";
+    private RedisKey ScoresKey(string period) => $"{KeyPrefix}:leaderboard:weekly:{period}:scores";
 
-    private RedisKey ScoresKey(string period) => $"{KeyPrefix}:leaderboard:{period}:scores";
-
-    private RedisKey WinsKey(string period) => $"{KeyPrefix}:leaderboard:{period}:wins";
+    private RedisKey WinsKey(string period) => $"{KeyPrefix}:leaderboard:weekly:{period}:wins";
 
     private static void ValidatePeriod(string periodStartLocalDate)
     {

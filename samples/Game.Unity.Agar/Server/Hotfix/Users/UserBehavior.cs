@@ -6,7 +6,6 @@ using Server.App.Users;
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Abstractions;
-using Server.App.Leaderboard;
 using Server.App.Rooms;
 using Server.Hotfix.Rooms;
 using Lakona.Game.Server.Hotfix.Timers;
@@ -182,65 +181,6 @@ public sealed partial class UserBehavior
     {
         self.Context.RequestDeactivation();
         self.DeactivationRequested = true;
-    }
-
-    public async ValueTask AddWinAsync(
-        UserActor self,
-        UserWinRequest request)
-    {
-        await ApplySettlementAsync(self, request.SettlementId, winDelta: 1, pointsDelta: 0).ConfigureAwait(false);
-    }
-
-    public async ValueTask AddVictoryPointsAsync(
-        UserActor self,
-        UserVictoryPointsRequest request)
-    {
-        if (request.Points <= 0)
-            return;
-
-        if (await ApplySettlementAsync(self, request.SettlementId, winDelta: 0, pointsDelta: request.Points)
-            .ConfigureAwait(false))
-        {
-            await _actors
-                .Startup<LeaderboardActor>(new LeaderboardId(AgarHotfixIds.GlobalLeaderboardActorId))
-                .CallAsync(
-                    static behavior => behavior.RecordVictoryPointsAsync,
-                    new LeaderboardVictoryPointsRequest
-                    {
-                        PlayerId = self.State.UserId,
-                        VictoryPoints = Math.Max(0, self.State.VictoryPoints),
-                        WinCount = Math.Max(0, self.State.WinCount)
-                    })
-                .ConfigureAwait(false);
-        }
-    }
-
-    private async ValueTask<bool> ApplySettlementAsync(UserActor self, string settlementId, int winDelta, int pointsDelta)
-    {
-        await EnsureProfileLoadedAsync(self, CancellationToken.None).ConfigureAwait(false);
-        if (!self.RecordExists)
-            return false;
-
-        var result = await _userStore.ApplySettlementAsync(self.State.UserId, settlementId, winDelta, pointsDelta)
-            .ConfigureAwait(false);
-        if (result is not { } totals)
-            return false;
-
-        self.State.WinCount = totals.WinCount;
-        self.State.VictoryPoints = totals.VictoryPoints;
-        return totals.Applied;
-    }
-
-    public async ValueTask ResetVictoryPointsAsync(
-        UserActor self,
-        UserVictoryPointsResetRequest request)
-    {
-        await EnsureProfileLoadedAsync(self, CancellationToken.None).ConfigureAwait(false);
-        if (self.RecordExists)
-        {
-            await _userStore.ResetVictoryPointsAsync(self.State.UserId).ConfigureAwait(false);
-            self.State.VictoryPoints = 0;
-        }
     }
 
     private static void AttachSession(UserActor self, UserLoginResult login, UserLoginAndAttachRequest request)

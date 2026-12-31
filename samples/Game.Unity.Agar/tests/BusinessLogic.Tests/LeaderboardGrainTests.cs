@@ -72,57 +72,6 @@ public sealed class LeaderboardActorTests
     }
 
     [Fact]
-    public void WeeklyResetArchivesTopEntriesAndClearsCurrentPlayers()
-    {
-        var state = new LeaderboardState
-        {
-            CurrentPeriodStartLocalDate = "2026-04-27",
-            Players =
-            {
-                ["player-a"] = new LeaderboardPlayerState { PlayerId = "player-a", VictoryPoints = 10, WinCount = 1 },
-                ["player-b"] = new LeaderboardPlayerState { PlayerId = "player-b", VictoryPoints = 20, WinCount = 2 }
-            }
-        };
-        var utcNow = new DateTime(2026, 5, 3, 16, 1, 0, DateTimeKind.Utc);
-
-        var archived = LeaderboardPeriodPolicy.ResetWeeklyIfNeeded(state, utcNow, ChinaTimeZone);
-
-        Assert.NotNull(archived);
-        Assert.Equal("2026-04-27", archived.PeriodStartLocalDate);
-        Assert.Equal("2026-05-04", state.CurrentPeriodStartLocalDate);
-        Assert.Empty(state.Players);
-        var snapshot = Assert.Single(state.WeeklySnapshots);
-        Assert.Equal("player-b", snapshot.Entries[0].PlayerId);
-        Assert.Equal("player-a", snapshot.Entries[1].PlayerId);
-    }
-
-    [Fact]
-    public void WeeklyResetKeepsOnlyTwoArchivedWeeks()
-    {
-        var state = new LeaderboardState
-        {
-            CurrentPeriodStartLocalDate = "2026-04-27",
-            WeeklySnapshots =
-            {
-                new WeeklyLeaderboardSnapshot { PeriodStartLocalDate = "2026-04-20" },
-                new WeeklyLeaderboardSnapshot { PeriodStartLocalDate = "2026-04-13" }
-            },
-            Players =
-            {
-                ["player-a"] = new LeaderboardPlayerState { PlayerId = "player-a", VictoryPoints = 10, WinCount = 1 }
-            }
-        };
-        var utcNow = new DateTime(2026, 5, 3, 16, 1, 0, DateTimeKind.Utc);
-
-        LeaderboardPeriodPolicy.ResetWeeklyIfNeeded(state, utcNow, ChinaTimeZone);
-
-        Assert.Collection(
-            state.WeeklySnapshots,
-            snapshot => Assert.Equal("2026-04-27", snapshot.PeriodStartLocalDate),
-            snapshot => Assert.Equal("2026-04-20", snapshot.PeriodStartLocalDate));
-    }
-
-    [Fact]
     public async Task QueryWithZeroTopNUsesActorClampMinimum()
     {
         await TestHotfix.LoadCurrentAsync(TestContext.Current.CancellationToken);
@@ -139,24 +88,7 @@ public sealed class LeaderboardActorTests
         var cancellationToken = TestContext.Current.CancellationToken;
 
         await hosting.EnsureAsync<LeaderboardActor>(ActorId.From("current"), cancellationToken);
-        await actors.TellAsync<LeaderboardActor>(
-            ActorId.From("current"),
-            (actor, _) => actor.RecordVictoryPointsAsync(new LeaderboardVictoryPointsRequest
-            {
-                PlayerId = "player-a",
-                VictoryPoints = 20,
-                WinCount = 1
-            }),
-            cancellationToken);
-        await actors.TellAsync<LeaderboardActor>(
-            ActorId.From("current"),
-            (actor, _) => actor.RecordVictoryPointsAsync(new LeaderboardVictoryPointsRequest
-            {
-                PlayerId = "player-b",
-                VictoryPoints = 10,
-                WinCount = 1
-            }),
-            cancellationToken);
+        await TestPersistence.SeedLeaderboardAsync(provider, ActorId.From("current"), ("player-a", 20, 1), ("player-b", 10, 1));
 
         var snapshot = await actors.AskAsync<LeaderboardActor, LeaderboardSnapshot>(
             ActorId.From("current"),
@@ -165,17 +97,6 @@ public sealed class LeaderboardActorTests
 
         var entry = Assert.Single(snapshot.Entries);
         Assert.Equal("player-a", entry.PlayerId);
-    }
-
-    [Fact]
-    public void LegacyUtcCurrentPeriodMigratesToLocalPeriodBeforeLocalReset()
-    {
-        var pacificTimeZone = FindPacificTimeZone();
-        var utcNow = new DateTime(2026, 5, 4, 1, 0, 0, DateTimeKind.Utc);
-
-        var migrated = LeaderboardPeriodPolicy.MigrateLegacyPeriodStartUtc("2026-05-04", utcNow, pacificTimeZone);
-
-        Assert.Equal("2026-04-27", migrated);
     }
 
     private static TimeZoneInfo FindChinaTimeZone()
@@ -187,18 +108,6 @@ public sealed class LeaderboardActorTests
         catch (TimeZoneNotFoundException)
         {
             return TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
-        }
-    }
-
-    private static TimeZoneInfo FindPacificTimeZone()
-    {
-        try
-        {
-            return TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
-        }
-        catch (TimeZoneNotFoundException)
-        {
-            return TimeZoneInfo.FindSystemTimeZoneById("America/Los_Angeles");
         }
     }
 

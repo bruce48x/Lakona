@@ -29,12 +29,6 @@ internal static class DirectBehaviorTestExtensions
     public static ValueTask<UserLoginResult> LoginAndAttachAsync(this UserActor actor, UserLoginAndAttachRequest request, CancellationToken ct = default) =>
         CreateBehavior<UserBehavior>(actor).LoginAndAttachAsync(actor, request);
 
-    public static ValueTask AddVictoryPointsAsync(this UserActor actor, UserVictoryPointsRequest request, CancellationToken ct = default) =>
-        CreateBehavior<UserBehavior>(actor).AddVictoryPointsAsync(actor, request);
-
-    public static ValueTask AddWinAsync(this UserActor actor, UserWinRequest request, CancellationToken ct = default) =>
-        CreateBehavior<UserBehavior>(actor).AddWinAsync(actor, request);
-
     public static ValueTask<PlayerSessionSnapshot> GetSnapshotAsync(this UserActor actor, PlayerSessionSnapshotRequest request, CancellationToken ct = default) =>
         CreateBehavior<UserBehavior>(actor).GetSnapshotAsync(actor, request);
 
@@ -93,8 +87,8 @@ internal static class DirectBehaviorTestExtensions
     public static ValueTask<LeaderboardSnapshot> GetLeaderboardAsync(this LeaderboardActor actor, LeaderboardQueryRequest request, CancellationToken ct = default) =>
         CreateBehavior<LeaderboardBehavior>(actor).GetLeaderboardAsync(actor, request);
 
-    public static ValueTask RecordVictoryPointsAsync(this LeaderboardActor actor, LeaderboardVictoryPointsRequest request, CancellationToken ct = default) =>
-        CreateBehavior<LeaderboardBehavior>(actor).RecordVictoryPointsAsync(actor, request);
+    public static ValueTask PublishMatchAsync(this LeaderboardActor actor, RoomMatchCompletion match) =>
+        CreateBehavior<LeaderboardBehavior>(actor).PublishMatchAsync(actor, match);
 
     public static ValueTask<MatchmakingEnqueueResult> EnqueueAsync(this MatchmakingActor actor, MatchmakingEnqueueRequest request, CancellationToken ct = default) =>
         CreateBehavior<MatchmakingBehavior>(actor).EnqueueAsync(actor, request);

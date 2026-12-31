@@ -132,16 +132,7 @@ public sealed class AgarPersistenceTests
         var cancellationToken = TestContext.Current.CancellationToken;
 
         await hosting.EnsureAsync<LeaderboardActor>(actorId, cancellationToken);
-        await actors.TellAsync<LeaderboardActor>(
-            actorId,
-            (actor, _) => actor.RecordVictoryPointsAsync(
-                new LeaderboardVictoryPointsRequest
-                {
-                    PlayerId = "player-a",
-                    VictoryPoints = 40,
-                    WinCount = 3
-                }),
-            cancellationToken);
+        await TestPersistence.SeedLeaderboardAsync(provider, actorId, ("player-a", 40, 3));
 
         await hosting.DestroyAsync<LeaderboardActor>(actorId, cancellationToken);
         await hosting.EnsureAsync<LeaderboardActor>(actorId, cancellationToken);

@@ -295,9 +295,9 @@ demonstrate the two resource ownership patterns:
 
 | Concern | Stable App | Hotfix |
 | --- | --- | --- |
-| PostgreSQL | Stable Npgsql dependency; no registration class or State needed | `Users/PostgresUserStore` registers root-owned NpgsqlDataSource in ComponentConfigureServices on data nodes, initializes schema/probes in Start and owns user SQL |
+| PostgreSQL | Stable Npgsql dependency and [LeaderboardCalendar](../../samples/Game.Unity.Agar/Server/App/Leaderboard/LeaderboardCalendar.cs) State for the validated time zone | `Users/PostgresUserStore` registers root-owned NpgsqlDataSource in ComponentConfigureServices on data nodes, initializes schema/probes in Start and owns user SQL |
 | Redis leaderboard | `RedisLeaderboardState` owns the connection and startup key prefix, with mechanical final disposal | `Leaderboard/RedisLeaderboardStore` connects/probes in Start, runs leaderboard operations, and closes gracefully in Stop |
-| Consumers | Stable Actor fields and persisted DTOs | User/Leaderboard Behavior and operations HTTP inject the concrete stores |
+| Consumers | Stable Actor fields and persisted DTOs | User, matchmaking and leaderboard behaviors and operations HTTP inject the concrete stores |
 | Stateless tools | No State | `RoomRules`, `RoomNotifier`, `MatchmakingNotifier` remain normal components |
 | Scheduled work | Stable Actor timer ownership | Matching ticks and room frame forwarding remain ActorTimer callbacks |
 

@@ -524,7 +524,7 @@ public sealed class AgarHotfixTests
         Assert.False((await ReportAsync(0, rank, "AI01")).Succeeded);
         var redis = provider.GetRequiredService<RedisLeaderboardState>();
         var database = redis.Connection!.GetDatabase();
-        var key = $"{redis.KeyPrefix}:leaderboard:current-period";
+        var key = $"{redis.KeyPrefix}:leaderboard:weekly:{store.PeriodAt(store.UtcNow)}:scores";
         if (retryOffset.HasValue)
         {
             await database.ListRightPushAsync(key, "unavailable");

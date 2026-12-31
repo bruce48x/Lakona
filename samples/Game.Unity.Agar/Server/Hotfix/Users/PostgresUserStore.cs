@@ -5,13 +5,15 @@ using Npgsql;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Server.App.Leaderboard;
 using Server.App.Users;
 
 namespace Server.Hotfix.Users;
 
 [HotfixComponent]
 [NodeRole("data")]
-public sealed partial class PostgresUserStore(NpgsqlDataSource dataSource)
+public sealed partial class PostgresUserStore(
+    NpgsqlDataSource dataSource, LeaderboardCalendar calendar, IConfiguration configuration, TimeProvider? clock = null)
 {
     [ComponentConfigureServices]
     public static void ConfigureServices(IServiceCollection services, IConfiguration configuration)
@@ -57,19 +59,30 @@ public sealed partial class PostgresUserStore(NpgsqlDataSource dataSource)
             PRIMARY KEY (match_id, user_id),
             UNIQUE (match_id, placement)
         );
+        CREATE TABLE IF NOT EXISTS agar_leaderboard_calendar (
+            singleton boolean PRIMARY KEY CHECK (singleton),
+            zone_id text NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agar_weekly_scores (
+            period_start date NOT NULL CHECK (EXTRACT(isodow FROM period_start) = 1),
+            user_id varchar(128) NOT NULL REFERENCES agar_users(user_id) ON DELETE CASCADE,
+            victory_points integer NOT NULL CHECK (victory_points > 0),
+            PRIMARY KEY (period_start, user_id)
+        );
         """;
 
     private const string LoadSql =
         """
-        SELECT user_id AS "UserId",
+        SELECT u.user_id AS "UserId",
                password_hash AS "PasswordHash",
                login_count AS "LoginCount",
                created_at_utc AS "CreatedAtUtc",
                last_login_at_utc AS "LastLoginAtUtc",
                win_count AS "WinCount",
-               victory_points AS "VictoryPoints"
-        FROM agar_users
-        WHERE user_id = @UserId;
+               COALESCE(s.victory_points, 0) AS "VictoryPoints"
+        FROM agar_users u LEFT JOIN agar_weekly_scores s
+            ON s.user_id = u.user_id AND s.period_start = CAST(@Period AS date)
+        WHERE u.user_id = @UserId;
         """;
 
     private const string SaveLoginSql =
@@ -97,32 +110,27 @@ public sealed partial class PostgresUserStore(NpgsqlDataSource dataSource)
             login_count = EXCLUDED.login_count,
             last_login_at_utc = EXCLUDED.last_login_at_utc,
             updated_at_utc = CURRENT_TIMESTAMP
-        RETURNING win_count, victory_points;
-        """;
-
-    private const string ApplySettlementSql =
-        """
-        WITH recorded AS (
-            INSERT INTO agar_user_settlements (user_id, settlement_id)
-            SELECT user_id, @SettlementId FROM agar_users WHERE user_id = @UserId
-            ON CONFLICT (user_id, settlement_id) DO NOTHING
-            RETURNING user_id
-        )
-        UPDATE agar_users AS u
-        SET win_count = GREATEST(0, u.win_count) + @WinDelta,
-            victory_points = GREATEST(0, u.victory_points) + @PointsDelta,
-            updated_at_utc = CURRENT_TIMESTAMP
-        FROM recorded
-        WHERE u.user_id = recorded.user_id
-        RETURNING u.win_count, u.victory_points;
+        RETURNING win_count, COALESCE((SELECT s.victory_points FROM agar_weekly_scores s
+            WHERE s.user_id = @UserId AND s.period_start = CAST(@Period AS date)), 0);
         """;
 
     [ComponentStart]
     public async ValueTask StartAsync(CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await connection.ExecuteAsync(new CommandDefinition(EnsureSchemaSql, cancellationToken: cancellationToken)).ConfigureAwait(false);
-        _ = await connection.ExecuteScalarAsync<int>(new CommandDefinition("SELECT 1;", cancellationToken: cancellationToken)).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        // Serialize schema initialization and the one-time conversion across data nodes.
+        await connection.ExecuteAsync(new CommandDefinition(
+            "SELECT pg_advisory_xact_lock(hashtext(current_schema()), hashtext('agar-schema'));",
+            transaction: transaction, cancellationToken: cancellationToken)).ConfigureAwait(false);
+        await connection.ExecuteAsync(new CommandDefinition(
+            EnsureSchemaSql, transaction: transaction, cancellationToken: cancellationToken)).ConfigureAwait(false);
+        var zone = configuration["Agar:Leaderboard:TimeZone"] is { Length: > 0 } id
+            ? TimeZoneInfo.FindSystemTimeZoneById(id)
+            : TimeZoneInfo.Local;
+        await InitializeCalendarAsync(connection, transaction, zone, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        calendar.Zone = zone;
     }
 
     public async ValueTask<PersistedUser?> LoadAsync(
@@ -136,7 +144,7 @@ public sealed partial class PostgresUserStore(NpgsqlDataSource dataSource)
         return await connection.QuerySingleOrDefaultAsync<PersistedUser>(
             new CommandDefinition(
                 LoadSql,
-                new { UserId = userId },
+                new { UserId = userId, Period = PeriodAt(UtcNow) },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
     }
 
@@ -153,47 +161,12 @@ public sealed partial class PostgresUserStore(NpgsqlDataSource dataSource)
         return await connection.QuerySingleAsync<(int, int)>(
             new CommandDefinition(
                 SaveLoginSql,
-                user,
+                new
+                {
+                    user.UserId, user.PasswordHash, user.LoginCount, user.CreatedAtUtc, user.LastLoginAtUtc,
+                    Period = PeriodAt(UtcNow)
+                },
                 cancellationToken: cancellationToken)).ConfigureAwait(false);
-    }
-
-    internal async ValueTask<(int WinCount, int VictoryPoints, bool Applied)?> ApplySettlementAsync(
-        string userId,
-        string settlementId,
-        int winDelta,
-        int pointsDelta,
-        CancellationToken cancellationToken = default)
-    {
-        ValidateUserId(userId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(settlementId);
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        var applied = await connection.QuerySingleOrDefaultAsync<(int WinCount, int VictoryPoints)?>(
-            new CommandDefinition(
-                ApplySettlementSql,
-                new { UserId = userId, SettlementId = settlementId, WinDelta = winDelta, PointsDelta = pointsDelta },
-                cancellationToken: cancellationToken)).ConfigureAwait(false);
-        if (applied is { } totals)
-            return (totals.WinCount, totals.VictoryPoints, true);
-
-        // A concurrent insert can win after our statement snapshot. Read its committed totals in a new statement.
-        const string readTotalsSql = """
-            SELECT win_count, victory_points FROM agar_users WHERE user_id = @UserId;
-            """;
-        var current = await connection.QuerySingleOrDefaultAsync<(int WinCount, int VictoryPoints)?>(
-            new CommandDefinition(readTotalsSql, new { UserId = userId }, cancellationToken: cancellationToken))
-            .ConfigureAwait(false);
-        return current is { } existing ? (existing.WinCount, existing.VictoryPoints, false) : null;
-    }
-
-    internal async ValueTask ResetVictoryPointsAsync(string userId, CancellationToken cancellationToken = default)
-    {
-        ValidateUserId(userId);
-        const string sql = """
-            UPDATE agar_users SET victory_points = 0, updated_at_utc = CURRENT_TIMESTAMP WHERE user_id = @UserId;
-            """;
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await connection.ExecuteAsync(new CommandDefinition(sql, new { UserId = userId }, cancellationToken: cancellationToken))
-            .ConfigureAwait(false);
     }
 
     private static void ValidateUserId(string userId)

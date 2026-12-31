@@ -27,28 +27,6 @@ public sealed partial class ControlSessionRequest
 }
 
 [MemoryPackable(GenerateType.VersionTolerant)]
-public sealed partial class UserWinRequest
-{
-    [MemoryPackOrder(0)]
-    public string SettlementId { get; set; } = "";
-}
-
-[MemoryPackable(GenerateType.VersionTolerant)]
-public sealed partial class UserVictoryPointsRequest
-{
-    [MemoryPackOrder(0)]
-    public int Points { get; set; }
-
-    [MemoryPackOrder(1)]
-    public string SettlementId { get; set; } = "";
-}
-
-[MemoryPackable(GenerateType.VersionTolerant)]
-public sealed partial class UserVictoryPointsResetRequest
-{
-}
-
-[MemoryPackable(GenerateType.VersionTolerant)]
 public sealed partial class PlayerSessionSnapshotRequest
 {
 }

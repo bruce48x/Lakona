@@ -40,10 +40,14 @@ public sealed partial class PostgresUserStore
             SELECT user_id, 'match:' || @MatchId || ':win' FROM awards WHERE user_id = @WinnerUserId
             UNION ALL
             SELECT user_id, 'match:' || @MatchId || ':points' FROM awards WHERE awarded_points > 0
+        ), weekly AS (
+            INSERT INTO agar_weekly_scores (period_start, user_id, victory_points)
+            SELECT CAST(@Period AS date), user_id, awarded_points FROM awards WHERE awarded_points > 0
+            ON CONFLICT (period_start, user_id) DO UPDATE
+            SET victory_points = agar_weekly_scores.victory_points + EXCLUDED.victory_points
         )
         UPDATE agar_users u
         SET win_count = GREATEST(0, u.win_count) + CASE WHEN u.user_id = @WinnerUserId THEN 1 ELSE 0 END,
-            victory_points = GREATEST(0, u.victory_points) + a.awarded_points,
             updated_at_utc = CURRENT_TIMESTAMP
         FROM awards a WHERE u.user_id = a.user_id;
         """;
@@ -101,6 +105,7 @@ public sealed partial class PostgresUserStore
             {
                 match.MatchId,
                 match.WinnerUserId,
+                Period = PeriodAt(committedAt.Value),
                 Ids = match.Results.Select(r => r.UserId).ToArray(),
                 Placements = match.Results.Select(r => r.Rank).ToArray(),
                 Points = match.Results.Select(r => VictoryPointAwards.GetPointsForRank(r.Rank)).ToArray()

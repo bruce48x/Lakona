@@ -1,4 +1,7 @@
 using Dapper;
+using Lakona.Game.Server.Actors;
+using Server.App.Leaderboard;
+using Server.App.Rooms;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Configuration;
 using Microsoft.Extensions.Configuration;
@@ -56,10 +59,34 @@ internal static class TestPersistence
     {
         const string sql = """
             INSERT INTO agar_users (user_id, password_hash, login_count, created_at_utc, last_login_at_utc, win_count, victory_points)
-            VALUES (@UserId, @PasswordHash, @LoginCount, @CreatedAtUtc, @LastLoginAtUtc, @WinCount, @VictoryPoints);
+            VALUES (@UserId, @PasswordHash, @LoginCount, @CreatedAtUtc, @LastLoginAtUtc, @WinCount, 0);
+            INSERT INTO agar_weekly_scores (user_id, period_start, victory_points)
+            SELECT @UserId, CAST(@Period AS date), @VictoryPoints WHERE @VictoryPoints > 0;
             """;
         await using var connection = await provider.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(cancellationToken);
-        await connection.ExecuteAsync(new CommandDefinition(sql, user, cancellationToken: cancellationToken));
+        var store = provider.GetRequiredService<PostgresUserStore>();
+        var parameters = new DynamicParameters(user);
+        parameters.Add("Period", store.PeriodAt(store.UtcNow));
+        await connection.ExecuteAsync(new CommandDefinition(sql, parameters, cancellationToken: cancellationToken));
+    }
+
+    public static async Task SeedLeaderboardAsync(
+        IServiceProvider provider, ActorId actorId, params (string Id, int Points, int Wins)[] players)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = provider.GetRequiredService<PostgresUserStore>();
+        var match = new RoomMatchCompletion();
+        foreach (var player in players)
+        {
+            await InsertUserAsync(provider, new PersistedUser
+            {
+                UserId = player.Id, PasswordHash = "hash", WinCount = player.Wins, VictoryPoints = player.Points,
+                CreatedAtUtc = store.UtcNow, LastLoginAtUtc = store.UtcNow
+            }, ct);
+            match.Results.Add(new RoomSettlementEntry { UserId = player.Id });
+        }
+        await provider.GetRequiredService<IActorRuntime>().TellAsync<LeaderboardActor>(
+            actorId, (actor, _) => actor.PublishMatchAsync(match), ct);
     }
 
     public static void AddServices(IServiceCollection services)
@@ -93,7 +120,8 @@ internal static class TestPersistence
         // Direct Behavior tests manually activate actual components; DLL tests use generated registration and framework hooks.
         services.AddSingleton(provider =>
         {
-            var store = new PostgresUserStore(provider.GetRequiredService<NpgsqlDataSource>());
+            var store = new PostgresUserStore(provider.GetRequiredService<NpgsqlDataSource>(),
+                provider.GetRequiredService<LeaderboardCalendar>(), configuration, provider.GetService<TimeProvider>());
             store.StartAsync(TestContext.Current.CancellationToken).AsTask().GetAwaiter().GetResult();
             return store;
         });
