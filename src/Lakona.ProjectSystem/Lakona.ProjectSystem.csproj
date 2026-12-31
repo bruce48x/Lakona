@@ -23,11 +23,10 @@
     <InternalsVisibleTo Include="Lakona.ProjectSystem.Tests" />
   </ItemGroup>
 
-  <PropertyGroup>
-    <GeneratedProjectPackageVersionsFile>$(MSBuildProjectDirectory)\obj\$(Configuration)\$(TargetFramework)\GeneratedProjectPackageVersions.g.cs</GeneratedProjectPackageVersionsFile>
-  </PropertyGroup>
-
   <Target Name="GenerateProjectPackageVersions" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <GeneratedProjectPackageVersionsFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'GeneratedProjectPackageVersions.g.cs'))</GeneratedProjectPackageVersionsFile>
+    </PropertyGroup>
     <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)\..\Lakona.Game.Abstractions\Lakona.Game.Abstractions.csproj" Query="/Project/PropertyGroup/Version/text()">
       <Output TaskParameter="Result" PropertyName="LakonaGameAbstractionsPackageVersion" />
     </XmlPeek>
@@ -100,6 +99,7 @@
     <WriteLinesToFile File="$(GeneratedProjectPackageVersionsFile)" Lines="@(GeneratedProjectPackageVersionsLine)" Overwrite="true" />
 
     <ItemGroup>
+      <FileWrites Include="$(GeneratedProjectPackageVersionsFile)" />
       <Compile Include="$(GeneratedProjectPackageVersionsFile)" Link="GeneratedProjectPackageVersions.g.cs" />
     </ItemGroup>
   </Target>
