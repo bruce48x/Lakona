@@ -23,6 +23,19 @@ namespace Lakona.Game.Server.Hotfix.Tests;
 public sealed class HotfixManagerTests
 {
     [Fact]
+    public async Task PublishCandidate_honors_validation_before_preparing_any_participant()
+    {
+        var events = new List<string>();
+        await using var manager = new HotfixManager(new FixedAssemblySource("unused"),
+            participants: [new RecordingPublicationParticipant(events), new RecordingPublicationParticipant(events, failValidation: true)]);
+        var result = await manager.PublishCandidateAsync(CreateRuntimeSnapshot("v2"), CreateSnapshot("v2"),
+            TestContext.Current.CancellationToken);
+        Assert.False(result.Succeeded);
+        Assert.Equal(["validate", "validate"], events);
+        Assert.Null(manager.Current.Version);
+    }
+
+    [Fact]
     public async Task PublishCandidate_runs_publication_transaction_in_order()
     {
         var events = new List<string>();
@@ -36,7 +49,7 @@ public sealed class HotfixManagerTests
             TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
-        Assert.Equal(["prepare", "activate", "commit", "dispose"], events);
+        Assert.Equal(["validate", "prepare", "activate", "commit", "dispose"], events);
         Assert.Equal("v2", manager.Current.Version);
     }
 
@@ -74,7 +87,7 @@ public sealed class HotfixManagerTests
             TestContext.Current.CancellationToken);
 
         Assert.False(result.Succeeded);
-        Assert.Equal(["prepare", "activate", "rollback", "dispose"], events);
+        Assert.Equal(["validate", "prepare", "activate", "rollback", "dispose"], events);
         Assert.Null(manager.Current.Version);
     }
 
@@ -317,7 +330,8 @@ public sealed class HotfixManagerTests
         bool failActivation = false,
         bool failCommit = false,
         bool failDispose = false,
-        bool cancelActivation = false)
+        bool cancelActivation = false,
+        bool failValidation = false)
         : IHotfixRuntimePublicationParticipant
     {
         public ValueTask ValidateAsync(
@@ -326,6 +340,7 @@ public sealed class HotfixManagerTests
             CancellationToken cancellationToken = default)
         {
             events.Add("validate");
+            if (failValidation) throw new InvalidOperationException("candidate rejected");
             return default;
         }
 

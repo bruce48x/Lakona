@@ -383,7 +383,7 @@ public sealed class HotfixManager
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            _components.Validate(runtimeSnapshot);
+            await ValidatePublicationCandidateAsync(runtimeSnapshot, cancellationToken).ConfigureAwait(false);
             foreach (var participant in _publicationParticipants)
             {
                 transactions.Add(await participant.PrepareAsync(
