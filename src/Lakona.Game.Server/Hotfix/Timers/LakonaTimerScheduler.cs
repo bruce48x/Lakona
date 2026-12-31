@@ -1,11 +1,11 @@
-using System.Runtime.ExceptionServices;
+using Lakona.Game.Server.Observability;
 using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Lakona.Game.Server.Hotfix.Timers;
 
-internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, IDisposable
+internal sealed partial class LakonaTimerScheduler : IHostedService, IAsyncDisposable, IDisposable
 {
     // Re-arming for ordinary sub-millisecond timer-construction drift creates churn without
     // materially improving due-time accuracy. Larger drift is corrected against the absolute due time.
@@ -22,7 +22,6 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
     private readonly LakonaTimerArgsSerializer argsSerializer;
     private readonly LakonaTimerDiagnostics diagnostics;
     private readonly object gate = new();
-    private readonly object lifecycleGate = new();
     private readonly IHostApplicationLifetime? applicationLifetime;
     private volatile Exception? terminalFailure;
     private readonly Dictionary<TimerId, LakonaTimerRegistration> registrations = [];
@@ -36,14 +35,7 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
         AllowSynchronousContinuations = false
     });
     private readonly Channel<LakonaTimerDispatchWorkItem> dispatches;
-    private readonly CancellationTokenSource stopping = new();
-    private Task? dispatchTask;
-    private readonly HashSet<Task> actorDispatches = [];
     private ILakonaTimerBackend? timerBackend;
-    private Task? loopTask;
-    private Task? stopTask;
-    private bool started;
-    private bool disposed;
     private int staleHeapEntryCount;
 
     public LakonaTimerScheduler(
@@ -108,133 +100,6 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
     {
         ArgumentNullException.ThrowIfNull(backend);
         timerBackend = backend;
-    }
-
-    public Task StartAsync(CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (lifecycleGate)
-        {
-            ThrowIfUnavailable();
-            if (started)
-            {
-                return Task.CompletedTask;
-            }
-
-            started = true;
-            LoopCount++;
-            // Neither worker can invoke host callbacks on the StartAsync call stack.
-            loopTask = Task.Run(() => RunLoopAsync(stopping.Token));
-            dispatchTask = Task.Run(() => RunDispatchLoopAsync(stopping.Token));
-        }
-
-        Signal();
-        return Task.CompletedTask;
-    }
-
-    public async Task StopAsync(CancellationToken cancellationToken)
-    {
-        Task currentStopTask;
-        lock (lifecycleGate)
-        {
-            if (!started)
-            {
-                return;
-            }
-
-            stopTask ??= StopCoreAsync();
-            currentStopTask = stopTask;
-        }
-
-        await currentStopTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task StopCoreAsync()
-    {
-        CancelSchedulerStop();
-        Signal();
-        dispatches.Writer.TryComplete();
-        Task[] tasks = [loopTask!, dispatchTask!];
-        try
-        {
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-            Task[] active;
-            lock (gate) active = actorDispatches.ToArray();
-            await Task.WhenAll(active).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            ClearRegistrations();
-        }
-        if (terminalFailure is { } error) ExceptionDispatchInfo.Throw(error);
-    }
-
-    private void ClearRegistrations()
-    {
-        lock (gate)
-        {
-            foreach (var registration in registrations.Values)
-            {
-                registration.Destroy();
-                registration.OwnerCancellation.Unregister();
-            }
-            registrations.Clear();
-            heap.Clear();
-            staleHeapEntryCount = 0;
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        lock (lifecycleGate)
-        {
-            if (disposed)
-            {
-                return;
-            }
-
-            disposed = true;
-        }
-
-        try
-        {
-            await StopAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        finally
-        {
-            ClearRegistrations();
-            diagnostics.Dispose();
-            stopping.Dispose();
-            wakeSignal.Writer.TryComplete();
-        }
-    }
-
-    public void Dispose()
-    {
-        lock (lifecycleGate)
-        {
-            if (disposed)
-            {
-                return;
-            }
-
-            disposed = true;
-        }
-
-        try
-        {
-            StopAsync(CancellationToken.None).GetAwaiter().GetResult();
-        }
-        finally
-        {
-            ClearRegistrations();
-            diagnostics.Dispose();
-            stopping.Dispose();
-            wakeSignal.Writer.TryComplete();
-        }
     }
 
     internal IReadOnlyCollection<LakonaTimerDescriptor> Descriptors
@@ -546,7 +411,8 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
                 // Mailboxes own serialization; retained registrations bound pending dispatches.
                 cancellationToken.ThrowIfCancellationRequested();
                 var task = StartDispatch(workItem, cancellationToken);
-                lock (gate) actorDispatches.Add(task);
+                if (task.IsCompletedSuccessfully) continue;
+                lock (gate) activeDispatches++;
                 _ = ObserveActorDispatchAsync(task);
             }
         }
@@ -563,7 +429,13 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
     {
         try { await task.ConfigureAwait(false); }
         catch (Exception error) { FailScheduler(error, "Actor dispatch"); }
-        finally { lock (gate) actorDispatches.Remove(task); }
+        finally
+        {
+            lock (gate)
+            {
+                if (--activeDispatches == 0) drained?.TrySetResult();
+            }
+        }
     }
 
     private Task StartDispatch(LakonaTimerDispatchWorkItem workItem, CancellationToken shutdownToken)
@@ -635,7 +507,7 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
         catch (Exception ex)
         {
             NotifyObserver(observer => observer.OnDispatchFailed(observation, ex), "dispatch failed");
-            TryLog(() => logger.LogWarning(ex, "Lakona timer {TimerId} callback failed.", workItem.TimerId));
+            DiagnosticSink.Write(() => logger.LogWarning(ex, "Lakona timer {TimerId} callback failed.", workItem.TimerId));
         }
         finally
         {
@@ -809,7 +681,7 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
         }
         catch (Exception ex)
         {
-            TryLog(() => logger.LogWarning(ex, "Lakona timer {TimerId} cancellation callback failed.", timerId));
+            DiagnosticSink.Write(() => logger.LogWarning(ex, "Lakona timer {TimerId} cancellation callback failed.", timerId));
         }
     }
 
@@ -834,10 +706,11 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
 
     private void ThrowIfUnavailable()
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
+        ObjectDisposedException.ThrowIf(disposal is not null, this);
         if (terminalFailure is { } error)
             throw new InvalidOperationException("The Lakona timer scheduler has failed.", error);
-        stopping.Token.ThrowIfCancellationRequested();
+        if (stopTask is not null)
+            throw new OperationCanceledException("The Lakona timer scheduler is stopping.", stopping.Token);
     }
 
     private void FailScheduler(Exception error, string worker)
@@ -847,30 +720,12 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
             if (terminalFailure is not null) return;
             terminalFailure = error;
         }
-        CancelSchedulerStop();
-        TryLog(() => logger.LogError(error, "Lakona timer {Worker} failed. Stopping the host.", worker));
+        _ = BeginStop();
+        DiagnosticSink.Write(() => logger.LogError(error, "Lakona timer {Worker} failed. Stopping the host.", worker));
         try { applicationLifetime?.StopApplication(); }
         catch (Exception shutdownError)
         {
-            TryLog(() => logger.LogWarning(shutdownError, "Lakona timer scheduler failed to request host shutdown."));
-        }
-    }
-
-    private static void TryLog(Action log)
-    {
-        try { log(); }
-        catch (Exception) { /* Logging must not create a second task failure. */ }
-    }
-
-    private void CancelSchedulerStop()
-    {
-        try
-        {
-            stopping.Cancel();
-        }
-        catch (Exception ex)
-        {
-            TryLog(() => logger.LogWarning(ex, "Lakona timer scheduler shutdown cancellation callback failed."));
+            DiagnosticSink.Write(() => logger.LogWarning(shutdownError, "Lakona timer scheduler failed to request host shutdown."));
         }
     }
 
@@ -903,7 +758,7 @@ internal sealed class LakonaTimerScheduler : IHostedService, IAsyncDisposable, I
         }
         catch (Exception ex)
         {
-            TryLog(() => logger.LogWarning(ex, "Lakona timer scheduler observer failed for {ObserverEvent}.", eventName));
+            DiagnosticSink.Write(() => logger.LogWarning(ex, "Lakona timer scheduler observer failed for {ObserverEvent}.", eventName));
         }
     }
 

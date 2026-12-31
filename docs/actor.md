@@ -653,6 +653,10 @@ A callback failure belongs to that execution. Failure of the scheduling or
 dispatch infrastructure closes registration, cancels further dispatch and
 requests host shutdown. Starting the failed scheduler again is rejected.
 Shutdown reports the original failure even if a logger or observer fails.
+Stopping joins both workers, admitted callbacks and cancellation handlers
+before clearing registrations. Canceling one caller's wait leaves cleanup
+running. Concurrent disposers share one final result and release diagnostics
+and the cancellation source only after this drain.
 
 Timer callbacks follow their owning Actor's `NodeRole`, using the same local
 role filter as ordinary methods and lifecycle hooks. Initial load and reload

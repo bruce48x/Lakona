@@ -39,7 +39,8 @@ internal static class LakonaGameServerRunner
                 }
                 catch (Exception cleanupFailure)
                 {
-                    startupFailure.Data["Lakona.StartupCleanupFailure"] = cleanupFailure;
+                    if (!ReferenceEquals(startupFailure, cleanupFailure))
+                        startupFailure.Data["Lakona.StartupCleanupFailure"] = cleanupFailure;
                     DiagnosticSink.Write(() => host.Services.GetService<ILoggerFactory>()?
                         .CreateLogger("Server.Startup")
                         .LogError(cleanupFailure, "Cleanup after server startup failure failed."));
@@ -83,7 +84,10 @@ internal static class LakonaGameServerRunner
             {
                 // The provider (including logging) may already be disposed. Retain
                 // the secondary failure without replacing the original exception.
-                primaryFailure.Data["Lakona.HostDisposalFailure"] = disposalFailure;
+                // Stop and Dispose can join the same failed operation. Never
+                // attach an exception to its own Data as a secondary failure.
+                if (!ReferenceEquals(primaryFailure, disposalFailure))
+                    primaryFailure.Data["Lakona.HostDisposalFailure"] = disposalFailure;
             }
         }
     }
