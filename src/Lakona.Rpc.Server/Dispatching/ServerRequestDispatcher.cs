@@ -68,10 +68,13 @@ internal sealed class ServerRequestDispatcher
         var context = new RpcSessionRequestGateContext(session.ConnectionInfo, req.ServiceId, req.MethodId);
         foreach (var gate in _requestGates)
         {
+            ct.ThrowIfCancellationRequested();
             RpcSessionRequestGateResult result;
             try
             {
                 result = await gate.EvaluateAsync(context, ct).ConfigureAwait(false);
+                // A gate may finish normally after ignoring the Session cancellation.
+                ct.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -118,6 +121,7 @@ internal sealed class ServerRequestDispatcher
         RpcServerResponse response;
         try
         {
+            ct.ThrowIfCancellationRequested();
             response = await CompletePublicationsAsync(
                 session, req, () => sessionHandler(session, req, ct), publications, ct).ConfigureAwait(false);
         }

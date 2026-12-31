@@ -48,9 +48,7 @@ public sealed class RpcServiceRegistration<TService>
                     return badRequestResponse;
                 }
 
-                if (session.PayloadLogger is { } logging)
-                    session.LogRequestReceived(request, logging.Capture(argument));
-                var service = _activate(session);
+                var service = Activate(session, request, argument, cancellationToken);
                 await invoke(service, argument, cancellationToken).ConfigureAwait(false);
                 return RpcServerResponse.Encode(request.RequestId, RpcStatus.Ok, ReadOnlyMemory<byte>.Empty,
                     snapshot: session.PayloadLogger?.Capture<object?>(null));
@@ -76,10 +74,9 @@ public sealed class RpcServiceRegistration<TService>
                     return badRequestResponse;
                 }
 
-                if (session.PayloadLogger is { } logging)
-                    session.LogRequestReceived(request, logging.Capture(argument));
-                var service = _activate(session);
+                var service = Activate(session, request, argument, cancellationToken);
                 using var scope = session.OpenServiceScope?.Invoke();
+                cancellationToken.ThrowIfCancellationRequested();
                 TResponse result;
                 try
                 {
@@ -99,6 +96,19 @@ public sealed class RpcServiceRegistration<TService>
             },
             _serviceName,
             methodName, typedRequest: true);
+    }
+
+    private TService Activate<TRequest>(
+        RpcSession session, RpcRequestFrame request, TRequest argument, CancellationToken cancellationToken)
+    {
+        if (session.PayloadLogger is { } logging)
+            session.LogRequestReceived(request, logging.Capture(argument));
+
+        // Deserializers, diagnostics and the service factory can all execute user code.
+        cancellationToken.ThrowIfCancellationRequested();
+        var service = _activate(session);
+        cancellationToken.ThrowIfCancellationRequested();
+        return service;
     }
 
     private static bool TryDeserializeRequest<TRequest>(

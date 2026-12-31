@@ -51,6 +51,13 @@ sending, so a failed response write ends the Session without a second reply.
 See [error mapping](status-error-model.md#implementation-mapping) and
 [request telemetry](../observability.md#instrumentation-scopes).
 
+Admission is provisional until handler entry. The dispatcher rechecks Session
+cancellation around each asynchronous gate and before invoking the registered
+handler. Typed registrations also check after decoding and before and after
+service activation. A late allow cannot start a new business call after
+cancellation has been observed. Cancellation after entry is cooperative.
+Abandoning a client wait does not cancel the remote Session or undo a write.
+
 ### Ordered message entry
 
 On the client, responses and pushes enter one FIFO. The dispatcher starts one
