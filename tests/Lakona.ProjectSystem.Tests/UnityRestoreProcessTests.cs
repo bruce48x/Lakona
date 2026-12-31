@@ -21,7 +21,7 @@ public sealed class UnityRestoreProcessTests
             var cache = folder.CreateSubdirectory("cache");
             var path = cache.CreateSubdirectory("sample/1.2.3");
             var archive = Path.Combine(path.FullName, "sample.1.2.3.nupkg");
-            File.WriteAllBytes(archive, []);
+            File.WriteAllBytes(archive, [12]);
             var assets = JsonSerializer.SerializeToElement(new
             {
                 version,
@@ -37,8 +37,12 @@ public sealed class UnityRestoreProcessTests
                 }
             });
 
-            Assert.Equal(new UnityPackage("Sample", "1.2.3", archive), Assert.Single(UnityPackageResolver.ReadPackages(assets)));
+            var selected = Assert.Single(UnityPackageResolver.ReadPackages(assets));
+            Assert.Equal("Sample", selected.Id);
+            Assert.Equal("1.2.3", selected.Version);
             File.Delete(archive);
+            using var snapshot = selected.OpenArchive();
+            Assert.Equal(12, snapshot.ReadByte());
             var error = Assert.Throws<LakonaProjectCreationException>(() => UnityPackageResolver.ReadPackages(assets));
             Assert.Contains("Sample/1.2.3", error.Message, StringComparison.Ordinal);
         }
@@ -73,12 +77,16 @@ public sealed class UnityRestoreProcessTests
             var metadata = Path.Combine(package.FullName, "Lakona.Rpc.Client.nuspec");
             var dll = Path.Combine(package.FullName, "Lakona.Rpc.Client.dll");
             File.WriteAllText(metadata, "<package><metadata><id>Lakona.Rpc.Client</id><version>0.1.0</version></metadata></package>");
-            Assert.Throws<LakonaProjectCreationException>(() => UnityDependencyRestorer.VerifyPackages(manifest, root.FullName));
+            var selected = UnityPackageVerificationTests.PackageWithRuntime("Lakona.Rpc.Client", "1.2.3", [1]);
+            void Verify() => UnityDependencyRestorer.VerifyPackages(manifest, root.FullName, [selected]);
+            Assert.Throws<LakonaProjectCreationException>(Verify);
             File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("0.1.0", "1.2.3"));
             File.WriteAllBytes(dll, []);
-            Assert.Throws<LakonaProjectCreationException>(() => UnityDependencyRestorer.VerifyPackages(manifest, root.FullName));
+            Assert.Throws<LakonaProjectCreationException>(Verify);
             File.WriteAllBytes(dll, [1]);
-            UnityDependencyRestorer.VerifyPackages(manifest, root.FullName);
+            Verify();
+            File.WriteAllBytes(dll, [2]);
+            Assert.Throws<LakonaProjectCreationException>(Verify);
         }
         finally
         {
@@ -100,6 +108,7 @@ public sealed class UnityRestoreProcessTests
         var restorer = new UnityDependencyRestorer(info =>
         {
             root = info.ArgumentList[info.ArgumentList.IndexOf("-projectPath") + 1];
+            Assert.Equal(Path.Combine(root, "nuget-cache"), info.Environment["NuGetCachePath"]);
             var start = PowerShell("""
                 $p = [Diagnostics.Process]::Start((Get-Process -Id $PID).Path, '-NoProfile -Command Start-Sleep 120')
                 [IO.File]::WriteAllText('child.tmp', $p.Id.ToString())

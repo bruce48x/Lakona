@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using Lakona.ProjectSystem.Generation.Domain;
 using Lakona.ProjectSystem.Generation.Execution;
 using Xunit;
 
@@ -23,6 +25,7 @@ public sealed class UnityPackageVerificationTests : IDisposable
         """;
 
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("UnityImport.");
+    private UnityPackage selected = null!;
 
     [Theory]
     [InlineData(Core, Analyzer)]
@@ -59,6 +62,14 @@ public sealed class UnityPackageVerificationTests : IDisposable
     }
 
     [Fact]
+    public void A_stale_bridge_with_the_same_version_cannot_be_published()
+    {
+        var directory = CreatePackage(WebSocket);
+        File.WriteAllText(Path.Combine(directory, "unity/UnityWsClient.cs"), "older implementation");
+        Assert.Contains("UnityWsClient.cs", Assert.Throws<LakonaProjectCreationException>(() => Verify(WebSocket)).Message);
+    }
+
+    [Fact]
     public void An_enabled_minigame_import_does_not_replace_the_WebGL_import()
     {
         var directory = CreatePackage(WebSocket);
@@ -76,7 +87,18 @@ public sealed class UnityPackageVerificationTests : IDisposable
     }
 
     private void Verify(string id) => UnityDependencyRestorer.VerifyPackages(
-        $"<packages><package id=\"{id}\" version=\"1.0.0\" /></packages>", root.FullName);
+        $"<packages><package id=\"{id}\" version=\"1.0.0\" /></packages>", root.FullName, [selected]);
+
+    internal static UnityPackage PackageWithRuntime(string id, string version, byte[] content)
+    {
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var stream = zip.CreateEntry($"lib/netstandard2.1/{id}.dll").Open();
+            stream.Write(content);
+        }
+        return new UnityPackage(id, version, buffer.ToArray());
+    }
 
     private string CreatePackage(string id)
     {
@@ -116,6 +138,16 @@ public sealed class UnityPackageVerificationTests : IDisposable
                       enabled: 1
                 """);
         }
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+            {
+                var name = Path.GetRelativePath(directory, file).Replace('\\', '/');
+                zip.CreateEntryFromFile(file, name == id + ".dll" ? $"lib/netstandard2.1/{name}" : name);
+            }
+        }
+        selected = new UnityPackage(id, "1.0.0", buffer.ToArray());
         return directory;
     }
 

@@ -46,7 +46,7 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
             await RunRestoreAsync(inputs.Editor.ExecutablePath, bootstrapRoot, cancellationToken).ConfigureAwait(false);
             var packagesRoot = Path.Combine(bootstrapRoot, "Assets", "Packages");
             VerifyPackages(plan.Files.Single(file => file.RelativePath.Equals(
-                "Client/Assets/packages.config", StringComparison.OrdinalIgnoreCase)).Content, packagesRoot);
+                "Client/Assets/packages.config", StringComparison.OrdinalIgnoreCase)).Content, packagesRoot, inputs.Packages);
             return new RestoredUnityDependencies(packagesRoot, bootstrapRoot);
         }
         catch (EditorStopException ex)
@@ -94,13 +94,23 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
         // Import the exact archives NuGet selected, even for a local or offline feed.
         var feed = Directory.CreateDirectory(Path.Combine(root, "feed")).FullName;
         foreach (var package in packages)
-            File.Copy(package.ArchivePath, Path.Combine(feed, $"{package.Id}.{package.Version}.nupkg"));
+            package.Stage(feed);
 
         var path = Path.Combine(root, "Assets", "NuGet.config");
         var config = XDocument.Load(path);
         config.Root!.Element("packageSources")!.ReplaceNodes(
             new XElement("clear"),
             new XElement("add", new XAttribute("key", "resolved"), new XAttribute("value", feed)));
+        // NuGetForUnity looks in its own cache before consulting even a single local source.
+        var settings = config.Root.Element("config");
+        if (settings == null)
+        {
+            settings = new XElement("config");
+            config.Root.Add(settings);
+        }
+        settings.Elements("add").Where(item => string.Equals(
+            (string?)item.Attribute("key"), "InstallFromCache", StringComparison.OrdinalIgnoreCase)).Remove();
+        settings.Add(new XElement("add", new XAttribute("key", "InstallFromCache"), new XAttribute("value", false)));
         config.Save(path);
     }
 
@@ -119,7 +129,8 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
         var startInfo = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
-            CreateNoWindow = true
+            CreateNoWindow = true,
+            Environment = { ["NuGetCachePath"] = Path.Combine(projectRoot, "nuget-cache") }
         };
         foreach (var argument in new[]
                  {
@@ -187,12 +198,15 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
 
     private sealed class EditorStopException(string message, Exception cause) : Exception(message, cause);
 
-    internal static void VerifyPackages(string manifestContent, string packagesRoot)
+    internal static void VerifyPackages(string manifestContent, string packagesRoot, IReadOnlyList<UnityPackage> packages)
     {
+        var remaining = packages.ToDictionary(package => package.Id, StringComparer.OrdinalIgnoreCase);
         foreach (var item in XDocument.Parse(manifestContent).Root!.Elements("package"))
         {
             var id = item.Attribute("id")!.Value;
             var version = item.Attribute("version")!.Value;
+            if (!remaining.Remove(id, out var package) || package.Version != version)
+                throw new LakonaProjectCreationException($"Unexpected Unity package {id} {version} in packages.config.");
             var directory = Path.Combine(packagesRoot, $"{id}.{version}");
             var manifest = Directory.Exists(directory)
                 ? Directory.EnumerateFiles(directory, "*.nuspec").SingleOrDefault()
@@ -203,8 +217,10 @@ internal sealed class UnityDependencyRestorer(Func<ProcessStartInfo, Process?> s
             if (!string.Equals(Read("id"), id, StringComparison.OrdinalIgnoreCase) || Read("version") != version)
                 throw new LakonaProjectCreationException($"Missing or mismatched Unity package metadata for {id} {version}.");
 
-            UnityPackageAssets.Verify(directory, id);
+            UnityPackageAssets.Verify(directory, package);
         }
+        if (remaining.Count != 0)
+            throw new LakonaProjectCreationException($"Unity packages missing from packages.config: {string.Join(", ", remaining.Keys)}.");
     }
 
     private static string ReadLogTail(string logPath)

@@ -42,7 +42,11 @@ foreach (var name in args.Skip(4))
         UseShellExecute = false,
         WorkingDirectory = stage,
         // NuGetForUnity 4.5 targets an older runtime. Use the installed SDK runtime on clean CI machines.
-        Environment = { ["DOTNET_ROLL_FORWARD"] = "Major" },
+        Environment =
+        {
+            ["DOTNET_ROLL_FORWARD"] = "Major",
+            ["NuGetCachePath"] = Path.Combine(stage, "nuget-cache")
+        },
         ArgumentList = { "restore", stage }
     })!;
     if (!process.WaitForExit(180_000))

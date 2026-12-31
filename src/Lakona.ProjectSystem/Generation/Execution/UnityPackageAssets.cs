@@ -1,39 +1,60 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using Lakona.ProjectSystem.Generation.Domain;
+
 namespace Lakona.ProjectSystem.Generation.Execution;
 
 // NuGetForUnity may flatten runtime libraries. Analyzers and Unity platform files
 // must keep their import paths, even when the same filename exists elsewhere.
-internal static class UnityPackageAssets
+internal sealed class UnityPackageAssets(string directory, ZipArchive archive)
 {
     private const string Bridge = "unity/";
     private const string Plugin = Bridge + "Plugins/WebGL/LakonaWebSocket.jslib";
 
-    internal static void Verify(string directory, string id)
+    internal static void Verify(string directory, UnityPackage package)
     {
-        if (id.StartsWith("Lakona.", StringComparison.OrdinalIgnoreCase) ||
-            id is "Kcp" or "MemoryPack.Core" or "System.Threading.Channels")
+        using var archive = new ZipArchive(package.OpenArchive(), ZipArchiveMode.Read);
+        new UnityPackageAssets(directory, archive).Verify(package.Id);
+    }
+
+    private void Verify(string id)
+    {
+        var isLakona = id.StartsWith("Lakona.", StringComparison.OrdinalIgnoreCase);
+        if (isLakona || id is "Kcp" or "MemoryPack.Core" or "System.Threading.Channels")
         {
             var assemblies = Directory.EnumerateFiles(directory, $"{id}.dll", SearchOption.AllDirectories).Take(2).ToArray();
             if (assemblies.Length != 1 || new FileInfo(assemblies[0]).Length == 0)
                 throw new LakonaProjectCreationException($"Expected one nonempty runtime assembly {id}.dll in '{directory}'.");
+            if (isLakona)
+                VerifyContent($"lib/netstandard2.1/{id}.dll", assemblies[0]);
         }
 
         switch (id)
         {
             case "Lakona.Rpc.Core":
-                VerifyAnalyzer(directory, "Lakona.Rpc.Analyzers");
+                VerifyAnalyzer("Lakona.Rpc.Analyzers");
                 break;
             case "MemoryPack.Generator":
-                VerifyAnalyzer(directory, id);
+                VerifyAnalyzer(id);
                 break;
             case "Lakona.Rpc.Transport.WebSocket":
-                Require(directory, Bridge + "Lakona.Rpc.Transport.WebSocket.Unity.asmdef");
-                Require(directory, Bridge + "LakonaRpcPlayerLoop.cs");
-                Require(directory, Bridge + "UnityWebSocket.cs");
-                Require(directory, Bridge + "UnityWsClient.cs");
-                Require(directory, Plugin);
-                VerifyPlugin(Require(directory, Plugin + ".meta"));
+                VerifyContent(Bridge + "Lakona.Rpc.Transport.WebSocket.Unity.asmdef");
+                VerifyContent(Bridge + "LakonaRpcPlayerLoop.cs");
+                VerifyContent(Bridge + "UnityWebSocket.cs");
+                VerifyContent(Bridge + "UnityWsClient.cs");
+                VerifyContent(Plugin);
+                VerifyPlugin(Require(Plugin + ".meta"));
                 break;
         }
+    }
+
+    private void VerifyContent(string entry, string? installedPath = null)
+    {
+        var path = installedPath ?? Require(entry);
+        using var installed = File.OpenRead(path);
+        using var selected = archive.GetEntry(entry)?.Open();
+        if (selected == null || !SHA256.HashData(installed).AsSpan().SequenceEqual(SHA256.HashData(selected)))
+            throw new LakonaProjectCreationException($"Unity asset '{path}' differs from '{entry}' in the selected package.");
     }
 
     private static void VerifyPlugin(string metadata)
@@ -48,11 +69,11 @@ internal static class UnityPackageAssets
         }
     }
 
-    private static void VerifyAnalyzer(string directory, string name)
+    private void VerifyAnalyzer(string name)
     {
         var path = $"analyzers/dotnet/cs/{name}.dll";
-        Require(directory, path);
-        var metadata = Require(directory, path + ".meta");
+        VerifyContent(path);
+        var metadata = Require(path + ".meta");
         // The CLI writes a minimal importer. The editor adds GUIDs, labels and platform settings.
         var lines = File.ReadAllLines(metadata).Select(line => line.Trim()).ToArray();
         if (!lines.Contains("- RoslynAnalyzer") || !lines.Contains("PluginImporter:") ||
@@ -61,7 +82,7 @@ internal static class UnityPackageAssets
                 $"Expected a RoslynAnalyzer excluded from player assemblies in '{metadata}'.");
     }
 
-    private static string Require(string directory, string relative)
+    private string Require(string relative)
     {
         var file = new FileInfo(Path.Combine(directory, relative));
         if (!file.Exists || file.Length == 0)

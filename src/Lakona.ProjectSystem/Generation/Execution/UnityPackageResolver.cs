@@ -15,7 +15,7 @@ internal static class UnityPackageResolver
 
     internal static async Task<IReadOnlyList<UnityPackage>> ResolveAsync(
         IReadOnlyList<PackageReferenceSpec> roots, IReadOnlyList<string> sources,
-        string dotnet, CancellationToken cancellationToken)
+        string dotnet, CancellationToken cancellationToken, string? candidateSource = null)
     {
         var directory = Directory.CreateTempSubdirectory("Lakona.UnityPackages.");
         try
@@ -28,16 +28,14 @@ internal static class UnityPackageResolver
                 new XElement("ItemGroup", roots.Select(item => new XElement("PackageReference",
                     new XAttribute("Include", item.Id), new XAttribute("Version", $"[{item.Version}]")))));
             project.Save(Path.Combine(directory.FullName, "Unity.csproj"));
-            new XElement("configuration", new XElement("packageSources", new XElement("clear"),
-                sources.Select((source, index) => new XElement("add",
-                    new XAttribute("key", $"unity{index}"), new XAttribute("value", source)))))
-                .Save(Path.Combine(directory.FullName, "NuGet.Config"));
+            var cache = candidateSource == null ? null : Path.Combine(directory.FullName, "packages");
+            WriteConfig(directory.FullName, sources, candidateSource);
 
-            await RestoreAsync(dotnet, directory.FullName, cancellationToken)
+            await RestoreAsync(dotnet, directory.FullName, cache, cancellationToken)
                 .ConfigureAwait(false);
             using var assets = JsonDocument.Parse(await File.ReadAllBytesAsync(
                 Path.Combine(directory.FullName, "obj", "project.assets.json"), cancellationToken).ConfigureAwait(false));
-            return ReadPackages(assets.RootElement);
+            return ReadPackages(assets.RootElement, cache);
         }
         finally
         {
@@ -45,10 +43,40 @@ internal static class UnityPackageResolver
         }
     }
 
-    internal static IReadOnlyList<UnityPackage> ReadPackages(JsonElement assets)
+    private static void WriteConfig(string directory, IReadOnlyList<string> sources, string? candidateSource)
+    {
+        var feeds = new XElement("packageSources", new XElement("clear"));
+        var config = new XElement("configuration", feeds);
+        var mapping = new XElement("packageSourceMapping");
+        void Add(string key, string source, params string[] patterns)
+        {
+            feeds.Add(new XElement("add", new XAttribute("key", key), new XAttribute("value", source)));
+            mapping.Add(new XElement("packageSource", new XAttribute("key", key),
+                patterns.Select(pattern => new XElement("package", new XAttribute("pattern", pattern)))));
+        }
+
+        if (candidateSource != null)
+        {
+            // Source mapping applies only to cache misses. Resolve into an empty cache and use
+            // the normal cache as a feed for third-party dependencies, never for Lakona.*.
+            Add("candidate", candidateSource, "Lakona.*", "*");
+            var existing = Environment.GetEnvironmentVariable("NUGET_PACKAGES") ??
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+            if (Directory.Exists(existing)) Add("dependencies", Path.GetFullPath(existing), "*");
+            config.Add(mapping);
+            config.Add(new XElement("fallbackPackageFolders", new XElement("clear")));
+        }
+        for (var index = 0; index < sources.Count; index++)
+            Add($"unity{index}", sources[index], "*");
+        config.Save(Path.Combine(directory, "NuGet.Config"));
+    }
+
+    internal static IReadOnlyList<UnityPackage> ReadPackages(JsonElement assets, string? privateCache = null)
     {
         var target = ReadUnityTarget(assets);
-        var folders = assets.GetProperty("packageFolders").EnumerateObject().Select(entry => entry.Name).ToArray();
+        var folders = privateCache == null
+            ? assets.GetProperty("packageFolders").EnumerateObject().Select(entry => entry.Name).ToArray()
+            : [privateCache];
         var libraries = assets.GetProperty("libraries");
         var packages = new List<UnityPackage>();
         foreach (var library in target.EnumerateObject())
@@ -59,7 +87,7 @@ internal static class UnityPackageResolver
             var file = $"{parts[0]}.{parts[1]}.nupkg".ToLowerInvariant();
             var archive = folders.Select(folder => Path.GetFullPath(Path.Combine(folder, path, file))).FirstOrDefault(File.Exists)
                 ?? throw new LakonaProjectCreationException($"NuGet did not retain an archive for {library.Name}.");
-            packages.Add(new UnityPackage(parts[0], parts[1], archive));
+            packages.Add(new UnityPackage(parts[0], parts[1], File.ReadAllBytes(archive)));
         }
         if (packages.Count == 0)
             throw new LakonaProjectCreationException("NuGet did not resolve any packages for netstandard2.1.");
@@ -82,7 +110,7 @@ internal static class UnityPackageResolver
         return entries[0].Value;
     }
 
-    private static async Task RestoreAsync(string dotnet, string directory, CancellationToken ct)
+    private static async Task RestoreAsync(string dotnet, string directory, string? privateCache, CancellationToken ct)
     {
         var start = new ProcessStartInfo(dotnet)
         {
@@ -93,6 +121,15 @@ internal static class UnityPackageResolver
             RedirectStandardError = true,
             ArgumentList = { "restore", "Unity.csproj", "--configfile", "NuGet.Config", "--verbosity", "quiet" }
         };
+        if (privateCache != null)
+        {
+            start.ArgumentList.Add("--packages");
+            start.ArgumentList.Add(privateCache);
+            start.Environment.Remove("RestoreSources");
+            start.Environment.Remove("RestoreAdditionalProjectSources");
+            start.Environment.Remove("RestoreFallbackFolders");
+            start.Environment.Remove("RestoreAdditionalProjectFallbackFolders");
+        }
         using var process = new Process { StartInfo = start };
         ct.ThrowIfCancellationRequested();
         try { process.Start(); }

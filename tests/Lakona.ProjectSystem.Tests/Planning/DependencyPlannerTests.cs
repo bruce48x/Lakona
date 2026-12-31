@@ -135,8 +135,8 @@ public sealed class DependencyPlannerTests
 
         var resolved = Spec() with
         {
-            UnityPackages = [new UnityPackage("System.Threading.Channels", "10.0.0", "cache"),
-                new UnityPackage("Lakona.Rpc.Transport.Kcp", "0.1.0", "cache")]
+            UnityPackages = [new UnityPackage("System.Threading.Channels", "10.0.0", []),
+                new UnityPackage("Lakona.Rpc.Transport.Kcp", "0.1.0", [])]
         };
         var manifest = DependencyPlanner.Create(ProjectTarget.UnityClient, resolved).PackageReferences;
         Assert.Equal(2, manifest.Count);

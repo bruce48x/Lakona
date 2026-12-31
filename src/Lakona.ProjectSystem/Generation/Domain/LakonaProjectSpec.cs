@@ -26,4 +26,18 @@ internal sealed record LakonaProjectSpec(
     public IReadOnlyList<UnityPackage>? UnityPackages { get; init; }
 }
 
-internal sealed record UnityPackage(string Id, string Version, string ArchivePath);
+// A restore can outlive its temporary NuGet cache. Keep the selected bytes together
+// with their identity so later staging cannot pick up another build of the same version.
+internal sealed class UnityPackage(string id, string version, byte[] archive)
+{
+    public string Id { get; } = id;
+    public string Version { get; } = version;
+
+    internal Stream OpenArchive() => new MemoryStream(archive, writable: false);
+
+    internal void Stage(string feed)
+    {
+        using var output = File.Open(Path.Combine(feed, $"{Id}.{Version}.nupkg"), FileMode.CreateNew, FileAccess.Write);
+        output.Write(archive);
+    }
+}

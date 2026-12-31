@@ -31,9 +31,13 @@ public sealed class LakonaUnityPackages
 
         var roots = DependencyPlanner.UnityRoots(transports.Select(ProjectSpecFactory.Map),
             ProjectSpecFactory.Map(serializer), includeGame, new PackageCatalog());
+        // Keep offline and corporate feeds available for dependencies without letting
+        // an inherited RestoreSources replace the source mapping for the selected build.
+        var sources = Environment.GetEnvironmentVariable("RestoreSources")?
+            .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var packages = await UnityPackageResolver.ResolveAsync(roots,
-            [Path.GetFullPath(localPackageSource), PackageCatalog.UnityFeed(ClientEngine.Unity)],
-            "dotnet", cancellationToken).ConfigureAwait(false);
+            sources is { Length: > 0 } ? sources : [PackageCatalog.UnityFeed(ClientEngine.Unity)], "dotnet", cancellationToken,
+            candidateSource: Path.GetFullPath(localPackageSource)).ConfigureAwait(false);
         return new LakonaUnityPackages(packages, roots);
     }
 
@@ -44,5 +48,5 @@ public sealed class LakonaUnityPackages
         UnityDependencyRestorer.StageResolvedPackages(temporaryProject, _packages);
     }
 
-    public void Verify(string restoredDirectory) => UnityDependencyRestorer.VerifyPackages(Manifest, restoredDirectory);
+    public void Verify(string restoredDirectory) => UnityDependencyRestorer.VerifyPackages(Manifest, restoredDirectory, _packages);
 }
