@@ -640,6 +640,8 @@ on demand; already-issued requests are not replayed. A stopped runtime keeps
 draining responses already received, and transport cleanup follows
 `Disconnected`. The factory retains ownership of evicted clients until cleanup
 finishes so shutdown also cancels and joins clients still draining.
+Shutdown closes admission before invoking any callbacks. All synchronous
+and asynchronous disposers share one completion and its final outcome.
 
 Warm cache hits reuse their existing entry without constructing a candidate,
 connection delegate, or lazy connection task. Entry creation happens only on a

@@ -23,7 +23,7 @@ namespace Lakona.Game.Cluster.Rpc
         private readonly ILoggerFactory? _loggerFactory;
         private readonly RpcPayloadLoggingOptions _payloadLogging;
         private readonly CancellationTokenSource _shutdown = new();
-        private int _disposed;
+        private volatile Task? _disposal;
 
         public ClusterClientFactory(
             ClusterRpcChannel channel,
@@ -72,7 +72,7 @@ namespace Lakona.Game.Cluster.Rpc
                 Task<RpcClientRuntime> runtimeTask;
                 lock (_lifecycleGate)
                 {
-                    ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                    ObjectDisposedException.ThrowIf(_disposal is not null, this);
                     if (!_clients.TryGetValue(key, out selected!))
                     {
                         selected = CreateEntry(endpoint, key);
@@ -150,7 +150,7 @@ namespace Lakona.Game.Cluster.Rpc
                     _ = DisposeRuntimeAsync(entry, runtime);
                 };
                 await runtime.StartAsync(effectiveToken).ConfigureAwait(false);
-                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                ObjectDisposedException.ThrowIf(_disposal is not null, this);
 
                 return runtime;
             }
@@ -163,33 +163,41 @@ namespace Lakona.Game.Cluster.Rpc
             }
         }
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync()
         {
+            TaskCompletionSource completion;
             ClientEntry[] clients;
             lock (_lifecycleGate)
             {
-                if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                {
-                    return;
-                }
+                if (_disposal is not null) return new ValueTask(_disposal);
+                completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _disposal = completion.Task;
                 clients = new ClientEntry[_ownedClients.Count];
                 _ownedClients.CopyTo(clients);
                 _clients.Clear();
             }
 
+            // Publish the one terminal result before cancellation or transport callbacks run.
+            _ = CompleteDisposalAsync(clients, completion);
+            return new ValueTask(completion.Task);
+        }
+
+        private async Task CompleteDisposalAsync(ClientEntry[] clients, TaskCompletionSource completion)
+        {
             try
             {
                 _shutdown.Cancel();
+                foreach (var client in clients)
+                {
+                    await DisposeWhenReadyAsync(client).ConfigureAwait(false);
+                }
+                _shutdown.Dispose();
+                completion.TrySetResult();
             }
-            catch (ObjectDisposedException)
+            catch (Exception error)
             {
+                completion.TrySetException(error);
             }
-
-            foreach (var client in clients)
-            {
-                await DisposeWhenReadyAsync(client).ConfigureAwait(false);
-            }
-            _shutdown.Dispose();
         }
 
         public void Dispose()

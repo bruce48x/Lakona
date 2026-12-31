@@ -64,7 +64,7 @@ public sealed class ClusterClientFactoryTests
         var transportFactory = new RecordingTransportFactory();
         await using var factory = new ClusterClientFactory(CreateChannel(transportFactory));
         var target = CreateTarget("tcp://127.0.0.1:20010", "bbbbbbbb-0000-0000-0000-000000000001");
-        var first = cached ? await factory.GetClientAsync(target) : null;
+        var first = cached ? await factory.GetClientAsync(target, TestContext.Current.CancellationToken) : null;
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => factory.GetClientAsync(target, cancellation.Token).AsTask());
@@ -537,6 +537,38 @@ public sealed class ClusterClientFactoryTests
             transport.DisposeRelease.TrySetResult();
             await disposal.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Every_disposer_joins_the_same_transport_cleanup(bool synchronousFirst)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var transports = new RecordingTransportFactory();
+        var factory = new ClusterClientFactory(CreateChannel(transports));
+        var target = CreateTarget("tcp://127.0.0.1:20010", "bbbbbbbb-0000-0000-0000-000000000001");
+        await factory.GetClientAsync(target, ct);
+        var connection = Assert.Single(transports.Transports);
+        connection.DisposeRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = synchronousFirst ? Task.Run(factory.Dispose, ct) : factory.DisposeAsync().AsTask();
+        Task second;
+        try
+        {
+            await connection.Disposing.Task.WaitAsync(Deadline, ct);
+            second = factory.DisposeAsync().AsTask();
+            Assert.Same(second, factory.DisposeAsync().AsTask());
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => factory.GetClientAsync(target, ct).AsTask());
+        }
+        finally { connection.DisposeRelease.TrySetResult(); }
+
+        await Task.WhenAll(first, second).WaitAsync(Deadline, ct);
+        Assert.Same(second, factory.DisposeAsync().AsTask());
+        factory.Dispose();
+        Assert.True(connection.Disposed.Task.IsCompletedSuccessfully);
+        Assert.Equal(1, connection.DisposeCount);
     }
 
     [Fact]
