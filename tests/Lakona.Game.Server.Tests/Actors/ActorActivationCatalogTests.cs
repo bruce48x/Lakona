@@ -12,7 +12,7 @@ using GameActor = Lakona.Game.Server.Actors.Actor;
 
 namespace Lakona.Game.Server.Tests.Actors;
 
-public sealed class ActorActivationCatalogTests
+public sealed partial class ActorActivationCatalogTests
 {
     private static readonly NodeId LocalNode = new("node-a");
     private static readonly NodeId RemoteNode = new("node-b");

@@ -23,7 +23,7 @@ internal sealed partial class ActorActivationCatalog :
     private readonly ActorRuntimeDiagnosticsPublisher _diagnostics;
     private Task? _disposeTask;
     private Task? _drainTask;
-    private int _drainState;
+    private readonly CancellationTokenSource _draining = new();
     private int _disposeState;
 
     private bool TryGetLocalActor(ActorId actorId, out Type actorType, out ActorActivationState state)
@@ -122,7 +122,7 @@ internal sealed partial class ActorActivationCatalog :
         bool added;
         lock (_disposeGate)
         {
-            if (_disposeState != 0 || _drainState != 0)
+            if (_disposeState != 0 || _draining.IsCancellationRequested)
             {
                 added = false;
             }
@@ -137,7 +137,7 @@ internal sealed partial class ActorActivationCatalog :
             cell.RequestStop();
             await cell.Completion.ConfigureAwait(false);
             ThrowIfDisposed();
-            if (Volatile.Read(ref _drainState) != 0)
+            if (_draining.IsCancellationRequested)
                 throw new InvalidOperationException("The Actor activation catalog is draining.");
             if (_actors.TryGetValue(actorId, out existing))
             {
@@ -604,6 +604,7 @@ internal sealed partial class ActorActivationCatalog :
             if (_disposeTask is null)
             {
                 Volatile.Write(ref _disposeState, 1);
+                _draining.Cancel();
                 ActorCell[] cells = _actors.Values.ToArray();
                 _actors.Clear();
                 _disposeTask = DisposeCoreAsync(cells);
@@ -613,14 +614,15 @@ internal sealed partial class ActorActivationCatalog :
         }
     }
 
-    private static async Task DisposeCoreAsync(ActorCell[] cells)
+    private async Task DisposeCoreAsync(ActorCell[] cells)
     {
         foreach (ActorCell cell in cells)
         {
             cell.RequestStop();
         }
 
-        await Task.WhenAll(cells.Select(static cell => cell.Completion)).ConfigureAwait(false);
+        try { await Task.WhenAll(cells.Select(static cell => cell.Completion)).ConfigureAwait(false); }
+        finally { _draining.Dispose(); }
     }
 
     public void Dispose()
@@ -784,7 +786,7 @@ internal sealed partial class ActorActivationCatalog :
     {
         private readonly ActorId _id;
         private readonly IServiceProvider _services;
-        private readonly IActorRuntime _runtime;
+        private readonly ActorActivationCatalog _runtime;
         private readonly ActorRuntimeOptions _runtimeOptions;
         private readonly ActorMailbox _mailbox;
         private readonly ActorTimerOwner _timerOwner;
@@ -800,7 +802,7 @@ internal sealed partial class ActorActivationCatalog :
             IActor actor,
             Type actorType,
             IServiceProvider services,
-            IActorRuntime runtime,
+            ActorActivationCatalog runtime,
             ActorRuntimeOptions runtimeOptions,
             ActorRuntimeDiagnosticsPublisher diagnostics,
             Func<ActorCallContext?> getCurrentCallContext,
@@ -822,7 +824,8 @@ internal sealed partial class ActorActivationCatalog :
                 DispatchAsync,
                 getCurrentCallContext,
                 setCurrentCallContext,
-                diagnostics);
+                diagnostics,
+                runtime._draining.Token);
             _timerOwner = new ActorTimerOwner(_mailbox.InvokeTimerAsync,
                 () => CurrentTurn.Value is { IsActive: true } turn && ReferenceEquals(turn.Cell, this));
         }
@@ -1102,6 +1105,7 @@ internal sealed partial class ActorActivationCatalog :
         {
             return GetActivationState() switch
             {
+                ActorActivationState.Valid when _mailbox.IsStopping => ActorState.Draining,
                 ActorActivationState.Valid => ActorState.Active,
                 ActorActivationState.Creating or ActorActivationState.Activating or ActorActivationState.Deactivating => ActorState.Draining,
                 _ => ActorState.Dead
@@ -1207,7 +1211,7 @@ internal sealed partial class ActorActivationCatalog :
             }
             catch (Exception exception)
             {
-                ((ActorActivationCatalog)_runtime).KeepLocalAdmissionClosed(ActorType, _id, Actor);
+                _runtime.KeepLocalAdmissionClosed(ActorType, _id, Actor);
                 // Explicit destruction remains available to retry. A failed
                 // background attempt must not terminate the mailbox processor.
                 _services.GetService<ILogger<ActorActivationCatalog>>()?.LogError(

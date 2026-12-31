@@ -18,6 +18,7 @@ internal sealed class ActorMailbox
     private readonly TimeSpan? _slowMessageThreshold;
     private readonly Task _completion;
     private readonly object _stopGate = new();
+    private readonly CancellationToken _catalogDraining;
     private Task? _stopTask;
     private int _stopping;
     private int _admissionOpen;
@@ -34,8 +35,10 @@ internal sealed class ActorMailbox
         Func<ActorWorkItem, ValueTask<object?>> dispatch,
         Func<ActorCallContext?> getCurrentCallContext,
         Action<ActorCallContext?> setCurrentCallContext,
-        ActorRuntimeDiagnosticsPublisher diagnostics)
+        ActorRuntimeDiagnosticsPublisher diagnostics,
+        CancellationToken catalogDraining)
     {
+        _catalogDraining = catalogDraining;
         _actorId = actorId;
         _actorType = actorType;
         _dispatch = dispatch;
@@ -62,7 +65,7 @@ internal sealed class ActorMailbox
 
     internal Task Completion => _completion;
 
-    internal bool IsStopping => Volatile.Read(ref _stopping) != 0;
+    internal bool IsStopping => _catalogDraining.IsCancellationRequested || Volatile.Read(ref _stopping) != 0;
 
     internal bool IsAdmissionOpen => Volatile.Read(ref _admissionOpen) != 0;
 
@@ -198,7 +201,7 @@ internal sealed class ActorMailbox
 
     internal void BeginStopping()
     {
-        Interlocked.Exchange(ref _stopping, 1);
+        lock (_stopGate) Volatile.Write(ref _stopping, 1);
     }
 
     internal async ValueTask<ActorMailboxStopResult> StopAsync(TimeSpan timeout)
@@ -373,54 +376,60 @@ internal sealed class ActorMailbox
         CancellationToken cancellationToken,
         bool allowStopping)
     {
-        await _availableSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (IsStopping && !allowStopping)
+        if (!_availableSlots.Wait(0, cancellationToken))
         {
-            _availableSlots.Release();
-            // A slot can be granted just before cancellation and observed after shutdown.
-            // Preserve cancellation instead of reporting an admission failure in that race.
-            cancellationToken.ThrowIfCancellationRequested();
-            throw new InvalidOperationException("The actor mailbox is stopping.");
+            if (allowStopping)
+            {
+                await _availableSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                // Waiting for capacity is not acceptance. Wake these writers
+                // even when an earlier Actor's stop hook prevents local cleanup.
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _catalogDraining);
+                try { await _availableSlots.WaitAsync(wait.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (_catalogDraining.IsCancellationRequested)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException("The actor mailbox is stopping.");
+                }
+            }
         }
 
-        IncrementQueued();
-        if (_channel.Writer.TryWrite(entry))
-        {
-            entry.Work.OnAccepted?.Invoke();
-            RecordAccepted(entry);
-            return;
-        }
-
-        DecrementQueued();
-        _availableSlots.Release();
+        if (TryPublishReserved(entry, allowStopping)) return;
         cancellationToken.ThrowIfCancellationRequested();
-        throw new InvalidOperationException("The actor mailbox is completed.");
+        throw new InvalidOperationException(IsStopping && !allowStopping
+            ? "The actor mailbox is stopping."
+            : "The actor mailbox is completed.");
     }
 
-    private bool TryWrite(ActorMailboxEntry entry, bool allowStopping)
+    private bool TryWrite(ActorMailboxEntry entry, bool allowStopping) =>
+        _availableSlots.Wait(0) && TryPublishReserved(entry, allowStopping);
+
+    private bool TryPublishReserved(ActorMailboxEntry entry, bool allowStopping)
     {
-        if (!_availableSlots.Wait(0))
+        // Serialize only a single mailbox's final admission check and write
+        // with BeginStopping. Neither a callback nor a capacity wait owns this lock.
+        lock (_stopGate)
         {
-            return false;
+            if (IsStopping && !allowStopping)
+            {
+                _availableSlots.Release();
+                return false;
+            }
+
+            IncrementQueued();
+            if (!_channel.Writer.TryWrite(entry))
+            {
+                DecrementQueued();
+                _availableSlots.Release();
+                return false;
+            }
         }
 
-        if (IsStopping && !allowStopping)
-        {
-            _availableSlots.Release();
-            return false;
-        }
-
-        IncrementQueued();
-        if (_channel.Writer.TryWrite(entry))
-        {
-            entry.Work.OnAccepted?.Invoke();
-            RecordAccepted(entry);
-            return true;
-        }
-
-        DecrementQueued();
-        _availableSlots.Release();
-        return false;
+        entry.Work.OnAccepted?.Invoke();
+        RecordAccepted(entry);
+        return true;
     }
 
     private void RecordAccepted(ActorMailboxEntry entry)

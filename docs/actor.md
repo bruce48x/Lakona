@@ -801,9 +801,14 @@ of caller cancellation, covering retirement and exact claim release. If drain
 or release cannot be confirmed within the applicable timeout, the operation
 reports both the original creation failure and the compensation failure, and
 keeps the fenced Catalog entry available to recovery and a later destroy retry.
-Graceful shutdown drains activations while Directory and cluster transport are
-still available; runtime disposal is the final safety net and does not rerun
-lifecycle hooks.
+At the start of local catalog drain, every mailbox closes to new business
+messages, including calls still waiting for space. `TryTell` reports
+`ActorUnavailable` for an existing fenced mailbox. Waiting calls fail before
+acceptance. A queued message still runs, and an active turn can finish its
+inline same-Actor call. A new write to another Actor is subject to the same
+fence. The framework keeps its lifecycle path available so the catalog can
+retire activations in order and release their exact Directory claims while
+cluster transport is available. Final disposal does not rerun lifecycle hooks.
 
 Continue with the owning authority for deeper mechanics:
 

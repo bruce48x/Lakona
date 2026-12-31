@@ -461,7 +461,8 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
         ActorLifecycleTarget? target,
         CancellationToken cancellationToken, ActorStartArguments? arguments = null)
     {
-        if (Volatile.Read(ref _drainState) != 0)
+        ThrowIfDisposed();
+        if (_draining.IsCancellationRequested)
             throw new InvalidOperationException("The Actor activation catalog is draining.");
 
         if (TryGetLocalActor(actorId, out var existingActorType, out var state))
@@ -636,7 +637,8 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
         {
             if (_drainTask is null)
             {
-                Volatile.Write(ref _drainState, 1);
+                ThrowIfDisposed();
+                _draining.Cancel();
                 _drainTask = DrainCoreAsync(cancellationToken);
             }
 
