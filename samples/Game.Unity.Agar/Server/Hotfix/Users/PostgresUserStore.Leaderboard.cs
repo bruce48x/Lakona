@@ -50,18 +50,32 @@ public sealed partial class PostgresUserStore
             new { Zone = timeZone.Id })).ConfigureAwait(false);
     }
 
-    internal async Task<IReadOnlyList<LeaderboardPlayerState>> ReadStandingsAsync(
-        string period, string[]? userIds, CancellationToken cancellationToken = default)
+    internal async Task<Guid> GetLeaderboardRevisionAsync(CancellationToken cancellationToken = default)
     {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await connection.QuerySingleAsync<Guid>(new CommandDefinition(
+            "SELECT revision FROM agar_leaderboard_calendar WHERE singleton;",
+            cancellationToken: cancellationToken)).ConfigureAwait(false);
+    }
+
+    internal async Task<(Guid Revision, IReadOnlyList<LeaderboardPlayerState> Players)> ReadStandingsAsync(
+        string period, CancellationToken cancellationToken = default)
+    {
+        // Read the revision and its rows in one statement snapshot, including an empty week.
         const string sql = """
-            SELECT u.user_id AS "PlayerId", u.win_count AS "WinCount", s.victory_points AS "VictoryPoints"
-            FROM agar_weekly_scores s JOIN agar_users u USING (user_id)
-            WHERE s.period_start = CAST(@Period AS date)
-              AND (CAST(@Ids AS text[]) IS NULL OR u.user_id = ANY(@Ids));
+            SELECT c.revision, s.user_id, s.victory_points, u.win_count
+            FROM agar_leaderboard_calendar c
+            LEFT JOIN agar_weekly_scores s ON s.period_start = CAST(@Period AS date)
+            LEFT JOIN agar_users u USING (user_id)
+            WHERE c.singleton;
             """;
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        var scores = await connection.QueryAsync<LeaderboardPlayerState>(new CommandDefinition(
-            sql, new { Period = period, Ids = userIds }, cancellationToken: cancellationToken)).ConfigureAwait(false);
-        return scores.AsList();
+        var rows = (await connection.QueryAsync<(Guid Revision, string? Id, int? Points, int? Wins)>(
+            new CommandDefinition(sql, new { Period = period }, cancellationToken: cancellationToken))
+            .ConfigureAwait(false)).AsList();
+        return (rows[0].Revision, rows.Where(row => row.Id != null).Select(row => new LeaderboardPlayerState
+        {
+            PlayerId = row.Id!, VictoryPoints = row.Points!.Value, WinCount = row.Wins!.Value
+        }).ToArray());
     }
 }

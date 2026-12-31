@@ -132,11 +132,13 @@ public sealed class SettlementPersistenceTests
         var store = provider.GetRequiredService<PostgresUserStore>();
         await TestPersistence.InsertUserAsync(provider, ExistingUser("alice"), ct);
         await using var connection = await provider.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(ct);
+        var revision = await store.GetLeaderboardRevisionAsync(ct);
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.CommitMatchAsync(Match(), ct).AsTask());
         await TestPersistence.InsertUserAsync(provider, ExistingUser("bob"), ct);
         await connection.ExecuteAsync("ALTER TABLE agar_weekly_scores ADD CONSTRAINT reject_bob CHECK (user_id <> 'bob' OR victory_points <= 20)");
         var failure = await Assert.ThrowsAsync<PostgresException>(() => store.CommitMatchAsync(Match(), ct).AsTask());
         Assert.Equal(PostgresErrorCodes.CheckViolation, failure.SqlState);
+        Assert.Equal(revision, await store.GetLeaderboardRevisionAsync(ct));
         Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM agar_match_settlements"));
         Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM agar_match_standings"));
         Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM agar_user_settlements"));

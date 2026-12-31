@@ -1,7 +1,6 @@
 using System.Reflection;
 using Dapper;
 using Npgsql;
-using Server.App.Infrastructure.Redis;
 using Server.App.Routing;
 using Server.App.Leaderboard;
 using Server.App.Matchmaking;
@@ -473,22 +472,25 @@ public sealed class AgarHotfixTests
         var userId = new UserId("player-1");
         var roomActorId = ActorIdentity.Create<RoomActor, RoomId>(new RoomId(roomId));
         await hosting.EnsureAsync<MatchmakingActor>(ActorId.From("matchmaking/@startup/gateway-1"), cancellationToken);
-        await hosting.EnsureAsync<LeaderboardActor>(ActorId.From("leaderboard/@startup/gateway-1"), cancellationToken);
         var store = provider.GetRequiredService<PostgresUserStore>();
         await TestPersistence.InsertUserAsync(provider, new PersistedUser
         {
             UserId = "player-1", PasswordHash = "hash", CreatedAtUtc = DateTime.UtcNow, LastLoginAtUtc = DateTime.UtcNow
         }, cancellationToken);
         await hosting.EnsureAsync<UserActor>(ActorIdentity.Create<UserActor, UserId>(userId), cancellationToken);
-        await CreateReadyStartedRoomAsync(provider, roomId, cancellationToken);
-        await runtime.AskAsync<RoomActor, bool>(
-            roomActorId,
-            static (actor, _) =>
-            {
-                GetRoomState(actor).LastPublishedFrame = FrameSyncProtocol.RoundFrameCount + 1;
-                return ValueTask.FromResult(true);
-            },
-            cancellationToken);
+        async Task OpenRoomAsync()
+        {
+            await CreateReadyStartedRoomAsync(provider, roomId, cancellationToken);
+            await runtime.AskAsync<RoomActor, bool>(
+                roomActorId,
+                static (actor, _) =>
+                {
+                    GetRoomState(actor).LastPublishedFrame = FrameSyncProtocol.RoundFrameCount + 1;
+                    return ValueTask.FromResult(true);
+                },
+                cancellationToken);
+        }
+        await OpenRoomAsync();
 
         async Task<RoomSettlementResult> ReportAsync(int offset, int place, string reportedPlayer = "player-1") =>
             await provider.GetRequiredService<ActorAccess>()
@@ -522,17 +524,14 @@ public sealed class AgarHotfixTests
         Assert.False((await ReportAsync(2, rank)).Succeeded);
         Assert.False((await ReportAsync(0, rank, "different-player")).Succeeded);
         Assert.False((await ReportAsync(0, rank, "AI01")).Succeeded);
-        var redis = provider.GetRequiredService<RedisLeaderboardState>();
-        var database = redis.Connection!.GetDatabase();
-        var key = $"{redis.KeyPrefix}:leaderboard:weekly:{store.PeriodAt(store.UtcNow)}:scores";
         if (retryOffset.HasValue)
         {
-            await database.ListRightPushAsync(key, "unavailable");
-            var failure = await Record.ExceptionAsync(() => ReportAsync(0, rank));
-            Assert.NotNull(failure);
-            Assert.Contains("WRONGTYPE", failure.ToString(), StringComparison.Ordinal);
+            // Simulate losing the first receipt and the room activation, with no leaderboard actor.
+            var first = await ReportAsync(0, rank);
+            Assert.True(first.Succeeded && !first.AlreadyApplied);
             Assert.Equal(1, (await store.LoadAsync("player-1", cancellationToken))!.WinCount);
-            Assert.True(await database.KeyDeleteAsync(key));
+            await runtime.WaitForDeactivationAsync(roomActorId, cancellationToken);
+            await OpenRoomAsync();
             var conflict = await ReportAsync(1, 2);
             Assert.False(conflict.Succeeded);
             Assert.Contains("conflict", conflict.Message, StringComparison.Ordinal);
@@ -590,11 +589,7 @@ public sealed class AgarHotfixTests
         await using var connection = await provider.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(cancellationToken);
         Assert.Equal(rank == 1 ? 2 : 0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM agar_user_settlements"));
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        while (runtime.GetState(roomActorId) != ActorState.Dead)
-        {
-            await Task.Delay(10, timeout.Token);
-        }
+        await runtime.WaitForDeactivationAsync(roomActorId, cancellationToken);
     }
 
     [Fact]

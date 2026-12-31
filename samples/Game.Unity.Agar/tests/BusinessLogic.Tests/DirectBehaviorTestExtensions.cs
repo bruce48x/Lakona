@@ -87,9 +87,6 @@ internal static class DirectBehaviorTestExtensions
     public static ValueTask<LeaderboardSnapshot> GetLeaderboardAsync(this LeaderboardActor actor, LeaderboardQueryRequest request, CancellationToken ct = default) =>
         CreateBehavior<LeaderboardBehavior>(actor).GetLeaderboardAsync(actor, request);
 
-    public static ValueTask PublishMatchAsync(this LeaderboardActor actor, RoomMatchCompletion match) =>
-        CreateBehavior<LeaderboardBehavior>(actor).PublishMatchAsync(actor, match);
-
     public static ValueTask<MatchmakingEnqueueResult> EnqueueAsync(this MatchmakingActor actor, MatchmakingEnqueueRequest request, CancellationToken ct = default) =>
         CreateBehavior<MatchmakingBehavior>(actor).EnqueueAsync(actor, request);
 

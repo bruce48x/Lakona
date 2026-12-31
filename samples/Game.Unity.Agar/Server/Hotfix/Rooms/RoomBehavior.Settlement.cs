@@ -1,12 +1,10 @@
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Hotfix;
-using Server.App.Leaderboard;
 using Server.App.Matchmaking;
 using Server.App.Rooms;
 using Server.App.Routing;
 using Server.App.Sessions;
 using Server.App.Users;
-using Server.Hotfix.Leaderboard;
 using Server.Hotfix.Matchmaking;
 using Server.Hotfix.Users;
 using Shared.Gameplay;
@@ -41,9 +39,6 @@ public sealed partial class RoomBehavior
         if (!receipt.Succeeded)
             return receipt;
 
-        await _actors.Startup<LeaderboardActor>(new LeaderboardId(AgarHotfixIds.GlobalLeaderboardActorId))
-            .CallAsync(static behavior => behavior.PublishMatchAsync, completion)
-            .ConfigureAwait(false);
         foreach (var entry in completion.Results)
         {
             await _actors.Route<UserActor>(new UserId(entry.UserId))

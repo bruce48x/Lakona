@@ -1,7 +1,6 @@
 using Dapper;
 using Lakona.Game.Server.Actors;
 using Server.App.Leaderboard;
-using Server.App.Rooms;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Configuration;
 using Microsoft.Extensions.Configuration;
@@ -75,7 +74,6 @@ internal static class TestPersistence
     {
         var ct = TestContext.Current.CancellationToken;
         var store = provider.GetRequiredService<PostgresUserStore>();
-        var match = new RoomMatchCompletion();
         foreach (var player in players)
         {
             await InsertUserAsync(provider, new PersistedUser
@@ -83,10 +81,10 @@ internal static class TestPersistence
                 UserId = player.Id, PasswordHash = "hash", WinCount = player.Wins, VictoryPoints = player.Points,
                 CreatedAtUtc = store.UtcNow, LastLoginAtUtc = store.UtcNow
             }, ct);
-            match.Results.Add(new RoomSettlementEntry { UserId = player.Id });
         }
-        await provider.GetRequiredService<IActorRuntime>().TellAsync<LeaderboardActor>(
-            actorId, (actor, _) => actor.PublishMatchAsync(match), ct);
+        var board = await provider.GetRequiredService<IActorRuntime>().AskAsync<LeaderboardActor, LeaderboardSnapshot>(
+            actorId, (actor, _) => actor.GetLeaderboardAsync(new LeaderboardQueryRequest { TopN = players.Length }), ct);
+        Assert.Equal(players.Length, board.Entries.Count);
     }
 
     public static void AddServices(IServiceCollection services)

@@ -5,6 +5,8 @@ namespace Server.Hotfix.Leaderboard;
 
 public static class LeaderboardRankingPolicy
 {
+    public const int MaximumEntries = 100;
+
     public static List<LeaderboardEntry> GetRankedEntries(IEnumerable<LeaderboardPlayerState> players)
     {
         return players

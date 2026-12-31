@@ -1,3 +1,4 @@
+using System.Text.Json;
 using StackExchange.Redis;
 using Lakona.Game.Server;
 using Lakona.Game.Server.Hotfix.Abstractions;
@@ -55,90 +56,29 @@ public sealed class RedisLeaderboardStore(RedisLeaderboardState state, IConfigur
         // The stable state owns final disposal, after all component Stop hooks.
     }
 
-    public async ValueTask<IReadOnlyList<LeaderboardPlayerState>> LoadPlayersAsync(
-        string periodStartLocalDate,
-        CancellationToken cancellationToken = default)
+    // Revisions isolate delayed writers. Expiration bounds storage for superseded views.
+    internal string SnapshotKey(string period, Guid revision) =>
+        $"{state.KeyPrefix}:leaderboard:weekly:{period}:{revision:N}";
+
+    internal async Task<LeaderboardSnapshot?> TryReadAsync(string period, Guid revision)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        ValidatePeriod(periodStartLocalDate);
-        var scores = await Database
-            .SortedSetRangeByRankWithScoresAsync(
-                ScoresKey(periodStartLocalDate),
-                order: Order.Descending)
-            .ConfigureAwait(false);
-        if (scores.Length == 0)
-        {
-            return [];
-        }
-
-        var playerIds = scores
-            .Select(static entry => (RedisValue)entry.Element.ToString())
-            .ToArray();
-        var wins = await Database
-            .HashGetAsync(WinsKey(periodStartLocalDate), playerIds)
-            .ConfigureAwait(false);
-        var players = new LeaderboardPlayerState[scores.Length];
-        for (var index = 0; index < scores.Length; index++)
-        {
-            players[index] = new LeaderboardPlayerState
-            {
-                PlayerId = scores[index].Element.ToString(),
-                VictoryPoints = Math.Max(0, checked((int)scores[index].Score)),
-                WinCount = wins[index].TryParse(out long winCount)
-                    ? Math.Max(0, checked((int)winCount))
-                    : 0
-            };
-        }
-
-        return players;
+        var value = await Database.StringGetAsync(SnapshotKey(period, revision)).ConfigureAwait(false);
+        if (!value.HasValue)
+            return null;
+        var snapshot = JsonSerializer.Deserialize<LeaderboardSnapshot>((byte[])value!);
+        if (snapshot?.PeriodStartLocalDate != period || snapshot?.Entries == null ||
+            snapshot.Entries.Count > LeaderboardRankingPolicy.MaximumEntries ||
+            snapshot.Entries.Where((entry, index) => entry is null || entry.Rank != index + 1 ||
+                string.IsNullOrWhiteSpace(entry.PlayerId) || entry.VictoryPoints <= 0 || entry.WinCount < 0).Any())
+            return null;
+        return snapshot;
     }
 
-    public async ValueTask UpsertPlayerAsync(
-        string periodStartLocalDate,
-        LeaderboardPlayerState player,
-        CancellationToken cancellationToken = default)
+    internal async Task WriteAsync(Guid revision, LeaderboardSnapshot snapshot)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        ValidatePeriod(periodStartLocalDate);
-        ArgumentNullException.ThrowIfNull(player);
-        if (string.IsNullOrWhiteSpace(player.PlayerId))
-        {
-            throw new ArgumentException("Leaderboard player id is required.", nameof(player));
-        }
-
-        var transaction = Database.CreateTransaction();
-        var score = transaction.SortedSetAddAsync(
-            ScoresKey(periodStartLocalDate),
-            player.PlayerId,
-            Math.Max(0, player.VictoryPoints));
-        var wins = transaction.HashSetAsync(
-            WinsKey(periodStartLocalDate),
-            player.PlayerId,
-            Math.Max(0, player.WinCount));
-        var committed = await transaction
-            .ExecuteAsync()
-            .ConfigureAwait(false);
-        if (!committed)
-        {
-            throw new InvalidOperationException(
-                $"Redis did not commit leaderboard update for '{player.PlayerId}'.");
-        }
-        await Task.WhenAll(score, wins).ConfigureAwait(false);
-    }
-
-    private string KeyPrefix => state.KeyPrefix;
-
-    private RedisKey ScoresKey(string period) => $"{KeyPrefix}:leaderboard:weekly:{period}:scores";
-
-    private RedisKey WinsKey(string period) => $"{KeyPrefix}:leaderboard:weekly:{period}:wins";
-
-    private static void ValidatePeriod(string periodStartLocalDate)
-    {
-        if (string.IsNullOrWhiteSpace(periodStartLocalDate))
-        {
-            throw new ArgumentException(
-                "Leaderboard period start date is required.",
-                nameof(periodStartLocalDate));
-        }
+        await Database.StringSetAsync(
+            SnapshotKey(snapshot.PeriodStartLocalDate, revision),
+            JsonSerializer.SerializeToUtf8Bytes(snapshot),
+            expiry: TimeSpan.FromMinutes(1)).ConfigureAwait(false);
     }
 }

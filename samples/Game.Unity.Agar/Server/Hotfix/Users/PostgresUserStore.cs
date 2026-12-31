@@ -63,6 +63,8 @@ public sealed partial class PostgresUserStore(
             singleton boolean PRIMARY KEY CHECK (singleton),
             zone_id text NOT NULL
         );
+        ALTER TABLE agar_leaderboard_calendar
+            ADD COLUMN IF NOT EXISTS revision uuid NOT NULL DEFAULT gen_random_uuid();
         CREATE TABLE IF NOT EXISTS agar_weekly_scores (
             period_start date NOT NULL CHECK (EXTRACT(isodow FROM period_start) = 1),
             user_id varchar(128) NOT NULL REFERENCES agar_users(user_id) ON DELETE CASCADE,

@@ -45,6 +45,10 @@ public sealed partial class PostgresUserStore
             SELECT CAST(@Period AS date), user_id, awarded_points FROM awards WHERE awarded_points > 0
             ON CONFLICT (period_start, user_id) DO UPDATE
             SET victory_points = agar_weekly_scores.victory_points + EXCLUDED.victory_points
+        ), invalidate AS (
+            -- Lifetime wins can break ties in another week, so rotate one shared board revision.
+            UPDATE agar_leaderboard_calendar SET revision = gen_random_uuid()
+            WHERE singleton AND EXISTS (SELECT 1 FROM awards WHERE awarded_points > 0)
         )
         UPDATE agar_users u
         SET win_count = GREATEST(0, u.win_count) + CASE WHEN u.user_id = @WinnerUserId THEN 1 ELSE 0 END,
