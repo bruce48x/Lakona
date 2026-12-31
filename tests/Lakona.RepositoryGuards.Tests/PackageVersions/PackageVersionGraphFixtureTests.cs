@@ -1,4 +1,6 @@
-using Lakona.RepositoryGuards.Tests.ProjectSystemConsumers;
+using Lakona.VersionGuard.PackageVersions;
+using Lakona.VersionGuard.ProjectSystemConsumers;
+using Lakona.VersionGuard;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests.PackageVersions;
@@ -8,8 +10,8 @@ public sealed class PackageVersionGraphFixtureTests
     [Fact]
     public void PackageProjectReader_LoadsPackableProjectsAndEdges()
     {
-        using var fixture = FixtureRepository.Create();
-        fixture.WriteProject("src/A/A.csproj", """
+        using var fixture = new TemporaryDirectory();
+        fixture.WriteFile("src/A/A.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <PackageId>A</PackageId>
@@ -20,7 +22,7 @@ public sealed class PackageVersionGraphFixtureTests
               </ItemGroup>
             </Project>
             """);
-        fixture.WriteProject("src/B/B.csproj", """
+        fixture.WriteFile("src/B/B.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <PackageId>B</PackageId>
@@ -29,7 +31,7 @@ public sealed class PackageVersionGraphFixtureTests
             </Project>
             """);
 
-        var projects = PackageProjectReader.ReadCurrent(fixture.Root);
+        var projects = PackageProjectReader.Read(ReadProjects(fixture.Root));
 
         var a = Assert.Single(projects, project => project.PackageId == "A");
         Assert.Equal("1.0.0", a.Version);
@@ -40,8 +42,8 @@ public sealed class PackageVersionGraphFixtureTests
     [Fact]
     public void PackageProjectReader_NormalizesMsBuildBackslashPathsOnAllPlatforms()
     {
-        using var fixture = FixtureRepository.Create();
-        fixture.WriteProject("src/A/A.csproj", """
+        using var fixture = new TemporaryDirectory();
+        fixture.WriteFile("src/A/A.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <PackageId>A</PackageId>
@@ -58,7 +60,7 @@ public sealed class PackageVersionGraphFixtureTests
               </Target>
             </Project>
             """);
-        fixture.WriteProject("src/B/B.csproj", """
+        fixture.WriteFile("src/B/B.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <PackageId>B</PackageId>
@@ -68,7 +70,7 @@ public sealed class PackageVersionGraphFixtureTests
             """);
         fixture.WriteFile("src/Shared.cs", "internal static class SharedMarker { }");
 
-        var projects = PackageProjectReader.ReadCurrent(fixture.Root);
+        var projects = PackageProjectReader.Read(ReadProjects(fixture.Root));
 
         var a = Assert.Single(projects, project => project.PackageId == "A");
         var expectedB = PackageProjectReader.NormalizePath(Path.Combine(fixture.Root, "src", "B", "B.csproj"));
@@ -81,8 +83,8 @@ public sealed class PackageVersionGraphFixtureTests
     [Fact]
     public void PackageProjectReader_IgnoresNonPackableProjects()
     {
-        using var fixture = FixtureRepository.Create();
-        fixture.WriteProject("src/A/A.csproj", """
+        using var fixture = new TemporaryDirectory();
+        fixture.WriteFile("src/A/A.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <PackageId>A</PackageId>
@@ -92,7 +94,7 @@ public sealed class PackageVersionGraphFixtureTests
             </Project>
             """);
 
-        var projects = PackageProjectReader.ReadCurrent(fixture.Root);
+        var projects = PackageProjectReader.Read(ReadProjects(fixture.Root));
 
         Assert.Empty(projects);
     }
@@ -261,8 +263,8 @@ public sealed class PackageVersionGraphFixtureTests
     [Fact]
     public void PackageProjectReader_IgnoresSuppressedProjectReferences()
     {
-        using var fixture = FixtureRepository.Create();
-        fixture.WriteProject("src/A/A.csproj", """
+        using var fixture = new TemporaryDirectory();
+        fixture.WriteFile("src/A/A.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <PackageId>A</PackageId>
@@ -273,7 +275,7 @@ public sealed class PackageVersionGraphFixtureTests
               </ItemGroup>
             </Project>
             """);
-        fixture.WriteProject("src/B/B.csproj", """
+        fixture.WriteFile("src/B/B.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <PackageId>B</PackageId>
@@ -282,7 +284,7 @@ public sealed class PackageVersionGraphFixtureTests
             </Project>
             """);
 
-        var projects = PackageProjectReader.ReadCurrent(fixture.Root);
+        var projects = PackageProjectReader.Read(ReadProjects(fixture.Root));
 
         var a = Assert.Single(projects, project => project.PackageId == "A");
         Assert.Empty(a.ProjectReferences);
@@ -291,8 +293,8 @@ public sealed class PackageVersionGraphFixtureTests
     [Fact]
     public void PackageInputProject_RequiresOwningPackageVersionBumpWhenInternalAssemblyChanges()
     {
-        using var fixture = FixtureRepository.Create();
-        fixture.WriteProject("src/A/A.csproj", """
+        using var fixture = new TemporaryDirectory();
+        fixture.WriteFile("src/A/A.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <PackageId>A</PackageId>
@@ -303,7 +305,7 @@ public sealed class PackageVersionGraphFixtureTests
               </ItemGroup>
             </Project>
             """);
-        fixture.WriteProject("src/B/B.csproj", """
+        fixture.WriteFile("src/B/B.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <IsPackable>false</IsPackable>
@@ -311,7 +313,7 @@ public sealed class PackageVersionGraphFixtureTests
             </Project>
             """);
 
-        var projects = PackageProjectReader.ReadCurrent(fixture.Root);
+        var projects = PackageProjectReader.Read(ReadProjects(fixture.Root));
         var changedSource = PackageProjectReader.NormalizePath(Path.Combine(
             fixture.Root,
             "src",
@@ -326,27 +328,27 @@ public sealed class PackageVersionGraphFixtureTests
     [Fact]
     public void GitChangeSetReader_UsesPreviousToolVersionCommitWhenHeadBumpsTool()
     {
-        using var fixture = FixtureRepository.CreateGitRepository();
+        using var fixture = TemporaryGitRepository.Create(TestContext.Current.CancellationToken);
         fixture.WriteFile("Lakona.slnx", "");
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
-        fixture.WriteProject("src/A/A.csproj", PackageProject("A", "1.0.0"));
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
+        fixture.WriteFile("src/A/A.csproj", PackageProject("A", "1.0.0"));
         fixture.WriteFile("src/A/A.cs", "internal sealed class A { }");
-        fixture.Commit("Initial package state");
+        fixture.Commit("Initial package state", TestContext.Current.CancellationToken);
 
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
-        var previousToolVersionCommit = fixture.Commit("Bump tool to 0.2.0");
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
+        var previousToolVersionCommit = fixture.Commit("Bump tool to 0.2.0", TestContext.Current.CancellationToken);
 
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0") + "\n<!-- Packaging note -->");
-        fixture.Commit("Edit tool project without changing its version");
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0") + "\n<!-- Packaging note -->");
+        fixture.Commit("Edit tool project without changing its version", TestContext.Current.CancellationToken);
 
         fixture.WriteFile("src/A/A.cs", "internal sealed class A { public int Value => 1; }");
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.3.0"));
-        fixture.Commit("Bump tool to 0.3.0");
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.3.0"));
+        fixture.Commit("Bump tool to 0.3.0", TestContext.Current.CancellationToken);
 
-        var changeSet = fixture.ReadChangeSetWithDefaultEnvironment();
+        var changeSet = new GitChangeSetReader(fixture.Reader, GuardRange.Development).Read();
 
-        Assert.Equal(previousToolVersionCommit, changeSet.BaseRef);
-        Assert.Equal("HEAD", changeSet.HeadRef);
+        Assert.Equal(previousToolVersionCommit, changeSet.Baseline.Name);
+        Assert.Equal(fixture.Head, changeSet.Candidate.Name);
         Assert.Contains(changeSet.ChangedPaths, path => path.EndsWith("src/A/A.cs", StringComparison.Ordinal));
         Assert.Contains(changeSet.ChangedPaths, path => path.EndsWith("src/Lakona.Tool/Lakona.Tool.csproj", StringComparison.Ordinal));
     }
@@ -354,21 +356,21 @@ public sealed class PackageVersionGraphFixtureTests
     [Fact]
     public void GitChangeSetReader_UsesToolVersionParentWhenOnlyOneToolAnchorExists()
     {
-        using var fixture = FixtureRepository.CreateGitRepository();
+        using var fixture = TemporaryGitRepository.Create(TestContext.Current.CancellationToken);
         fixture.WriteFile("Lakona.slnx", "");
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
-        fixture.WriteProject("src/A/A.csproj", PackageProject("A", "1.0.0"));
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
+        fixture.WriteFile("src/A/A.csproj", PackageProject("A", "1.0.0"));
         fixture.WriteFile("src/A/A.cs", "internal sealed class A { }");
-        var initialCommit = fixture.Commit("Initial package state");
+        var initialCommit = fixture.Commit("Initial package state", TestContext.Current.CancellationToken);
 
         fixture.WriteFile("src/A/A.cs", "internal sealed class A { public int Value => 1; }");
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
-        fixture.Commit("Bump first tool anchor");
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
+        fixture.Commit("Bump first tool anchor", TestContext.Current.CancellationToken);
 
-        var changeSet = fixture.ReadChangeSetWithDefaultEnvironment();
+        var changeSet = new GitChangeSetReader(fixture.Reader, GuardRange.Development).Read();
 
-        Assert.Equal(initialCommit, changeSet.BaseRef);
-        Assert.Equal("HEAD", changeSet.HeadRef);
+        Assert.Equal(initialCommit, changeSet.Baseline.Name);
+        Assert.Equal(fixture.Head, changeSet.Candidate.Name);
         Assert.Contains(changeSet.ChangedPaths, path => path.EndsWith("src/A/A.cs", StringComparison.Ordinal));
         Assert.Contains(changeSet.ChangedPaths, path => path.EndsWith("src/Lakona.Tool/Lakona.Tool.csproj", StringComparison.Ordinal));
     }
@@ -376,47 +378,47 @@ public sealed class PackageVersionGraphFixtureTests
     [Fact]
     public void GitChangeSetReader_DoesNotTreatNestedDirectoryBuildPropsAsPackageRelevant()
     {
-        using var fixture = FixtureRepository.CreateGitRepository();
+        using var fixture = TemporaryGitRepository.Create(TestContext.Current.CancellationToken);
         fixture.WriteFile("Lakona.slnx", "");
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
-        fixture.WriteProject("src/A/A.csproj", PackageProject("A", "1.0.0"));
-        fixture.Commit("Initial package state");
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
+        fixture.WriteFile("src/A/A.csproj", PackageProject("A", "1.0.0"));
+        fixture.Commit("Initial package state", TestContext.Current.CancellationToken);
 
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
-        var previousToolVersionCommit = fixture.Commit("Bump tool to 0.2.0");
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
+        var previousToolVersionCommit = fixture.Commit("Bump tool to 0.2.0", TestContext.Current.CancellationToken);
 
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.3.0"));
-        fixture.Commit("Bump tool to 0.3.0");
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.3.0"));
+        fixture.Commit("Bump tool to 0.3.0", TestContext.Current.CancellationToken);
 
         fixture.WriteFile("samples/Game/Shared/Directory.Build.props", "<Project />");
-        fixture.Commit("Add sample-local build props");
+        fixture.Commit("Add sample-local build props", TestContext.Current.CancellationToken);
 
-        var changeSet = fixture.ReadChangeSetWithDefaultEnvironment();
+        var changeSet = new GitChangeSetReader(fixture.Reader, GuardRange.Development).Read();
 
-        Assert.Equal(previousToolVersionCommit, changeSet.BaseRef);
+        Assert.Equal(previousToolVersionCommit, changeSet.Baseline.Name);
     }
 
     [Fact]
     public void GitChangeSetReader_UsesToolVersionAnchorForDirtyWorktree()
     {
-        using var fixture = FixtureRepository.CreateGitRepository();
+        using var fixture = TemporaryGitRepository.Create(TestContext.Current.CancellationToken);
         fixture.WriteFile("Lakona.slnx", "");
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
-        fixture.WriteProject("src/A/A.csproj", PackageProject("A", "1.0.0"));
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
+        fixture.WriteFile("src/A/A.csproj", PackageProject("A", "1.0.0"));
         fixture.WriteFile("src/A/A.cs", "internal sealed class A { }");
-        fixture.Commit("Initial package state");
+        fixture.Commit("Initial package state", TestContext.Current.CancellationToken);
 
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
-        var toolVersionCommit = fixture.Commit("Bump tool to 0.2.0");
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
+        var toolVersionCommit = fixture.Commit("Bump tool to 0.2.0", TestContext.Current.CancellationToken);
 
         fixture.WriteFile("src/A/A.cs", "internal sealed class A { public int Value => 1; }");
-        fixture.Commit("Change package A after tool anchor");
+        fixture.Commit("Change package A after tool anchor", TestContext.Current.CancellationToken);
         fixture.WriteFile("src/A/Untracked.cs", "internal sealed class Untracked { }");
 
-        var changeSet = fixture.ReadChangeSetWithDefaultEnvironment();
+        var changeSet = new GitChangeSetReader(fixture.Reader, GuardRange.Development).Read();
 
-        Assert.Equal(toolVersionCommit, changeSet.BaseRef);
-        Assert.Equal("WORKTREE", changeSet.HeadRef);
+        Assert.Equal(toolVersionCommit, changeSet.Baseline.Name);
+        Assert.Equal("WORKTREE", changeSet.Candidate.Name);
         Assert.Contains(changeSet.ChangedPaths, path => path.EndsWith("src/A/A.cs", StringComparison.Ordinal));
         Assert.Contains(changeSet.ChangedPaths, path => path.EndsWith("src/A/Untracked.cs", StringComparison.Ordinal));
     }
@@ -424,11 +426,11 @@ public sealed class PackageVersionGraphFixtureTests
     [Fact]
     public void ProjectSystemConsumerVersionGuard_RequiresToolBumpAfterLatestToolAnchor()
     {
-        using var fixture = FixtureRepository.CreateGitRepository();
+        using var fixture = TemporaryGitRepository.Create(TestContext.Current.CancellationToken);
         fixture.WriteFile("Lakona.slnx", "");
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
-        fixture.WriteProject("src/A/A.csproj", PackageProject("A", "1.0.0"));
-        fixture.WriteProject("src/Lakona.ProjectSystem/Lakona.ProjectSystem.csproj", """
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.1.0"));
+        fixture.WriteFile("src/A/A.csproj", PackageProject("A", "1.0.0"));
+        fixture.WriteFile("src/Lakona.ProjectSystem/Lakona.ProjectSystem.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <IsPackable>false</IsPackable>
@@ -439,19 +441,19 @@ public sealed class PackageVersionGraphFixtureTests
             </Project>
             """);
         fixture.WriteFile("src/A/A.cs", "internal sealed class A { }");
-        fixture.Commit("Initial package state");
+        fixture.Commit("Initial package state", TestContext.Current.CancellationToken);
 
-        fixture.WriteProject("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
-        var latestToolVersionCommit = fixture.Commit("Bump tool to 0.2.0");
+        fixture.WriteFile("src/Lakona.Tool/Lakona.Tool.csproj", ToolProject("0.2.0"));
+        var latestToolVersionCommit = fixture.Commit("Bump tool to 0.2.0", TestContext.Current.CancellationToken);
 
-        fixture.WriteProject("src/A/A.csproj", PackageProject("A", "1.1.0"));
+        fixture.WriteFile("src/A/A.csproj", PackageProject("A", "1.1.0"));
         fixture.WriteFile("src/A/A.cs", "internal sealed class A { public int Value => 1; }");
-        fixture.Commit("Bump package A without tool");
+        fixture.Commit("Bump package A without tool", TestContext.Current.CancellationToken);
 
-        var changeSet = fixture.ReadChangeSetWithDefaultEnvironment();
-        var baseProjects = PackageProjectReader.ReadAtGitRef(fixture.Root, changeSet.BaseRef);
-        var headProjects = PackageProjectReader.ReadAtGitRef(fixture.Root, changeSet.HeadRef);
-        var inputs = ProjectSystemReleaseInputs.ReadCurrent(fixture.Root);
+        var changeSet = new GitChangeSetReader(fixture.Reader, GuardRange.Development).Read();
+        var baseProjects = PackageProjectReader.Read(changeSet.Baseline);
+        var headProjects = PackageProjectReader.Read(changeSet.Candidate);
+        var inputs = ProjectSystemReleaseInputs.Read(changeSet.Candidate);
         var baseToolVersion = Assert.Single(baseProjects, project => project.PackageId == "Lakona.Tool").Version;
         var headToolVersion = Assert.Single(headProjects, project => project.PackageId == "Lakona.Tool").Version;
 
@@ -463,7 +465,7 @@ public sealed class PackageVersionGraphFixtureTests
             changeSet.ChangedPaths,
             inputs);
 
-        Assert.Equal(latestToolVersionCommit, changeSet.BaseRef);
+        Assert.Equal(latestToolVersionCommit, changeSet.Baseline.Name);
         Assert.False(result.Succeeded);
     }
 
@@ -512,6 +514,10 @@ public sealed class PackageVersionGraphFixtureTests
             packedInputs.Select(PackageProjectReader.NormalizePath).ToArray());
     }
 
+    private static RepositorySnapshot ReadProjects(string root) =>
+        RepositorySnapshot.WorkingTree(root, Directory.EnumerateFiles(root, "*.csproj", SearchOption.AllDirectories)
+            .ToDictionary(path => Path.GetRelativePath(root, path).Replace('\\', '/'), path => System.Xml.Linq.XDocument.Load(path)));
+
     private static string ToolProject(string version) => PackageProject("Lakona.Tool", version);
 
     private static string PackageProject(string packageId, string version) => $$"""
@@ -523,78 +529,4 @@ public sealed class PackageVersionGraphFixtureTests
         </Project>
         """;
 
-    private sealed class FixtureRepository : IDisposable
-    {
-        private FixtureRepository(string root)
-        {
-            Root = root;
-        }
-
-        public string Root { get; }
-
-        public static FixtureRepository Create()
-        {
-            var root = Path.Combine(Path.GetTempPath(), "lakona-version-guard-fixtures", Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(root);
-            return new FixtureRepository(root);
-        }
-
-        public static FixtureRepository CreateGitRepository()
-        {
-            var fixture = Create();
-            fixture.Git("init");
-            fixture.Git("config", "user.email", "test@example.invalid");
-            fixture.Git("config", "user.name", "Lakona Test");
-            return fixture;
-        }
-
-        public void WriteProject(string relativePath, string content)
-        {
-            WriteFile(relativePath, content);
-        }
-
-        public void WriteFile(string relativePath, string content)
-        {
-            var path = Path.Combine(Root, relativePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, content.Replace("\r\n", "\n"));
-        }
-
-        public string Commit(string message)
-        {
-            Git("add", ".");
-            Git("commit", "-m", message);
-            return Git("rev-parse", "HEAD").Trim();
-        }
-
-        public GitChangeSet ReadChangeSetWithDefaultEnvironment()
-        {
-            var previousBase = Environment.GetEnvironmentVariable("LAKONA_VERSION_GUARD_BASE");
-            var previousHead = Environment.GetEnvironmentVariable("LAKONA_VERSION_GUARD_HEAD");
-            try
-            {
-                Environment.SetEnvironmentVariable("LAKONA_VERSION_GUARD_BASE", null);
-                Environment.SetEnvironmentVariable("LAKONA_VERSION_GUARD_HEAD", null);
-                return GitChangeSetReader.Read(Root);
-            }
-            finally
-            {
-                Environment.SetEnvironmentVariable("LAKONA_VERSION_GUARD_BASE", previousBase);
-                Environment.SetEnvironmentVariable("LAKONA_VERSION_GUARD_HEAD", previousHead);
-            }
-        }
-
-        private string Git(params string[] arguments) => GitRunner.Run(Root, arguments);
-
-        public void Dispose()
-        {
-            if (Directory.Exists(Root))
-            {
-                foreach (var path in Directory.GetFileSystemEntries(Root, "*", SearchOption.AllDirectories))
-                    File.SetAttributes(path, FileAttributes.Normal);
-
-                Directory.Delete(Root, recursive: true);
-            }
-        }
-    }
 }

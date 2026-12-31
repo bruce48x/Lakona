@@ -1,7 +1,7 @@
-using Lakona.RepositoryGuards.Tests.PackageVersions;
-using Lakona.RepositoryGuards.Tests.ProjectSystemConsumers;
+using Lakona.VersionGuard.PackageVersions;
+using Lakona.VersionGuard.ProjectSystemConsumers;
 
-namespace Lakona.RepositoryGuards.Tests.HubVersions;
+namespace Lakona.VersionGuard.HubVersions;
 
 internal static class HubVersionGuard
 {

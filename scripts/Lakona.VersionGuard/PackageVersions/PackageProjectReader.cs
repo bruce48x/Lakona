@@ -1,19 +1,15 @@
 using System.Xml.Linq;
 
-namespace Lakona.RepositoryGuards.Tests.PackageVersions;
+namespace Lakona.VersionGuard.PackageVersions;
 
 internal static class PackageProjectReader
 {
-    public static IReadOnlyList<PackageProject> ReadCurrent(string repositoryRoot)
+    public static IReadOnlyList<PackageProject> Read(RepositorySnapshot snapshot)
     {
         var projects = new List<PackageProject>();
-        var sourceRoot = Path.Combine(repositoryRoot, "src");
-        if (!Directory.Exists(sourceRoot))
-            return projects;
-
-        foreach (var projectPath in Directory.GetFiles(sourceRoot, "*.csproj", SearchOption.AllDirectories).OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        foreach (var (relativePath, document) in snapshot.Projects.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            var document = XDocument.Load(projectPath);
+            var projectPath = Path.Combine(snapshot.Root, relativePath);
             var packageId = ReadProperty(document, "PackageId");
             var version = ReadProperty(document, "Version");
             var isPackable = ReadProperty(document, "IsPackable");
@@ -31,43 +27,6 @@ internal static class PackageProjectReader
                 ReadProjectReferences(projectPath, document),
                 ReadVersionSourceReferences(projectPath, document),
                 ReadPackedInputPaths(projectPath, document)));
-        }
-
-        return projects;
-    }
-
-    public static IReadOnlyList<PackageProject> ReadAtGitRef(string repositoryRoot, string gitRef)
-    {
-        if (string.Equals(gitRef, "WORKTREE", StringComparison.Ordinal))
-            return ReadCurrent(repositoryRoot);
-
-        var projects = new List<PackageProject>();
-        var projectList = GitRunner.Run(repositoryRoot, "ls-tree", "-r", "--name-only", gitRef, "src")
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase));
-
-        foreach (var relativeProjectPath in projectList)
-        {
-            var xml = GitRunner.Run(repositoryRoot, "show", $"{gitRef}:{relativeProjectPath}");
-            var document = XDocument.Parse(xml);
-            var packageId = ReadProperty(document, "PackageId");
-            var version = ReadProperty(document, "Version");
-            var isPackable = ReadProperty(document, "IsPackable");
-            if (string.IsNullOrWhiteSpace(packageId) ||
-                string.IsNullOrWhiteSpace(version) ||
-                string.Equals(isPackable, "false", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var absoluteProjectPath = Path.Combine(repositoryRoot, relativeProjectPath);
-            projects.Add(new PackageProject(
-                NormalizePath(absoluteProjectPath),
-                packageId,
-                version,
-                ReadProjectReferences(absoluteProjectPath, document),
-                ReadVersionSourceReferences(absoluteProjectPath, document),
-                ReadPackedInputPaths(absoluteProjectPath, document)));
         }
 
         return projects;

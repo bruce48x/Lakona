@@ -1,6 +1,7 @@
 using System.Xml.Linq;
+using Lakona.VersionGuard.PackageVersions;
 
-namespace Lakona.RepositoryGuards.Tests.ProjectSystemConsumers;
+namespace Lakona.VersionGuard.ProjectSystemConsumers;
 
 internal sealed class ProjectSystemReleaseInputs
 {
@@ -17,11 +18,12 @@ internal sealed class ProjectSystemReleaseInputs
 
     public static ProjectSystemReleaseInputs Create(params string[] paths) => new(paths);
 
-    public static ProjectSystemReleaseInputs ReadCurrent(string repositoryRoot)
+    public static ProjectSystemReleaseInputs Read(RepositorySnapshot snapshot)
     {
+        var repositoryRoot = snapshot.Root;
         var projectPath = Path.Combine(repositoryRoot, ProjectPath.Replace('/', Path.DirectorySeparatorChar));
         var projectDirectory = Path.GetDirectoryName(projectPath)!;
-        var paths = XDocument.Load(projectPath)
+        var paths = snapshot.RequireProject(ProjectPath)
             .Descendants("XmlPeek")
             .Where(element => string.Equals(
                 element.Attribute("Query")?.Value,

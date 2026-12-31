@@ -19,6 +19,9 @@
         <Project Path="samples/Game.Unity.MMO/Server/App/Server.App.csproj" />
         <Project Path="samples/Game.Unity.MMO/Server/Hotfix/Server.Hotfix.csproj" />
     </Folder>
+  <Folder Name="/scripts/">
+    <Project Path="scripts/Lakona.VersionGuard/Lakona.VersionGuard.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Lakona.Hub/Lakona.Hub.csproj" />
     <Project Path="src/Lakona.Hub.Installation/Lakona.Hub.Installation.csproj" />

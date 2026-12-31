@@ -1,4 +1,3 @@
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -9,7 +8,7 @@ public sealed class HotfixGeneratorArchitectureRepositoryTests
     public void Actor_generator_has_one_reachable_emission_graph()
     {
         var generatorRoot = Path.Combine(
-            GitChangeSetReader.FindRepositoryRoot(),
+            RepositoryRoot.Find(),
             "src",
             "Lakona.Game.Server.Hotfix.Generators");
         var source = Read(generatorRoot, "HotfixActorGenerator.cs");
@@ -45,7 +44,7 @@ public sealed class HotfixGeneratorArchitectureRepositoryTests
     public void Hotfix_generator_implementation_is_split_by_product()
     {
         var generatorRoot = Path.Combine(
-            GitChangeSetReader.FindRepositoryRoot(),
+            RepositoryRoot.Find(),
             "src",
             "Lakona.Game.Server.Hotfix.Generators");
 

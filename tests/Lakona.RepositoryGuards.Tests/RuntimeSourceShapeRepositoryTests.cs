@@ -1,4 +1,3 @@
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -80,7 +79,7 @@ public sealed class RuntimeSourceShapeRepositoryTests
     private static string ReadSource(params string[] relativePath)
     {
         var path = Path.Combine(
-            [GitChangeSetReader.FindRepositoryRoot(), "src", .. relativePath]);
+            [RepositoryRoot.Find(), "src", .. relativePath]);
         return File.ReadAllText(path);
     }
 }

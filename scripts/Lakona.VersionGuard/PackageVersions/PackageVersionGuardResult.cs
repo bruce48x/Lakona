@@ -1,4 +1,4 @@
-namespace Lakona.RepositoryGuards.Tests.PackageVersions;
+namespace Lakona.VersionGuard.PackageVersions;
 
 internal sealed record PackageVersionGuardResult(IReadOnlyList<PackageVersionFailure> Failures);
 

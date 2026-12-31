@@ -1,6 +1,5 @@
 using System.Xml.Linq;
 using System.Text.RegularExpressions;
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -10,7 +9,7 @@ public sealed class PackageOwnershipRepositoryTests
     [Fact]
     public void Project_system_is_an_internal_module_without_package_identity()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var projectPath = Path.Combine(
             repositoryRoot,
             "src",
@@ -40,7 +39,7 @@ public sealed class PackageOwnershipRepositoryTests
     [Fact]
     public void Project_system_grants_internal_access_only_to_its_own_tests()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var projectPath = Path.Combine(
             repositoryRoot,
             "src",
@@ -74,7 +73,7 @@ public sealed class PackageOwnershipRepositoryTests
     [Fact]
     public void Rpc_core_owns_the_bundled_rpc_analyzer_as_a_package_input()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var projectPath = Path.Combine(
             repositoryRoot,
             "src",
@@ -94,7 +93,7 @@ public sealed class PackageOwnershipRepositoryTests
     [Fact]
     public void Rpc_core_does_not_name_friend_assemblies()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var projectPath = Path.Combine(
             repositoryRoot,
             "src",
@@ -116,7 +115,7 @@ public sealed class PackageOwnershipRepositoryTests
     [Fact]
     public void Rpc_server_does_not_grant_friend_access_to_game_server()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var projectPath = Path.Combine(
             repositoryRoot,
             "src",
@@ -142,7 +141,7 @@ public sealed class PackageOwnershipRepositoryTests
     [Fact]
     public void Hotfix_authoring_surface_is_compiled_into_game_server()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var oldProjectRoot = Path.Combine(
             repositoryRoot,
             "src",
@@ -177,7 +176,7 @@ public sealed class PackageOwnershipRepositoryTests
     [Fact]
     public void Game_server_declares_each_test_friend_once_in_its_project()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var projectPath = Path.Combine(
             repositoryRoot,
             "src",
@@ -214,7 +213,7 @@ public sealed class PackageOwnershipRepositoryTests
     [Fact]
     public void Production_assemblies_do_not_grant_friend_access()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var sourceRoot = Path.Combine(repositoryRoot, "src");
         var productionFriends = new List<string>();
 

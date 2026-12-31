@@ -1,4 +1,4 @@
-namespace Lakona.RepositoryGuards.Tests.ProjectSystemConsumers;
+namespace Lakona.VersionGuard.ProjectSystemConsumers;
 
 internal static class ProjectSystemConsumerVersionGuard
 {

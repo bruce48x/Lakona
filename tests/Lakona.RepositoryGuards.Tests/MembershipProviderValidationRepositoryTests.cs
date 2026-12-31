@@ -1,4 +1,3 @@
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -10,7 +9,7 @@ public sealed class MembershipProviderValidationRepositoryTests
     [Fact]
     public void DailyValidation_RunsEveryMembershipProviderAgainstTheSharedContract()
     {
-        var root = GitChangeSetReader.FindRepositoryRoot();
+        var root = RepositoryRoot.Find();
         var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "daily-validation.yml"));
         var regularWorkflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "publish-nuget.yml"));
 
@@ -25,7 +24,7 @@ public sealed class MembershipProviderValidationRepositoryTests
     [Fact]
     public void GodotValidation_GeneratesThePostgresMembershipConfiguration()
     {
-        var root = GitChangeSetReader.FindRepositoryRoot();
+        var root = RepositoryRoot.Find();
         var validationScript = File.ReadAllText(Path.Combine(
             root,
             "scripts",

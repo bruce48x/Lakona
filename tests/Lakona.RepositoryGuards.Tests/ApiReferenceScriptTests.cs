@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -98,7 +97,7 @@ public sealed class ApiReferenceScriptTests
             this.framework = framework;
             Directory.CreateDirectory(Path.GetDirectoryName(Script)!);
             Directory.CreateDirectory(Unrelated);
-            File.Copy(Path.Combine(GitChangeSetReader.FindRepositoryRoot(), "scripts", "rpc", "generate-api-reference.ps1"), Script);
+            File.Copy(Path.Combine(RepositoryRoot.Find(), "scripts", "rpc", "generate-api-reference.ps1"), Script);
             File.WriteAllText(Path.Combine(Root, "CONTRIBUTING.md"), "Fixture repository entry point.");
             foreach (var package in Packages)
             {

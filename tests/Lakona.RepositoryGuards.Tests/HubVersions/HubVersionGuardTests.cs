@@ -1,4 +1,5 @@
-using Lakona.RepositoryGuards.Tests.ProjectSystemConsumers;
+using Lakona.VersionGuard.HubVersions;
+using Lakona.VersionGuard.ProjectSystemConsumers;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests.HubVersions;

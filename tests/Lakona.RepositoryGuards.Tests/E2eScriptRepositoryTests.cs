@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -9,7 +8,7 @@ public sealed class E2eScriptRepositoryTests
     [Fact]
     public void LocalFeed_builds_release_outputs_before_packing_without_rebuilding()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var scriptPath = Path.Combine(repositoryRoot, "scripts", "run-e2e.ps1");
         var script = File.ReadAllText(scriptPath);
         const string buildCommand =
@@ -39,7 +38,7 @@ public sealed class E2eScriptRepositoryTests
     [InlineData("test-docs-consistency.ps1", "Documentation consistency contract: PASS")]
     public async Task E2e_script_contracts(string scriptName, string successMarker)
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var contractScript = Path.Combine(
             repositoryRoot,
             "tests",

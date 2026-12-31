@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -10,7 +9,7 @@ public sealed class PackageReadmeLinkRepositoryTests
     public void Package_readme_repository_links_resolve_to_files_and_sections()
     {
         const string repositoryUrl = "https://github.com/bruce48x/Lakona/blob/main/";
-        var root = GitChangeSetReader.FindRepositoryRoot();
+        var root = RepositoryRoot.Find();
         var failures = new List<string>();
 
         foreach (var directory in Directory.GetDirectories(Path.Combine(root, "src")))

@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests.GitHooks;
@@ -11,13 +9,13 @@ public sealed class GitHookRepositoryTests
     {
         using var fixture = GitHookFixture.Create();
 
-        var result = RunPowerShell(
+        var result = fixture.RunPowerShell(
             fixture.RepositoryInstallScript,
             "-RepositoryRoot",
             fixture.Root);
 
         AssertPowerShellSucceeded(result);
-        Assert.Equal(".githooks", GitRunner.Run(fixture.Root, "config", "--get", "core.hooksPath").Trim());
+        Assert.Equal(".githooks", fixture.Repository.HooksPath);
         var prePushHook = File.ReadAllText(Path.Combine(fixture.Root, ".githooks", "pre-push"));
         Assert.Contains("scripts/git/pre-push.ps1", prePushHook, StringComparison.Ordinal);
     }
@@ -34,14 +32,14 @@ public sealed class GitHookRepositoryTests
             File.Delete(configLockPath);
         }, TestContext.Current.CancellationToken);
 
-        var result = RunPowerShell(
+        var result = fixture.RunPowerShell(
             fixture.RepositoryInstallScript,
             "-RepositoryRoot",
             fixture.Root);
         await releaseLock;
 
         AssertPowerShellSucceeded(result);
-        Assert.Equal(".githooks", GitRunner.Run(fixture.Root, "config", "--get", "core.hooksPath").Trim());
+        Assert.Equal(".githooks", fixture.Repository.HooksPath);
     }
 
     [Fact]
@@ -50,7 +48,7 @@ public sealed class GitHookRepositoryTests
         using var fixture = GitHookFixture.Create();
         fixture.Stage("docs/note.md", "documentation");
 
-        var result = RunPowerShell(
+        var result = fixture.RunPowerShell(
             fixture.RepositoryPreCommitScript,
             "-RepositoryRoot",
             fixture.Root);
@@ -65,7 +63,7 @@ public sealed class GitHookRepositoryTests
         using var fixture = GitHookFixture.Create(useRealGuard: true);
         fixture.Stage(".github/workflows/pages.yml", "documentation workflow");
 
-        var result = RunPowerShell(
+        var result = fixture.RunPowerShell(
             fixture.RepositoryGuardScript,
             "-RepositoryRoot",
             fixture.Root);
@@ -85,7 +83,7 @@ public sealed class GitHookRepositoryTests
         using var fixture = GitHookFixture.Create(useRealGuard: true);
         fixture.Stage(relativePath, "release input");
 
-        var result = RunPowerShell(
+        var result = fixture.RunPowerShell(
             fixture.RepositoryGuardScript,
             "-RepositoryRoot",
             fixture.Root);
@@ -97,7 +95,7 @@ public sealed class GitHookRepositoryTests
     [Fact]
     public void Repository_test_script_runs_projects_sequentially_with_isolated_artifacts()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var testScript = File.ReadAllText(Path.Combine(repositoryRoot, "scripts", "test.ps1"));
         var normalized = testScript.Replace('\\', '/');
 
@@ -116,7 +114,7 @@ public sealed class GitHookRepositoryTests
     [Fact]
     public void Repository_test_solution_contains_every_test_project()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var testsRoot = Path.Combine(repositoryRoot, "tests");
         var expected = Directory
             .GetFiles(testsRoot, "*.csproj", SearchOption.AllDirectories)
@@ -140,7 +138,7 @@ public sealed class GitHookRepositoryTests
     {
         using var fixture = GitHookFixture.Create();
 
-        var result = RunPowerShell(
+        var result = fixture.RunPowerShell(
             fixture.RepositoryPrePushScript,
             "-RepositoryRoot",
             fixture.Root);
@@ -160,7 +158,7 @@ public sealed class GitHookRepositoryTests
     {
         using var fixture = GitHookFixture.Create(GitHookFixture.RepositoryTestsFailureExitCode);
 
-        var result = RunPowerShell(
+        var result = fixture.RunPowerShell(
             fixture.RepositoryPrePushScript,
             "-RepositoryRoot",
             fixture.Root);
@@ -176,11 +174,11 @@ public sealed class GitHookRepositoryTests
         using var fixture = GitHookFixture.Create(e2eExitCode: 0);
         fixture.CommitAll();
 
-        var first = RunPowerShell(
+        var first = fixture.RunPowerShell(
             fixture.RepositoryPrePushScript,
             "-RepositoryRoot",
             fixture.Root);
-        var second = RunPowerShell(
+        var second = fixture.RunPowerShell(
             fixture.RepositoryPrePushScript,
             "-RepositoryRoot",
             fixture.Root);
@@ -201,11 +199,11 @@ public sealed class GitHookRepositoryTests
         using var fixture = GitHookFixture.Create();
         fixture.CommitAll();
 
-        var first = RunPowerShell(
+        var first = fixture.RunPowerShell(
             fixture.RepositoryPrePushScript,
             "-RepositoryRoot",
             fixture.Root);
-        var second = RunPowerShell(
+        var second = fixture.RunPowerShell(
             fixture.RepositoryPrePushScript,
             "-RepositoryRoot",
             fixture.Root);
@@ -227,15 +225,15 @@ public sealed class GitHookRepositoryTests
         using var fixture = GitHookFixture.Create();
         fixture.Stage("scripts/rpc/check-docs-consistency.ps1", "param($RepositoryRoot)\nWrite-Host 'Checked docs'");
         fixture.CommitAll();
-        var baseline = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+        var baseline = fixture.Repository.Head;
         fixture.Stage("blog/fixture.txt", $"Building committed blog\n{buildExit}");
         fixture.CommitAll();
-        var tip = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+        var tip = fixture.Repository.Head;
         fixture.Stage("blog/fixture.txt", "Wrong checkout\n99");
 
         var result = fixture.RunPushUpdates($"refs/heads/main {tip} refs/heads/main {baseline}");
 
-        Assert.Equal(buildExit == 0, result.ExitCode == 0);
+        Assert.True((buildExit == 0) == (result.ExitCode == 0), result.StandardError + result.StandardOutput);
         Assert.Contains("Checked docs", result.StandardOutput);
         Assert.Contains("Installed lockfile", result.StandardOutput);
         Assert.Contains("Building committed blog", result.StandardOutput);
@@ -247,16 +245,16 @@ public sealed class GitHookRepositoryTests
     {
         using var fixture = GitHookFixture.Create();
         fixture.CommitAll();
-        var baseline = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+        var baseline = fixture.Repository.Head;
         fixture.Stage("src/runtime.txt", "runtime");
         fixture.CommitAll();
-        GitRunner.Run(fixture.Root, "rm", "src/runtime.txt");
+        fixture.Repository.Remove("src/runtime.txt");
         fixture.Stage("blog/page.md", "first");
         fixture.CommitAll();
-        var mixed = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+        var mixed = fixture.Repository.Head;
         fixture.Stage("blog/page.md", "second");
         fixture.CommitAll();
-        var tip = GitRunner.Run(fixture.Root, "rev-parse", "HEAD").Trim();
+        var tip = fixture.Repository.Head;
 
         var result = fixture.RunPushUpdates(
             $"refs/heads/blog {tip} refs/heads/blog {mixed}",
@@ -267,40 +265,12 @@ public sealed class GitHookRepositoryTests
         Assert.DoesNotContain("Validating blog-only push", result.StandardOutput);
     }
 
-    private static ProcessResult RunPowerShell(string script, params string[] arguments)
-        => RunPowerShellWithPath(null, script, arguments);
-
-    private static ProcessResult RunPowerShellWithPath(string? extraPath, string script, params string[] arguments)
-    {
-        var startInfo = new ProcessStartInfo("pwsh")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false
-        };
-        if (extraPath is not null)
-            startInfo.Environment["PATH"] = extraPath + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
-        startInfo.ArgumentList.Add("-NoProfile");
-        startInfo.ArgumentList.Add("-File");
-        startInfo.ArgumentList.Add(script);
-        foreach (var argument in arguments)
-            startInfo.ArgumentList.Add(argument);
-
-        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start pwsh.");
-        var standardOutput = process.StandardOutput.ReadToEnd();
-        var standardError = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        return new ProcessResult(process.ExitCode, standardOutput, standardError);
-    }
-
-    private static void AssertPowerShellSucceeded(ProcessResult result) =>
+    private static void AssertPowerShellSucceeded(FixtureProcess result) =>
         Assert.True(
             result.ExitCode == 0,
             $"PowerShell exited with {result.ExitCode}.{Environment.NewLine}" +
             $"stdout:{Environment.NewLine}{result.StandardOutput}{Environment.NewLine}" +
             $"stderr:{Environment.NewLine}{result.StandardError}");
-
-    private sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);
 
     private sealed class GitHookFixture : IDisposable
     {
@@ -308,16 +278,18 @@ public sealed class GitHookRepositoryTests
         public const int E2EFailureExitCode = 24;
         public const int RepositoryTestsFailureExitCode = 25;
 
-        private GitHookFixture(string root, string repositoryRoot)
+        private GitHookFixture(TemporaryGitRepository repository, string repositoryRoot)
         {
-            Root = root;
+            Repository = repository;
+            var root = repository.Root;
             RepositoryInstallScript = Path.Combine(repositoryRoot, "scripts", "git", "install-hooks.ps1");
             RepositoryPreCommitScript = Path.Combine(repositoryRoot, "scripts", "git", "pre-commit.ps1");
             RepositoryPrePushScript = Path.Combine(root, "scripts", "git", "pre-push.ps1");
             RepositoryGuardScript = Path.Combine(root, "scripts", "check-release-version-guards.ps1");
         }
 
-        public string Root { get; }
+        public TemporaryGitRepository Repository { get; }
+        public string Root => Repository.Root;
 
         public string RepositoryInstallScript { get; }
 
@@ -332,11 +304,24 @@ public sealed class GitHookRepositoryTests
             int e2eExitCode = E2EFailureExitCode,
             bool useRealGuard = false)
         {
-            var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
-            var root = Path.Combine(Path.GetTempPath(), "lakona-git-hook-fixtures", Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(root);
-            GitRunner.Run(root, "init");
+            var repositoryRoot = RepositoryRoot.Find();
+            var repository = TemporaryGitRepository.Create(TestContext.Current.CancellationToken);
+            try
+            {
+                var fixture = new GitHookFixture(repository, repositoryRoot);
+                fixture.Prepare(repositoryRoot, repositoryTestExitCode, e2eExitCode, useRealGuard);
+                return fixture;
+            }
+            catch
+            {
+                repository.Dispose();
+                throw;
+            }
+        }
 
+        private void Prepare(string repositoryRoot, int repositoryTestExitCode, int e2eExitCode, bool useRealGuard)
+        {
+            var root = Root;
             var hookSource = Path.Combine(repositoryRoot, ".githooks", "pre-commit");
             var hookTarget = Path.Combine(root, ".githooks", "pre-commit");
             Directory.CreateDirectory(Path.GetDirectoryName(hookTarget)!);
@@ -388,11 +373,9 @@ public sealed class GitHookRepositoryTests
                     exit {{GuardFailureExitCode}}
                     """);
             }
-
-            return new GitHookFixture(root, repositoryRoot);
         }
 
-        public ProcessResult RunPushUpdates(params string[] updates)
+        public FixtureProcess RunPushUpdates(params string[] updates)
         {
             var refsFile = Path.Combine(Root, ".git", "push-updates");
             File.WriteAllLines(refsFile, updates);
@@ -412,31 +395,25 @@ public sealed class GitHookRepositoryTests
             return RunPowerShellWithPath(tools, RepositoryPrePushScript, "-RepositoryRoot", Root, "-RefUpdatesFile", refsFile);
         }
 
-        public void CommitAll()
+        public FixtureProcess RunPowerShell(string script, params string[] arguments) =>
+            RunPowerShellWithPath(null, script, arguments);
+
+        private FixtureProcess RunPowerShellWithPath(string? extraPath, string script, params string[] arguments)
         {
-            GitRunner.Run(Root, "config", "user.name", "Lakona Tests");
-            GitRunner.Run(Root, "config", "user.email", "lakona-tests@example.invalid");
-            GitRunner.Run(Root, "add", ".");
-            GitRunner.Run(Root, "commit", "-m", "Fixture");
+            var info = Repository.CreateProcess("pwsh");
+            if (extraPath is not null)
+                info.Environment["PATH"] = extraPath + Path.PathSeparator + info.Environment["PATH"];
+            info.ArgumentList.Add("-NoProfile");
+            info.ArgumentList.Add("-File");
+            info.ArgumentList.Add(script);
+            foreach (var argument in arguments)
+                info.ArgumentList.Add(argument);
+
+            return FixtureProcess.Run(info, TestContext.Current.CancellationToken);
         }
 
-        public void Stage(string relativePath, string content)
-        {
-            var path = Path.Combine(Root, relativePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, content);
-            GitRunner.Run(Root, "add", relativePath);
-        }
-
-        public void Dispose()
-        {
-            if (!Directory.Exists(Root))
-                return;
-
-            foreach (var path in Directory.GetFileSystemEntries(Root, "*", SearchOption.AllDirectories))
-                File.SetAttributes(path, FileAttributes.Normal);
-
-            Directory.Delete(Root, recursive: true);
-        }
+        public void CommitAll() => Repository.Commit("Fixture", TestContext.Current.CancellationToken);
+        public void Stage(string relativePath, string content) => Repository.Stage(relativePath, content);
+        public void Dispose() => Repository.Dispose();
     }
 }

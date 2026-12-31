@@ -1,4 +1,5 @@
-using Lakona.RepositoryGuards.Tests.PackageVersions;
+using Lakona.VersionGuard.PackageVersions;
+using Lakona.VersionGuard.ProjectSystemConsumers;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests.ProjectSystemConsumers;
@@ -26,9 +27,9 @@ public sealed class ProjectSystemConsumerVersionGuardTests
     [Fact]
     public void Release_inputs_come_from_ProjectSystem_and_its_generated_package_versions()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
 
-        var inputs = ProjectSystemReleaseInputs.ReadCurrent(repositoryRoot);
+        var inputs = ProjectSystemReleaseInputs.Read(new GitRepositoryReader(repositoryRoot).WorkingTree());
 
         Assert.True(inputs.Contains("src/Lakona.ProjectSystem/Generation/Planning/GenerationPlan.cs"));
         Assert.True(inputs.Contains("src/Lakona.Game.Server/Lakona.Game.Server.csproj"));

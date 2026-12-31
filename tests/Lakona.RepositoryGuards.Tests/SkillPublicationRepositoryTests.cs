@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -9,7 +8,7 @@ public sealed class SkillPublicationRepositoryTests
     [Fact]
     public void Repository_private_skills_are_internal_and_public_skills_are_discoverable()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
 
         foreach (var skillFile in GetSkillFiles(repositoryRoot, ".agents/skills"))
         {
@@ -31,7 +30,7 @@ public sealed class SkillPublicationRepositoryTests
     [Fact]
     public void Public_skills_are_bundled_and_smoke_tested_in_release_artifacts()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var project = File.ReadAllText(Path.Combine(
             repositoryRoot,
             "src",
@@ -59,7 +58,7 @@ public sealed class SkillPublicationRepositoryTests
     [Fact]
     public void Public_skill_names_prompts_and_local_references_resolve_in_the_bundled_pack()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var packRoot = Path.Combine(repositoryRoot, "skills");
         foreach (var skillFile in GetSkillFiles(repositoryRoot, "skills"))
         {
@@ -93,7 +92,7 @@ public sealed class SkillPublicationRepositoryTests
     [Fact]
     public void Public_skills_do_not_reintroduce_removed_module_apis_or_workflows()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var files = GetSkillFiles(repositoryRoot, "skills")
             .SelectMany(skill => Directory.EnumerateFiles(Path.GetDirectoryName(skill)!, "*", SearchOption.AllDirectories))
             .Append(Path.Combine(repositoryRoot, "docs", "tool", "agent-skills.md"));
@@ -108,7 +107,7 @@ public sealed class SkillPublicationRepositoryTests
     [Fact]
     public void Repository_private_skill_document_references_exist()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
 
         foreach (var skillFile in GetSkillFiles(repositoryRoot, ".agents/skills"))
         {

@@ -1,5 +1,5 @@
 using System.Xml.Linq;
-using Lakona.RepositoryGuards.Tests.PackageVersions;
+using Lakona.VersionGuard.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -9,9 +9,8 @@ public sealed class SolutionProjectPathRepositoryTests
     [Fact]
     public void Tracked_solution_project_paths_exist()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
-        var solutionPaths = GitRunner.Run(repositoryRoot, "ls-files", "--", "*.slnx")
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var repositoryRoot = RepositoryRoot.Find();
+        var solutionPaths = new GitRepositoryReader(repositoryRoot).TrackedFiles("*.slnx");
         var missingProjects = new List<string>();
 
         Assert.NotEmpty(solutionPaths);

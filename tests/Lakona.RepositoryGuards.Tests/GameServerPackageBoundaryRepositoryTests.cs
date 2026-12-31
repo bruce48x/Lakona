@@ -1,5 +1,4 @@
 using System.Xml.Linq;
-using Lakona.RepositoryGuards.Tests.PackageVersions;
 using Xunit;
 
 namespace Lakona.RepositoryGuards.Tests;
@@ -28,7 +27,7 @@ public sealed class GameServerPackageBoundaryRepositoryTests
     [Fact]
     public void Game_server_package_owns_fixed_cluster_rpc_without_optional_endpoint_implementations()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var projectPath = Path.Combine(
             repositoryRoot,
             "src",
@@ -56,7 +55,7 @@ public sealed class GameServerPackageBoundaryRepositoryTests
     [Fact]
     public void Membership_storage_clients_are_owned_by_adapter_packages()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var server = XDocument.Load(Path.Combine(
             repositoryRoot,
             "src",
@@ -94,7 +93,7 @@ public sealed class GameServerPackageBoundaryRepositoryTests
     [Fact]
     public void Distributed_actor_directory_implementation_is_cluster_owned()
     {
-        var repositoryRoot = GitChangeSetReader.FindRepositoryRoot();
+        var repositoryRoot = RepositoryRoot.Find();
         var actorRuntime = Path.Combine(
             repositoryRoot,
             "src",
