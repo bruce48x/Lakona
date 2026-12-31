@@ -13,7 +13,7 @@ could let two rooms accept the same player. Lakona keeps the affected
 route unavailable until it can establish ownership.
 
 For a running cluster, start with [failure scenarios](#failure-scenarios-and-recovery).
-For a new deployment, see [Membership providers](#membership-providers)
+For a new deployment, see [Membership providers](#providers)
 and the [node lifecycle](#node-lifecycle).
 
 ## From One Process to a Cluster
@@ -39,7 +39,7 @@ flowchart LR
 
 Give each process a unique `Lakona:Node:Id`, a reachable
 `Lakona:Cluster:Endpoint`, and the roles it serves. All nodes in the
-environment use the same external [Membership provider](#membership-providers)
+environment use the same external [Membership provider](#providers)
 and store, an identical [BuildTag](deployment.md), and a compatible
 [cluster protocol](#cluster-rpc-composition). See
 [Cluster configuration](configuration.md#cluster) for registration and settings.
@@ -183,7 +183,7 @@ ranges or per-Actor exceptions. The Hotfix version identifies one
 reloadable package generation. Compatible Hotfix versions can coexist
 during a rolling update only with the same BuildTag.
 
-For storage installation and grants see [Membership Providers](#membership-providers).
+For installation and grants, see [Membership providers](#providers).
 For conditional writes and heartbeat races see
 [Membership Transactions](#membership-transactions).
 
@@ -746,16 +746,16 @@ must survive process loss, how to restore it, and which operations need
 business idempotency. For operational evidence see
 [Verify and Troubleshoot](observability.md#verify-and-troubleshoot).
 
-<a id="providers"></a>
+<a id="membership-providers"></a>
 
-## Membership Providers
+## Membership Storage
 
-### Choosing a Provider
-
-Register an external adapter in `Server.App`. `Lakona.Game.Server` owns
-the Membership state machine. Each provider implements the same atomic
-storage contract. See [configuration examples](configuration.md#cluster)
+`Lakona.Game.Server` owns the Membership state machine. Each storage
+provider implements the same atomic contract. Register external adapters
+in `Server.App`. See the [configuration examples](configuration.md#cluster)
 for package registration, connection names, and settings.
+
+### Providers
 
 | Provider | Scope | Provisioning |
 | --- | --- | --- |

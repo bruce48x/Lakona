@@ -454,7 +454,7 @@ no logical cluster ID that isolates rows in shared storage.
 The Membership Table holds only framework metadata. Keep application
 storage under the game's own configuration roots. Applications can
 deliberately share business data across environments independently of
-Membership storage. See [Membership providers](cluster.md#membership-providers)
+Membership storage. See [Membership providers](cluster.md#providers)
 for installation, permissions, and operating requirements.
 
 #### PostgreSQL

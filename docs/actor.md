@@ -381,13 +381,17 @@ that this caller's input was applied.** Only the request that starts a
 new activation supplies its initial state. An already active Actor keeps
 its current state.
 
-Pass a stable DTO to `EnsureAsync` and declare `ActorStartCall<TArgs>`
-on the matching `[ActorStart]` hook. In this example a player can start
-from a snapshot or load data from the game's store.
+At the call site, pass a stable DTO such as `PlayerSnapshot` to `EnsureAsync`.
 
 ```csharp
 await actors.Place<PlayerActor>(playerId).EnsureAsync(initialSnapshot, cancellationToken);
+```
 
+In the player's Behavior, declare `ActorStartCall<TArgs>` on the matching
+`[ActorStart]` hook. This hook uses the supplied snapshot when present and
+loads the player's data from the store for a parameterless activation.
+
+```csharp
 [ActorStart]
 public async ValueTask StartAsync(PlayerActor self, ActorStartCall<PlayerSnapshot> call)
 {
