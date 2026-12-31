@@ -642,6 +642,59 @@ public sealed partial class StartupActorInvokerTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reentrant_startup_call_cannot_reassign_an_accepted_turn_after_a_nested_miss(bool returnsValue)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var local = Member("node-a", 1);
+        var identity = new LocalActorNodeIdentity(local.Reference.Node);
+        identity.Observe(local.Reference);
+        await using var services = new ServiceCollection()
+            .AddSingleton(identity)
+            .AddLakonaGameServerActors()
+            .AddSingleton<IActorDirectory, TestActorDirectory>()
+            .BuildServiceProvider();
+        var catalog = services.GetRequiredService<ActorActivationCatalog>();
+        var declaration = ActorStartupDeclaration.Create<TestActor, string>(context => context.Candidates[0]);
+        var remote = new RecordingRemoteInvoker(RemoteActorInvocationResult.Replied("fallback"));
+        var invoker = CreateInvoker(declaration, [local, Member("node-b", 2)], remote);
+        var id = StartupActorIdentity.CreateReplicaId("test", local.Reference.Node);
+        var missing = ActorId.From("test/missing");
+        await catalog.CreateAsync<TestActor>(id, ct);
+        var executions = 0;
+
+        await catalog.TellAsync<TestActor>(id, async (outer, _) =>
+        {
+            ValueTask<string> FailAfterAcceptance(TestActor inner, CancellationToken token)
+            {
+                Assert.Same(outer, inner);
+                executions++;
+                return catalog.AskAsync<TestActor, string>(missing, static (_, _) => default, token);
+            }
+
+            // Inspect the failure inside the original turn, before its own boundary
+            // gets a chance to strip retry evidence from the nested exception.
+            var request = new Request("hello");
+            var failure = await Assert.ThrowsAsync<ActorNotFoundException>(() => returnsValue
+                ? invoker.CallAsync<TestActor, string, Request, string>(
+                    "tenant", "test", "Ping", 1, request,
+                    (selected, _, token) => catalog.AskAsync<TestActor, string>(selected, FailAfterAcceptance, token), ct).AsTask()
+                : invoker.CallAsync<TestActor, string, Request>(
+                    "tenant", "test", "Ping", 1, request,
+                    (selected, _, token) => catalog.TellAsync<TestActor>(selected,
+                        async (actor, turn) => { await FailAfterAcceptance(actor, turn); }, token), ct).AsTask());
+            Assert.False(failure.DefinitelyNotExecuted);
+            var nested = Assert.IsType<ActorNotFoundException>(failure.InnerException);
+            Assert.Equal(missing, nested.ActorId);
+            Assert.True(nested.DefinitelyNotExecuted);
+        }, ct);
+
+        Assert.Equal(1, executions);
+        Assert.Empty(remote.Invocations);
+    }
+
     private static StartupActorInvoker CreateInvoker(
         ActorStartupDeclaration declaration,
         IReadOnlyList<ClusterMember> members,

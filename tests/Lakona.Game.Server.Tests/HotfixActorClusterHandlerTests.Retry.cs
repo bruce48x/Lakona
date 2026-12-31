@@ -92,8 +92,25 @@ public sealed partial class HotfixActorClusterHandlerTests
 
         await using var listener = new TcpConnectionAcceptor(0);
         var endpoint = new NodeEndpoint(listener.ListenAddress);
+        var received = new ConcurrentDictionary<string, int>();
+        var bound = new RpcServiceRegistry();
+        ClusterActorRpcBinder.Bind(bound, new HotfixActorClusterHandler(catalog, identity, MembershipFor(endpoint), services));
+        Assert.True(bound.TryGetHandler(ClusterProtocol.ServiceId, ClusterProtocol.Methods.ActorAsk, out var ask));
         var registry = new RpcServiceRegistry();
-        ClusterActorRpcBinder.Bind(registry, new HotfixActorClusterHandler(catalog, identity, MembershipFor(endpoint), services));
+        // Count the actual inbound requests before the handler can reject a stale activation.
+        registry.Register(ClusterProtocol.ServiceId, ClusterProtocol.Methods.ActorAsk, (session, frame, token) =>
+        {
+            var wire = ClusterActorWireCodec.DecodeRequest(frame.Payload.Memory);
+            Assert.True(snapshot.DispatchTable!.TryResolveActorMethod(wire.Header.MethodId, out var descriptor));
+            var key = descriptor.Codec.DeserializeRequest(wire.Body) switch
+            {
+                PingRequest ping => ping.Value,
+                NotifyRequest notify => notify.Value,
+                _ => throw new InvalidOperationException("Unexpected Actor request.")
+            };
+            received.AddOrUpdate(key, 1, static (_, count) => count + 1);
+            return ask(session, frame, token);
+        });
 
         var start = new ProcessStartInfo("dotnet")
         {
@@ -120,9 +137,14 @@ public sealed partial class HotfixActorClusterHandlerTests
             await session.StartAsync(ct);
             await exit;
             Assert.True(child.ExitCode == 0, await output + await error);
-            Assert.Equal(Cases.Order(), turns.Keys.Order());
-            Assert.All(turns, pair => Assert.Equal(1, pair.Value));
             Assert.True(await gate.CloseAndDrainAsync(TimeSpan.FromSeconds(5), ct));
+            Assert.Equal(Cases.Order(), received.Keys.Order());
+            Assert.Equal(Cases.Order(), turns.Keys.Order());
+            Assert.All(Cases, key =>
+            {
+                Assert.Equal(key == "stale" ? 2 : 1, received[key]);
+                Assert.Equal(1, turns[key]);
+            });
         }
         finally
         {
@@ -142,14 +164,14 @@ public sealed partial class HotfixActorClusterHandlerTests
         await using var socket = await channel.ConnectAsync(endpoint, ct);
         await using var client = new RpcClientRuntime(socket, channel.Serializer);
         await client.StartAsync(ct);
-        var factory = new CountingClientFactory(client);
+        var factory = new FixedClientFactory(client);
         var target = CreateLocation().NodeReference;
         var actorId = ActorId.From("user/1");
         var directory = new TestActorDirectory();
         await directory.AcquireAsync(actorId, target, activation, ct);
         var cache = new InMemoryActorDirectoryCache();
         var invoker = new RemoteActorInvoker(new RpcClusterActorTransport(factory, MembershipFor(endpoint)), directory, cache);
-        var observations = new List<(string Case, int Requests, RemoteActorInvocationResult Result)>();
+        var observations = new List<(string Case, RemoteActorInvocationResult Result)>();
         foreach (var key in Cases)
         {
             if (key == "stale")
@@ -161,14 +183,12 @@ public sealed partial class HotfixActorClusterHandlerTests
                 : RemoteActorInvocation.Create<PingRequest, PingReply>(target.Node, actorId, "test", "Ping",
                     CreatePingDescriptor().MethodId, new PingRequest { Value = key }, deadline,
                     ownerReference: key == "explicit" ? target : null, activationId: key == "explicit" ? activation : null);
-            var before = factory.Requests;
             var result = await invoker.AskAsync(invocation, ct);
-            observations.Add((key, factory.Requests - before, result));
+            observations.Add((key, result));
         }
 
         Assert.All(observations, record =>
         {
-            Assert.Equal(record.Case == "stale" ? 2 : 1, record.Requests);
             Assert.Equal(record.Case is "ok" or "stale" ? RemoteActorStatus.Replied : RemoteActorStatus.RouteNotFound, record.Result.Status);
             Assert.Equal(RemoteActorRetrySafety.Indeterminate, record.Result.RetrySafety);
         });
@@ -182,14 +202,4 @@ public sealed partial class HotfixActorClusterHandlerTests
             [new ClusterMember(location.NodeReference, ClusterMemberState.Active, endpoint)]));
     }
 
-    private sealed class CountingClientFactory(IRpcClient client) : IClusterClientFactory
-    {
-        public int Requests { get; private set; }
-
-        public ValueTask<IRpcClient> GetClientAsync(RouteLocation target, CancellationToken cancellationToken = default)
-        {
-            Requests++;
-            return new(client);
-        }
-    }
 }
