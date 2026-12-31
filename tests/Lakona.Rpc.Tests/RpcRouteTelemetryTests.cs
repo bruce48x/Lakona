@@ -12,7 +12,7 @@ using Xunit;
 namespace Lakona.Rpc.Tests;
 
 [Collection(RpcTelemetryCollectionNames.Diagnostics)]
-public sealed class RpcRouteTelemetryTests : IDisposable
+public sealed partial class RpcRouteTelemetryTests : IDisposable
 {
     private readonly CancellationTokenSource Deadline = new(TimeSpan.FromSeconds(20));
     public void Dispose() => Deadline.Dispose();
