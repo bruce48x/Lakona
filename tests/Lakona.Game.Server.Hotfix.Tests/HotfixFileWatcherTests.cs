@@ -110,6 +110,42 @@ public sealed class HotfixFileWatcherTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_slow_reload_only_rechecks_the_latest_payload(bool changed)
+    {
+        var directory = CreateTemporaryDirectory();
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            var file = Path.Combine(directory, "Server.Hotfix.dll");
+            var signal = Path.Combine(directory, "reload.signal");
+            File.WriteAllText(file, "first");
+            var manager = new BlockingHotfixManager();
+            await using var service = CreateService(directory, manager, NullLogger<HotfixFileWatcherHostedService>.Instance);
+            await service.StartAsync(token);
+            File.WriteAllText(signal, "build");
+            await manager.ReloadStarted.WaitAsync(TimeSpan.FromSeconds(5), token);
+            try
+            {
+                for (var n = 0; n < 4; n++)
+                {
+                    if (changed) File.WriteAllText(file, $"version {n}");
+                    File.WriteAllText(signal, $"build {n}");
+                    await Task.Delay(100, token);
+                }
+                Assert.Equal(1, manager.Attempts);
+            }
+            finally { manager.ReleaseReload(); }
+            if (changed) await manager.SecondReload.WaitAsync(TimeSpan.FromSeconds(5), token);
+            await Task.Delay(250, token);
+            await service.StopAsync(token);
+            Assert.Equal(changed ? 2 : 1, manager.Attempts);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
     [Fact]
     public async Task StopAsync_waits_for_an_in_progress_reload()
     {
@@ -131,6 +167,10 @@ public sealed class HotfixFileWatcherTests
 
             var stop = service.StopAsync(TestContext.Current.CancellationToken);
             Assert.False(stop.IsCompleted);
+            Assert.Throws<InvalidOperationException>(() => { _ = service.StartAsync(TestContext.Current.CancellationToken); });
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.StopAsync(canceled.Token));
 
             manager.ReleaseReload();
             await stop;
@@ -267,6 +307,10 @@ public sealed class HotfixFileWatcherTests
         private readonly TaskCompletionSource _releaseReload =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        private readonly TaskCompletionSource _second = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _attempts;
+        public int Attempts => Volatile.Read(ref _attempts);
+        public Task SecondReload => _second.Task;
         public Task ReloadStarted => _reloadStarted.Task;
 
         public HotfixSnapshot Current => EmptySnapshot();
@@ -287,6 +331,7 @@ public sealed class HotfixFileWatcherTests
 
         public async ValueTask<HotfixReloadResult> ReloadAsync(CancellationToken cancellationToken = default)
         {
+            if (Interlocked.Increment(ref _attempts) == 2) _second.TrySetResult();
             _reloadStarted.TrySetResult();
             await _releaseReload.Task;
             return SuccessResult();

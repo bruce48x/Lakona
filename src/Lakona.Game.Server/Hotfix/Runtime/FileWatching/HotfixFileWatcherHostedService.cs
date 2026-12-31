@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -12,13 +14,9 @@ public sealed class HotfixFileWatcherHostedService : IHostedService, IDisposable
     private readonly IHotfixManager _manager;
     private readonly HotfixFileWatcherOptions _options;
     private readonly ILogger<HotfixFileWatcherHostedService> _logger;
-    private FileSystemWatcher? _watcher;
-    private Timer? _timer;
-    private CancellationTokenSource? _reloadCancellation;
-    private readonly HashSet<Task> _reloadTasks = [];
-    private bool _running;
+    private Session? _session;
+    private Task _draining = Task.CompletedTask;
     private bool _disposed;
-    private long _reloadGeneration;
 
     public HotfixFileWatcherHostedService(
         IHotfixManager manager,
@@ -37,185 +35,145 @@ public sealed class HotfixFileWatcherHostedService : IHostedService, IDisposable
     public Task StartAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_running)
+            if (_session != null) return Task.CompletedTask;
+            if (!_draining.IsCompleted) throw new InvalidOperationException("The previous watcher is still stopping.");
+
+            Directory.CreateDirectory(_options.Directory);
+            var changes = Channel.CreateBounded<string>(new BoundedChannelOptions(1)
             {
-                return Task.CompletedTask;
+                SingleReader = true,
+                FullMode = BoundedChannelFullMode.DropOldest
+            });
+            var watcher = new FileSystemWatcher(_options.Directory, _options.Filter);
+            void Changed(object sender, FileSystemEventArgs args) => changes.Writer.TryWrite(args.FullPath);
+            watcher.Changed += Changed;
+            watcher.Created += Changed;
+            watcher.Renamed += Changed;
+            var lifetime = new CancellationTokenSource();
+            try
+            {
+                watcher.EnableRaisingEvents = true;
+                _session = new Session(watcher, lifetime, WatchAsync(changes.Reader, lifetime.Token));
             }
-
-            System.IO.Directory.CreateDirectory(_options.Directory);
-            var watcher = new FileSystemWatcher(_options.Directory, _options.Filter)
+            catch
             {
-                IncludeSubdirectories = false
-            };
-            watcher.Changed += OnChanged;
-            watcher.Created += OnChanged;
-            watcher.Renamed += OnChanged;
-            watcher.EnableRaisingEvents = true;
-            _watcher = watcher;
-            _reloadCancellation = new CancellationTokenSource();
-            _running = true;
+                watcher.Dispose();
+                lifetime.Dispose();
+                throw;
+            }
         }
-
         return Task.CompletedTask;
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken)
+    public Task StopAsync(CancellationToken cancellationToken) => Stop(false).WaitAsync(cancellationToken);
+
+    public void Dispose() => _ = Stop(true);
+
+    public ValueTask DisposeAsync() => new(Stop(true));
+
+    private Task Stop(bool dispose)
     {
-        var stopped = StopWatching();
-        stopped.Cancellation?.Cancel();
-        try
+        Session session;
+        TaskCompletionSource completion;
+        lock (_gate)
         {
-            await Task.WhenAll(stopped.ReloadTasks).WaitAsync(cancellationToken).ConfigureAwait(false);
+            _disposed |= dispose;
+            if (_session == null) return _draining;
+            session = _session;
+            _session = null;
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _draining = completion.Task;
         }
-        finally
+        _ = session.CloseAsync(completion);
+        return completion.Task;
+    }
+
+    private sealed record Session(FileSystemWatcher Watcher, CancellationTokenSource Lifetime, Task Worker)
+    {
+        internal async Task CloseAsync(TaskCompletionSource completion)
         {
-            stopped.Cancellation?.Dispose();
+            try
+            {
+                try { Watcher.Dispose(); }
+                finally
+                {
+                    try { await Lifetime.CancelAsync().ConfigureAwait(false); }
+                    finally
+                    {
+                        try { await Worker.ConfigureAwait(false); }
+                        finally { Lifetime.Dispose(); }
+                    }
+                }
+                completion.TrySetResult();
+            }
+            catch (Exception error) { completion.TrySetException(error); }
         }
     }
 
-    public void Dispose()
-    {
-        var stopped = StopWatching(dispose: true);
-        stopped.Cancellation?.Cancel();
-        stopped.Cancellation?.Dispose();
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        var stopped = StopWatching(dispose: true);
-        stopped.Cancellation?.Cancel();
-        try
-        {
-            await Task.WhenAll(stopped.ReloadTasks).ConfigureAwait(false);
-        }
-        finally
-        {
-            stopped.Cancellation?.Dispose();
-        }
-    }
-
-    private void OnChanged(object sender, FileSystemEventArgs args)
+    private async Task WatchAsync(ChannelReader<string> changes, CancellationToken token)
     {
         var debounce = _options.Debounce <= TimeSpan.Zero ? DefaultDebounce : _options.Debounce;
-        long generation;
-        lock (_gate)
-        {
-            if (!_running || _disposed)
-            {
-                return;
-            }
-
-            generation = ++_reloadGeneration;
-            _timer?.Dispose();
-            _timer = new Timer(
-                static state =>
-                {
-                    var scheduled = (ScheduledReload)state!;
-                    scheduled.Service.StartReload(scheduled.Generation);
-                },
-                new ScheduledReload(this, generation),
-                debounce,
-                Timeout.InfiniteTimeSpan);
-        }
-    }
-
-    private void StartReload(long generation)
-    {
-        Task reloadTask;
-        lock (_gate)
-        {
-            if (!_running || _disposed || generation != _reloadGeneration)
-            {
-                return;
-            }
-
-            var cancellationToken = _reloadCancellation?.Token
-                ?? throw new InvalidOperationException("The Hotfix file watcher has no reload lifetime.");
-            reloadTask = ReloadAsync(cancellationToken);
-            _reloadTasks.Add(reloadTask);
-        }
-
-        _ = reloadTask.ContinueWith(
-            static (completed, state) =>
-                ((HotfixFileWatcherHostedService)state!).RemoveReload(completed),
-            this,
-            CancellationToken.None,
-            TaskContinuationOptions.None,
-            TaskScheduler.Default);
-    }
-
-    private async Task ReloadAsync(CancellationToken cancellationToken)
-    {
+        string? published = null;
+        long generation = -1;
         try
         {
-            var result = await _manager.ReloadAsync(cancellationToken).ConfigureAwait(false);
-            if (!result.Succeeded)
+            while (await changes.WaitToReadAsync(token).ConfigureAwait(false))
             {
-                _logger.LogWarning(
-                    "Hotfix file-watch reload failed: {Error}. Diagnostics: {Diagnostics}",
-                    result.ErrorMessage,
-                    string.Join(Environment.NewLine, result.Diagnostics));
+                var signal = await changes.ReadAsync(token).ConfigureAwait(false);
+                while (true)
+                {
+                    await Task.Delay(debounce, token).ConfigureAwait(false);
+                    if (!changes.TryRead(out var newer)) break;
+                    signal = newer;
+                }
+
+                try
+                {
+                    var key = await CandidateAsync(signal, token).ConfigureAwait(false);
+                    if (key != null && key == published && generation == _manager.Current.DispatchTableVersion)
+                        continue;
+                    token.ThrowIfCancellationRequested();
+                    var result = await _manager.ReloadAsync(token).ConfigureAwait(false);
+                    if (result.Succeeded)
+                    {
+                        published = key;
+                        generation = result.Current.DispatchTableVersion;
+                        continue;
+                    }
+                    published = null;
+                    _logger.LogWarning("Hotfix file-watch reload failed: {Error}. Diagnostics: {Diagnostics}",
+                        result.ErrorMessage, string.Join(Environment.NewLine, result.Diagnostics));
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+                catch (Exception error)
+                {
+                    published = null;
+                    _logger.LogWarning(error, "Hotfix file-watch reload threw an exception.");
+                }
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning(exception, "Hotfix file-watch reload threw an exception.");
-        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private void RemoveReload(Task reloadTask)
+    // Legacy signals have no digest. Use the actual loaded file when available.
+    // An explicit reload through IHotfixManager always bypasses this coalescing.
+    private async Task<string?> CandidateAsync(string signal, CancellationToken token)
     {
-        lock (_gate)
+        var file = _manager.Current.SourcePath ?? Path.Combine(_options.Directory, "Server.Hotfix.dll");
+        if (!File.Exists(file)) return null;
+        await using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+            4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var hash = Convert.ToHexString(await SHA256.HashDataAsync(input, token).ConfigureAwait(false));
+        if (Path.GetFileName(signal) == "reload.signal" && new FileInfo(signal).Length <= 256)
         {
-            _reloadTasks.Remove(reloadTask);
+            var expected = (await File.ReadAllTextAsync(signal, token).ConfigureAwait(false)).Trim();
+            if (expected.StartsWith("sha256:", StringComparison.Ordinal) &&
+                !expected[7..].Equals(hash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Hotfix signal and candidate differ. Rebuild with LakonaHotfixReload=true.");
         }
+        return hash;
     }
-
-    private StoppedWatcher StopWatching(bool dispose = false)
-    {
-        FileSystemWatcher? watcher;
-        Timer? timer;
-        CancellationTokenSource? cancellation;
-        Task[] reloadTasks;
-        lock (_gate)
-        {
-            if (dispose)
-            {
-                _disposed = true;
-            }
-
-            _running = false;
-            _reloadGeneration++;
-            watcher = _watcher;
-            timer = _timer;
-            cancellation = _reloadCancellation;
-            reloadTasks = _reloadTasks.ToArray();
-            _watcher = null;
-            _timer = null;
-            _reloadCancellation = null;
-            _reloadTasks.Clear();
-        }
-
-        if (watcher is not null)
-        {
-            watcher.Changed -= OnChanged;
-            watcher.Created -= OnChanged;
-            watcher.Renamed -= OnChanged;
-            watcher.Dispose();
-        }
-
-        timer?.Dispose();
-        return new StoppedWatcher(cancellation, reloadTasks);
-    }
-
-    private sealed record ScheduledReload(HotfixFileWatcherHostedService Service, long Generation);
-
-    private sealed record StoppedWatcher(CancellationTokenSource? Cancellation, Task[] ReloadTasks);
 }
