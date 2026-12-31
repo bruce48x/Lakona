@@ -341,6 +341,11 @@ Enable Trace for that endpoint's `.Request.Payload` category. The same member
 redaction and size limits apply before any provider receives the snapshot.
 Existing request Trace configurations continue to produce metadata alone.
 
+RPC client diagnostics are best effort. A failure to create a logger, check
+its level or write an event does not prevent sending a request, replace
+the decoded result or protocol status, or skip a notification handler.
+Logging failures do not cause RPC retries.
+
 A Game server can also use the standard application-level `Logging` section:
 
 ```json

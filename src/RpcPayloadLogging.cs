@@ -23,25 +23,14 @@ namespace Lakona.Rpc
 
         public static RpcPayloadLogging? Create(ILoggerFactory? factory, string category, RpcPayloadLoggingOptions? options) =>
             factory is not null && options?.IncludePayload == true
-                ? new RpcPayloadLogging(factory.CreateLogger(category + ".Payload"), options)
+                ? new RpcPayloadLogging(RpcDiagnosticLogger.Create(factory, category + ".Payload"), options)
                 : null;
 
-        internal bool IsEnabled
-        {
-            get
-            {
-                try { return _logger.IsEnabled(LogLevel.Trace); }
-                catch { return false; }
-            }
-        }
+        internal bool IsEnabled => _logger.IsEnabled(LogLevel.Trace);
 
         internal string? Capture<T>(T value) => IsEnabled ? _snapshot.Format(value) : null;
 
-        internal void Trace(string template, params object?[] fields)
-        {
-            try { _logger.LogTrace(template, fields); }
-            catch { /* Optional diagnostics must not affect delivery. */ }
-        }
+        internal void Trace(string template, params object?[] fields) => _logger.LogTrace(template, fields);
     }
 
     internal sealed class PayloadSnapshot

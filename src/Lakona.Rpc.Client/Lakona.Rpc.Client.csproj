@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageId>Lakona.Rpc.Client</PackageId>
-    <Version>0.14.29</Version>
+    <Version>0.14.30</Version>
     <Description>Lakona.Rpc client runtime and client-side transports.</Description>
     <PackageTags>rpc;unity;client;tcp;loopback</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -32,6 +32,7 @@
     <None Include="README.md" Pack="true" PackagePath="" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../RpcDiagnosticLogger.cs" Link="Logging/RpcDiagnosticLogger.cs" />
     <Compile Include="../RpcPayloadLogging.cs" Link="Logging/RpcPayloadLogging.cs" />
   </ItemGroup>
 </Project>

@@ -5,7 +5,6 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Lakona.Rpc.Core;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Lakona.Rpc.Client
 {
@@ -138,8 +137,7 @@ namespace Lakona.Rpc.Client
             _transport = transport ?? throw new ArgumentNullException(nameof(transport));
             _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
             _keepAlive = keepAlive ?? RpcKeepAliveOptions.Disabled;
-            _requestLogger = loggerFactory?.CreateLogger(RpcClientRequestLogging.Category)
-                ?? NullLogger.Instance;
+            _requestLogger = RpcDiagnosticLogger.Create(loggerFactory, RpcClientRequestLogging.Category);
             _connection = new RpcConnectionChannel(_transport, _keepAlive);
             _scheduler = RpcClientScheduler.For(transport);
             _connectTimeout = _scheduler.DefaultConnectTimeout;

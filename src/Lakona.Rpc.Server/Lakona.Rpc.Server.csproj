@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageId>Lakona.Rpc.Server</PackageId>
-    <Version>0.17.47</Version>
+    <Version>0.17.48</Version>
     <Description>Lakona.Rpc server runtime core.</Description>
     <PackageTags>rpc;unity;server</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -38,6 +38,7 @@
     <None Include="README.md" Pack="true" PackagePath="" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../RpcDiagnosticLogger.cs" Link="Logging/RpcDiagnosticLogger.cs" />
     <Compile Include="../RpcPayloadLogging.cs" Link="Logging/RpcPayloadLogging.cs" />
   </ItemGroup>
 </Project>
