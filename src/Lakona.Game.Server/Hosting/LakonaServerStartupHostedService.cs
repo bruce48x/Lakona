@@ -80,6 +80,9 @@ internal sealed class LakonaServerStartupHostedService(
 
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
+        // Direct host stops enter StoppingAsync before the lifetime token
+        // fires. Fence before waiting for any in-flight reload transaction.
+        admissionGate.Fence();
         readiness.MarkStopping();
         if (hotfixManager is HotfixManager manager)
             await manager.BeginStoppingAsync().ConfigureAwait(false);

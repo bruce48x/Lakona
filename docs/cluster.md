@@ -773,6 +773,13 @@ Graceful shutdown reverses the safety boundary:
    reverse recorded activation order, then clean up and retire the generations;
 6. dispose root-owned State and stable resources with the host provider.
 
+The admission gate observes the host's stopping signal directly, including
+while application callbacks are blocked. On a direct `StopAsync`, the standard
+host permanently closes the gate before waiting for a Hotfix publication or
+application shutdown callbacks. An in-progress reload can finish. It cannot
+reopen admission. Custom hosts using `AddLakonaGameServer` should signal
+`StopApplication` before awaiting their own shutdown logic.
+
 The first drain includes accepted Actor work that is still queued or executing,
 even when a post has returned or the caller has canceled or timed out its wait.
 The Actor callback releases admission only after execution finishes or fails;

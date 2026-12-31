@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using System.Threading;
+using Microsoft.Extensions.Hosting;
 
 namespace Lakona.Game.Server.Hosting;
 
@@ -12,21 +12,30 @@ internal sealed class DistributedWorkAdmissionGate : IDistributedWorkAdmissionGa
     private readonly object lifecycleGate = new();
     private readonly ConcurrentBag<DistributedWorkAdmissionLease> leases = new();
     private readonly TimeProvider timeProvider;
+    private readonly CancellationToken applicationStopping;
     private TaskCompletionSource? drainCompletion;
     private long packedState;
     private bool fenced;
     internal MembershipTableSafetyWindow? SafetyWindow { private get; set; }
 
-    public DistributedWorkAdmissionGate(TimeProvider? timeProvider = null)
+    public DistributedWorkAdmissionGate(
+        TimeProvider? timeProvider = null,
+        IHostApplicationLifetime? lifetime = null)
     {
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        applicationStopping = lifetime?.ApplicationStopping ?? CancellationToken.None;
     }
 
-    public bool IsOpen => SafetyWindow?.Check() != false && IsOpenState(Volatile.Read(ref packedState));
+    // StopApplication sets the token before invoking any user callbacks. A
+    // callback can block indefinitely, so admission must observe the signal
+    // directly, including when a lease races with the start of shutdown.
+    private bool CanAdmit => !applicationStopping.IsCancellationRequested && SafetyWindow?.Check() != false;
+
+    public bool IsOpen => CanAdmit && IsOpenState(Volatile.Read(ref packedState));
 
     public bool TryEnter(out DistributedWorkAdmission admission)
     {
-        if (SafetyWindow?.Check() == false)
+        if (!CanAdmit)
         {
             admission = default;
             return false;
@@ -62,7 +71,7 @@ internal sealed class DistributedWorkAdmissionGate : IDistributedWorkAdmissionGa
                     GetGeneration(current),
                     lease,
                     leaseVersion);
-                if (SafetyWindow?.Check() == false)
+                if (!CanAdmit)
                 {
                     Exit(admission);
                     admission = default;
@@ -130,7 +139,7 @@ internal sealed class DistributedWorkAdmissionGate : IDistributedWorkAdmissionGa
         SafetyWindow?.Check();
         lock (lifecycleGate)
         {
-            if (fenced) return false;
+            if (fenced || applicationStopping.IsCancellationRequested) return false;
             var current = Volatile.Read(ref packedState);
             if (IsOpenState(current))
             {

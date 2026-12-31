@@ -18,7 +18,7 @@ using Lakona.Game.Testing.Fixtures.App;
 
 namespace Lakona.Game.Server.Tests.Hosting;
 
-public sealed class BootstrapperLifecycleTests
+public sealed partial class BootstrapperLifecycleTests
 {
     [Theory]
     [InlineData(false)]
