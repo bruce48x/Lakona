@@ -529,7 +529,8 @@ preserves single ownership but does not preserve process-memory Actor state.
 The framework advertises a replica only after `[ActorStart]` succeeds and
 withdraws it before removal. Detailed affinity partitioning, recovery, and
 Membership transitions belong to
-[Sticky Actor Placement](cluster.md#sticky-actor-placement).
+[Startup Actor Affinity](cluster.md#startup-actor-affinity) and
+[Affinity Shard Recovery](cluster.md#affinity-shard-recovery).
 
 ## Timers
 

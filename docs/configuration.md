@@ -342,7 +342,7 @@ Before starting or upgrading a cluster, stop all nodes and execute the single
 `Lakona.Game.Clustering.Postgres` with a separate deployment account. The SQL
 installs or checks the current schema in one transaction. A node does not create or migrate tables and
 fails startup immediately when that step was missed. See
-[Membership Table](cluster.md#membership-table) for the rollout order and
+[PostgreSQL](cluster.md#postgresql) for the rollout order and
 example grants.
 
 To use Redis instead, reference `Lakona.Game.Clustering.Redis`, call
@@ -414,7 +414,7 @@ RPC payload is decoded, so incompatible package generations fail as connections
 instead of corrupting cluster messages.
 
 Formation, membership, fencing, and routing behavior belong to
-[Cluster](./cluster.md#formation-admission-and-identity-conflicts).
+[Cluster](./cluster.md#cluster-membership).
 
 The Membership Table stores framework metadata only. Application databases
 remain under application-owned configuration roots and do not have to share a
