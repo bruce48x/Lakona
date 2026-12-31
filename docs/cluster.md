@@ -423,7 +423,12 @@ but table-isolated process can continue serving.
 A short table outage therefore favors continuity for already-known routes but
 pauses membership changes. Once a node observes that its own exact row is
 `Dead` or absent—or exceeds the table-contact safety window—it closes
-distributed-work admission and stops; this is a terminal fence.
+distributed-work admission and stops. This fence is permanent. A descriptor
+write is confirmed only when the read back from storage still has the same
+cluster, node incarnation and generation, with the expected status and at
+least the committed row version. Unrelated changes and newer descriptors from
+that same incarnation can advance the view. Shutdown confirms `Stopping` and
+then `Dead` separately.
 
 One Membership service owns two independently progressing, serial asynchronous
 loops: table refresh/heartbeat/defunct cleanup, and peer gossip/probing/suspicion.

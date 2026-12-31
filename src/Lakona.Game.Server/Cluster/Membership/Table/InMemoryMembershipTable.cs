@@ -94,7 +94,7 @@ internal sealed class InMemoryMembershipTable : IMembershipTable
                 || (entry.Status == MembershipTableStatus.Dead && currentEntry.IAmAliveTime != entry.IAmAliveTime)
                 || expectedEntryVersion == long.MaxValue
                 || entry.Version != expectedEntryVersion + 1
-                || !IsValidTransition(currentEntry.Status, entry.Status))
+                || !currentEntry.CanTransitionTo(entry.Status))
             {
                 return new ValueTask<bool>(false);
             }
@@ -199,15 +199,6 @@ internal sealed class InMemoryMembershipTable : IMembershipTable
             && current.Cluster == incarnation
             && current.Version == expectedVersion;
     }
-
-    private static bool IsValidTransition(MembershipTableStatus current, MembershipTableStatus next) => current switch
-    {
-        MembershipTableStatus.Joining => next is MembershipTableStatus.Joining or MembershipTableStatus.Active or MembershipTableStatus.Dead,
-        MembershipTableStatus.Active => next is MembershipTableStatus.Active or MembershipTableStatus.Stopping or MembershipTableStatus.Dead,
-        MembershipTableStatus.Stopping => next is MembershipTableStatus.Stopping or MembershipTableStatus.Dead,
-        MembershipTableStatus.Dead => false,
-        _ => false
-    };
 
     private static MembershipViewId Next(MembershipViewId current)
     {

@@ -62,6 +62,15 @@ public sealed class MembershipTableEntry
     public IReadOnlyList<StartupActorDescriptor> StartupActors { get; }
     public IReadOnlyList<MembershipSuspectVote> SuspectVotes { get; }
 
+    internal bool CanTransitionTo(MembershipTableStatus next) => Status switch
+    {
+        MembershipTableStatus.Joining => next is MembershipTableStatus.Joining or MembershipTableStatus.Active or MembershipTableStatus.Dead,
+        MembershipTableStatus.Active => next is MembershipTableStatus.Active or MembershipTableStatus.Stopping or MembershipTableStatus.Dead,
+        MembershipTableStatus.Stopping => next is MembershipTableStatus.Stopping or MembershipTableStatus.Dead,
+        MembershipTableStatus.Dead => false,
+        _ => false
+    };
+
     public MembershipTableEntry WithStatus(MembershipTableStatus status) =>
         Copy(status, checked(Version + 1), IAmAliveTime);
 

@@ -14,7 +14,10 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
     private Task<MembershipTableGeneration>? generationTask;
     private bool joinCommitted;
     private ClusterMembershipFencedException? joinFailure;
-    private NodeReference? local;
+    private JoinedIdentity? local;
+    private volatile bool fenced;
+
+    private sealed record JoinedIdentity(NodeReference Reference, long Generation);
 
     public MembershipTableManager(
         NodeId nodeId,
@@ -35,7 +38,9 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
         startedAt = this.timeProvider.GetUtcNow();
     }
 
-    public NodeReference Local => local ?? throw new InvalidOperationException("The local node has not joined membership.");
+    private JoinedIdentity Identity => local ?? throw new InvalidOperationException("The local node has not joined membership.");
+
+    public NodeReference Local => Identity.Reference;
 
     // Allocation is attempted once, including failures with an unknown commit outcome.
     // The host calls this outside its retry loop; direct JoinAsync callers share it.
@@ -95,7 +100,7 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
                 }
 
                 membership.Initialize(new MembershipTableSnapshotProjection(snapshot));
-                local = reference;
+                local = new JoinedIdentity(reference, generation.Value);
                 return reference;
             }
 
@@ -159,14 +164,7 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
 
     public async ValueTask RefreshAsync(CancellationToken cancellationToken = default)
     {
-        var snapshot = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
-        var reference = Local;
-        var entry = snapshot.Entries.SingleOrDefault(candidate => candidate.Reference == reference);
-        if (entry is null || entry.Status == MembershipTableStatus.Dead)
-        {
-            throw new ClusterMembershipFencedException("The local node incarnation is dead or missing from the membership table.");
-        }
-
+        var (snapshot, _) = await ReadLocalAsync(cancellationToken).ConfigureAwait(false);
         membership.Publish(new MembershipTableSnapshotProjection(snapshot));
     }
 
@@ -304,28 +302,74 @@ internal sealed class MembershipTableManager : IClusterMembershipRefresher
         Func<MembershipTableEntry, MembershipTableEntry> update,
         CancellationToken cancellationToken)
     {
-        var reference = Local;
         var conflicts = 0;
         while (true)
         {
-            var snapshot = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
-            var current = snapshot.Entries.SingleOrDefault(entry => entry.Reference == reference);
-            if (current is null || current.Status == MembershipTableStatus.Dead)
+            var (snapshot, current) = await ReadLocalAsync(cancellationToken).ConfigureAwait(false);
+            var next = update(current);
+            if (!current.CanTransitionTo(next.Status))
             {
-                throw new ClusterMembershipFencedException("The local node incarnation is dead or missing from the membership table.");
+                throw Fence(new ClusterMembershipFencedException(
+                    $"Cannot transition this node from {current.Status} to {next.Status}."));
             }
 
-            var next = update(current);
             if (!await table.TryUpdateAsync(next, current.Version, snapshot.Version, cancellationToken).ConfigureAwait(false))
             {
                 await DelayAfterConflictAsync(++conflicts, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
-            var committed = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
+            // A successful CAS proves only what was true at the write. Another
+            // incarnation may already own the stable name at the confirming read.
+            var (committed, _) = await ReadLocalAsync(cancellationToken, next).ConfigureAwait(false);
             membership.Publish(new MembershipTableSnapshotProjection(committed));
             return;
         }
+    }
+
+    private async ValueTask<(MembershipTableSnapshot Snapshot, MembershipTableEntry Entry)> ReadLocalAsync(
+        CancellationToken cancellationToken,
+        MembershipTableEntry? confirm = null)
+    {
+        try
+        {
+            if (fenced) throw new ClusterMembershipFencedException("This node incarnation has already been fenced.");
+            var snapshot = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
+            return (snapshot, RequireLocal(snapshot, confirm));
+        }
+        catch (ClusterMembershipFencedException exception)
+        {
+            Fence(exception);
+            throw;
+        }
+    }
+
+    private ClusterMembershipFencedException Fence(ClusterMembershipFencedException exception)
+    {
+        fenced = true;
+        return exception;
+    }
+
+    private MembershipTableEntry RequireLocal(MembershipTableSnapshot snapshot, MembershipTableEntry? confirm)
+    {
+        var identity = Identity;
+        var entry = snapshot.Entries.SingleOrDefault(row => row.Reference == identity.Reference);
+        if (fenced || snapshot.Cluster != identity.Reference.Cluster || entry is null || entry.Generation != identity.Generation)
+        {
+            throw new ClusterMembershipFencedException("The membership table no longer contains this exact node incarnation.");
+        }
+
+        // A later update to the same live descriptor is valid. Only the explicit
+        // shutdown write may confirm Dead, and it may never confirm Active.
+        if (confirm is null
+            ? entry.Status is not (MembershipTableStatus.Joining or MembershipTableStatus.Active or MembershipTableStatus.Stopping)
+            : entry.Status != confirm.Status || entry.Version < confirm.Version)
+        {
+            throw new ClusterMembershipFencedException(
+                $"Unexpected membership row for this node: {entry.Status} at version {entry.Version}.");
+        }
+
+        return entry;
     }
 
     private Task DelayAfterConflictAsync(int conflictCount, CancellationToken cancellationToken)

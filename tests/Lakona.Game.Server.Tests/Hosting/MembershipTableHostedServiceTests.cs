@@ -12,7 +12,7 @@ using Xunit;
 
 namespace Lakona.Game.Server.Hosting;
 
-public sealed class MembershipTableHostedServiceTests
+public sealed partial class MembershipTableHostedServiceTests
 {
     [Fact]
     public async Task Full_membership_rejects_startup_without_retry_or_peer_probes()
@@ -960,6 +960,7 @@ public sealed class MembershipTableHostedServiceTests
         public Func<CancellationToken, ValueTask>? BeforeRead { get; set; }
         public Exception? AllocationError { get; set; }
         public Action? AfterAllocate { get; set; }
+        public Func<MembershipTableEntry, CancellationToken, ValueTask>? AfterUpdate { get; set; }
         public int AllocateAttempts { get; private set; }
 
         public async ValueTask<MembershipTableGeneration> AllocateGenerationAsync(
@@ -986,8 +987,12 @@ public sealed class MembershipTableHostedServiceTests
         public ValueTask<bool> TryReplaceAsync(NodeReference previous, long expectedPreviousVersion, MembershipTableEntry replacement, MembershipViewId expectedVersion, CancellationToken cancellationToken = default) =>
             Invoke(() => inner.TryReplaceAsync(previous, expectedPreviousVersion, replacement, expectedVersion, cancellationToken));
 
-        public ValueTask<bool> TryUpdateAsync(MembershipTableEntry entry, long expectedEntryVersion, MembershipViewId expectedVersion, CancellationToken cancellationToken = default) =>
-            Invoke(() => inner.TryUpdateAsync(entry, expectedEntryVersion, expectedVersion, cancellationToken));
+        public async ValueTask<bool> TryUpdateAsync(MembershipTableEntry entry, long expectedEntryVersion, MembershipViewId expectedVersion, CancellationToken cancellationToken = default)
+        {
+            var committed = await Invoke(() => inner.TryUpdateAsync(entry, expectedEntryVersion, expectedVersion, cancellationToken));
+            if (committed && AfterUpdate is not null) await AfterUpdate(entry, cancellationToken);
+            return committed;
+        }
 
         public ValueTask<bool> TryUpdateIAmAliveAsync(NodeReference reference, DateTimeOffset timestamp, CancellationToken cancellationToken = default) =>
             Invoke(() => inner.TryUpdateIAmAliveAsync(reference, timestamp, cancellationToken));
