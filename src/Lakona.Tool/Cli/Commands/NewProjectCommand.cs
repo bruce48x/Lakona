@@ -17,6 +17,7 @@ internal sealed class NewProjectCommand(
             var options = prompter.Complete(NewProjectOptionParser.Parse(args, text));
             var result = await creator.CreateAsync(options.ToCreationRequest(), cancellationToken).ConfigureAwait(false);
             terminal.WriteLine(RenderGitStatus(result));
+            if (result.CleanupNotice != null) terminal.WriteErrorLine(result.CleanupNotice);
             terminal.WriteLine(text.NewProjectReadyHeader);
             terminal.WriteLine($"  1) cd \"{result.RootPath}\"");
             terminal.WriteLine("  2) lakona-tool run");
@@ -55,6 +56,7 @@ internal sealed class NewProjectCommand(
             LakonaGitInitializationStatus.SkippedParentWorktree => text.GitStatusSkippedParentWorktree,
             LakonaGitInitializationStatus.SkippedAlreadyCommitted => text.GitStatusSkippedAlreadyCommitted,
             LakonaGitInitializationStatus.SkippedGitUnavailable => text.GitStatusSkippedGitUnavailable,
+            LakonaGitInitializationStatus.CanceledAfterPublication => result.GitReason!,
             LakonaGitInitializationStatus.InitializationFailed => text.GitStatusInitFailed(result.GitReason ?? "unknown"),
             LakonaGitInitializationStatus.CommitFailed => text.GitStatusCommitFailed(result.GitReason ?? "unknown"),
             _ => ""

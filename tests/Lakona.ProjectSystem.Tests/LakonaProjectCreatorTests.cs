@@ -363,6 +363,56 @@ public sealed class LakonaProjectCreatorTests
             ?? throw new DirectoryNotFoundException("Could not find the Lakona repository root.");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PublishedProjectSurvivesGitFailureAndCancellation(bool cancel)
+    {
+        var root = CreateTempRoot();
+        try
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            var stages = new List<LakonaProjectCreationStage>();
+            var progress = new RecordingProgress<LakonaProjectCreationProgress>(p =>
+            {
+                stages.Add(p.Stage);
+                if (cancel && p.Stage == LakonaProjectCreationStage.InitializingGit) stop.Cancel();
+            });
+            var result = await new LakonaProjectCreator(new GitFailure()).CreateAsync(
+                new("Delivered", root, LakonaClientEngine.Console), progress, stop.Token);
+            Assert.True(File.Exists(Path.Combine(result.RootPath, "Client", "Client.csproj")));
+            Assert.Equal(cancel ? LakonaGitInitializationStatus.CanceledAfterPublication
+                : LakonaGitInitializationStatus.InitializationFailed, result.GitStatus);
+            Assert.NotNull(result.GitReason);
+            Assert.Equal(LakonaProjectCreationStage.Completed, stages.Last());
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task PublishedUnityProjectReportsCleanupFailure()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = CreateTempRoot();
+        var restore = Path.Combine(root, "restore");
+        Directory.CreateDirectory(restore);
+        try
+        {
+            using var hold = File.Open(Path.Combine(restore, "restore.log"), FileMode.Create, FileAccess.Write, FileShare.Read);
+            var creator = new LakonaProjectCreator(new GitUnavailableRunner(), new SuccessfulUnityDependencyRestorer(cleanup: restore));
+            var result = await creator.CreateAsync(new("Delivered", root, LakonaClientEngine.Unity), TestContext.Current.CancellationToken);
+            Assert.Contains(restore, result.CleanupNotice);
+            Assert.True(File.Exists(Path.Combine(result.RootPath, "Client", "Assets", "Packages", "Example.1.0.0", "Example.dll")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class GitFailure : IGitCommandRunner
+    {
+        public Task<GitCommandResult> RunAsync(string workingDirectory, string[] arguments, CancellationToken token) =>
+            arguments is ["--version"] ? Task.FromResult(new GitCommandResult(0, "git", "")) : throw new IOException("Git I/O");
+    }
+
     private sealed class GitUnavailableRunner : IGitCommandRunner
     {
         public Task<GitCommandResult> RunAsync(
@@ -390,7 +440,8 @@ public sealed class LakonaProjectCreatorTests
 
     private sealed class SuccessfulUnityDependencyRestorer(
         string? editorVersion = null,
-        string? editorRevision = null) : IUnityDependencyRestorer
+        string? editorRevision = null,
+        string? cleanup = null) : IUnityDependencyRestorer
     {
         public Task<UnityRestoreInputs> PrepareAsync(
             LakonaProjectSpec spec,
@@ -405,11 +456,11 @@ public sealed class LakonaProjectCreatorTests
             UnityRestoreInputs inputs,
             CancellationToken cancellationToken)
         {
-            var root = Path.Combine(Path.GetTempPath(), "Lakona.ProjectSystem.Restore.Tests", Guid.NewGuid().ToString("N"));
+            var root = cleanup == null ? Path.Combine(Path.GetTempPath(), "Lakona.ProjectSystem.Restore.Tests", Guid.NewGuid().ToString("N")) : Path.Combine(cleanup, "packages");
             var package = Path.Combine(root, "Example.1.0.0");
             Directory.CreateDirectory(package);
             await File.WriteAllTextAsync(Path.Combine(package, "Example.dll"), "restored", cancellationToken);
-            return new RestoredUnityDependencies(root);
+            return new RestoredUnityDependencies(root, cleanup);
         }
     }
 

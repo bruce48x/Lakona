@@ -36,12 +36,15 @@ internal sealed class LakonaProjectGenerator(
         }
 
         var plan = planBuilder.Build(spec);
-        using var restoredDependencies = unityDependencyRestorer is null || inputs is null
+        var restoredDependencies = unityDependencyRestorer is null || inputs is null
             ? null
             : await unityDependencyRestorer.RestoreAsync(plan, inputs, cancellationToken).ConfigureAwait(false);
-        progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.WritingProject));
-        await executor.ExecuteAsync(plan, restoredDependencies?.RootPath, cancellationToken,
-            spec.ClientEngine == ClientEngine.Web ? GenerateWebSdkAsync : null).ConfigureAwait(false);
+        using (restoredDependencies)
+        {
+            progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.WritingProject));
+            await executor.ExecuteAsync(plan, restoredDependencies?.RootPath, cancellationToken,
+                spec.ClientEngine == ClientEngine.Web ? GenerateWebSdkAsync : null).ConfigureAwait(false);
+        }
 
         async Task GenerateWebSdkAsync(string stage, CancellationToken token)
         {
@@ -54,11 +57,26 @@ internal sealed class LakonaProjectGenerator(
             if (!existing && Directory.Exists(artifacts)) Directory.Delete(artifacts, recursive: true);
         }
 
-        progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.InitializingGit));
-        var gitResult = await gitInitializer.InitializeAsync(plan.RootPath, cancellationToken)
-            .ConfigureAwait(false);
+        // Publication has completed. Retry Git inside this project, never recreate it.
+        GitInitializationResult gitResult;
+        try
+        {
+            progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.InitializingGit));
+            cancellationToken.ThrowIfCancellationRequested();
+            gitResult = await gitInitializer.InitializeAsync(plan.RootPath, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            gitResult = new(GitInitializationStatus.CanceledAfterPublication, "Git canceled. Review the existing repository before continuing.");
+        }
+        catch (Exception ex)
+        {
+            gitResult = new(GitInitializationStatus.InitializationFailed, ex.Message);
+        }
 
-        progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.Completed));
-        return new LakonaProjectGenerationResult(plan.RootPath, gitResult);
+        var notice = restoredDependencies?.CleanupNotice;
+        try { progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.Completed)); }
+        catch (Exception ex) { notice = $"{notice} Completion notification failed. {ex.Message}".Trim(); }
+        return new LakonaProjectGenerationResult(plan.RootPath, gitResult, notice);
     }
 }

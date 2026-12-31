@@ -7,11 +7,17 @@ internal sealed class RestoredUnityDependencies(
     public string RootPath { get; } = rootPath;
     private string CleanupRoot { get; } = cleanupRoot ?? rootPath;
 
+    public string? CleanupNotice { get; private set; }
+
     public void Dispose()
     {
-        if (Directory.Exists(CleanupRoot))
+        try
         {
-            Directory.Delete(CleanupRoot, recursive: true);
+            if (Directory.Exists(CleanupRoot)) Directory.Delete(CleanupRoot, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            CleanupNotice = $"Clean up temporary Unity restore files at {CleanupRoot}. {ex.Message}";
         }
     }
 }

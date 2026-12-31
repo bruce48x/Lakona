@@ -72,7 +72,7 @@ public sealed class LakonaProjectCreator : ILakonaProjectCreator
         return new LakonaProjectCreationResult(
             result.RootPath,
             MapGitStatus(result.Git.Status),
-            result.Git.Reason);
+            result.Git.Reason) { CleanupNotice = result.CleanupNotice };
     }
 
     private static LakonaGitInitializationStatus MapGitStatus(GitInitializationStatus status) => status switch
@@ -84,6 +84,7 @@ public sealed class LakonaProjectCreator : ILakonaProjectCreator
         GitInitializationStatus.SkippedAlreadyCommitted => LakonaGitInitializationStatus.SkippedAlreadyCommitted,
         GitInitializationStatus.SkippedGitUnavailable => LakonaGitInitializationStatus.SkippedGitUnavailable,
         GitInitializationStatus.InitializationFailed => LakonaGitInitializationStatus.InitializationFailed,
+        GitInitializationStatus.CanceledAfterPublication => LakonaGitInitializationStatus.CanceledAfterPublication,
         GitInitializationStatus.CommitFailed => LakonaGitInitializationStatus.CommitFailed,
         _ => throw new ArgumentOutOfRangeException(nameof(status), status, null)
     };

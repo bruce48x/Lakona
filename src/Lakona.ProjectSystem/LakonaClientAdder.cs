@@ -156,9 +156,13 @@ public sealed class LakonaClientAdder
         var builder = new GenerationPlanBuilder(stage);
         AdditionalClientRenderer.Render(spec, builder, plan.Endpoint, plan.Request.Arena);
         var generation = builder.Build();
-        using var restored = inputs == null ? null : await restorer.RestoreAsync(generation, inputs, cancellationToken).ConfigureAwait(false);
-        await new GenerationExecutor(new TransactionalOutputWriter()).ExecuteAsync(generation, restored?.RootPath, cancellationToken)
-            .ConfigureAwait(false);
+        var restored = inputs == null ? null : await restorer.RestoreAsync(generation, inputs, cancellationToken).ConfigureAwait(false);
+        using (restored)
+        {
+            await new GenerationExecutor(new TransactionalOutputWriter()).ExecuteAsync(generation, restored?.RootPath, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        if (restored?.CleanupNotice != null) plan.Warn(restored.CleanupNotice);
         try
         {
             if (spec.ClientEngine == ClientEngine.Web)

@@ -9,13 +9,17 @@ public enum LakonaGitInitializationStatus
     SkippedAlreadyCommitted,
     SkippedGitUnavailable,
     InitializationFailed,
-    CommitFailed
+    CommitFailed,
+    CanceledAfterPublication
 }
 
 public sealed record LakonaProjectCreationResult(
     string RootPath,
     LakonaGitInitializationStatus GitStatus,
-    string? GitReason = null);
+    string? GitReason = null)
+{
+    public string? CleanupNotice { get; init; }
+}
 
 public sealed class LakonaProjectCreationException(string message, Exception? innerException = null)
     : Exception(message, innerException);

@@ -9,7 +9,8 @@ internal enum GitInitializationStatus
     SkippedAlreadyCommitted,
     SkippedGitUnavailable,
     InitializationFailed,
-    CommitFailed
+    CommitFailed,
+    CanceledAfterPublication
 }
 
 internal sealed record GitInitializationResult(

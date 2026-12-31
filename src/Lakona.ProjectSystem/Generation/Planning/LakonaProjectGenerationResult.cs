@@ -4,4 +4,5 @@ namespace Lakona.ProjectSystem.Generation.Planning;
 
 internal sealed record LakonaProjectGenerationResult(
     string RootPath,
-    GitInitializationResult Git);
+    GitInitializationResult Git,
+    string? CleanupNotice = null);

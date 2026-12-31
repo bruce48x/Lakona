@@ -605,7 +605,12 @@ public sealed partial class MainWindow : Window
                 windowLifetime.Token);
             navigationState.CancelCreating();
             ShowInspection(inspector.Inspect(result.RootPath));
-            ShowFeedback(Localization.Text.ProjectCreated(CreationForm.ProjectName.Trim()));
+            var created = Localization.Text.ProjectCreated(CreationForm.ProjectName.Trim());
+            if (result.GitStatus is LakonaGitInitializationStatus.InitializationFailed or LakonaGitInitializationStatus.CommitFailed
+                or LakonaGitInitializationStatus.CanceledAfterPublication or LakonaGitInitializationStatus.SkippedGitUnavailable
+                or LakonaGitInitializationStatus.InitializedNoCommitMissingIdentity)
+                created += $" · {Localization.Text.ReviewProjectGit} ({result.GitStatus})";
+            ShowFeedback($"{created} {result.CleanupNotice}".TrimEnd());
         }
         catch (Exception ex) when (ex is LakonaProjectCreationException or IOException or UnauthorizedAccessException)
         {

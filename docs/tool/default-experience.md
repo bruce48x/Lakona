@@ -400,7 +400,9 @@ initializer skips when:
 - user.name or user.email is not configured (repo is initialized but no commit)
 
 Project generation succeeds regardless of Git environment failures. The CLI
-completion output reports the Git status clearly.
+completion output and Hub identify Git follow-up work. After publication,
+Git cancellation or a cleanup warning leaves the project in place.
+Review Git inside that directory and retry only the unfinished step.
 
 ## Contract
 
