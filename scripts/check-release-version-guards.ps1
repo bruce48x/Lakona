@@ -15,7 +15,8 @@ $inputs = @(
     'global.json', ':(icase,glob)build/**/*.props', ':(icase,glob)build/**/*.targets'
 )
 $PSNativeCommandUseErrorActionPreference = $false
-& git --no-optional-locks -C $RepositoryRoot diff --cached --no-ext-diff --no-renames --quiet -- @inputs
+& git --no-optional-locks -C $RepositoryRoot diff --cached --no-ext-diff --no-renames --quiet `
+    --ita-invisible-in-index --ignore-submodules=none -- @inputs
 if ($LASTEXITCODE -eq 0) {
     Write-Host "Skipping release version guards: no release-relevant staged changes."
     exit 0

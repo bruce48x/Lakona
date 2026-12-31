@@ -57,6 +57,14 @@ internal sealed class TemporaryGitRepository : TemporaryDirectory
         Git(TestContext.Current.CancellationToken, "add", "--", path);
     }
 
+    public void RegisterIntentToAdd(string path)
+    {
+        Resolve(path);
+        Git(TestContext.Current.CancellationToken, "add", "--intent-to-add", "--", path);
+    }
+
+    public string WriteTree() => Git(TestContext.Current.CancellationToken, "write-tree").Trim();
+
     public void Remove(string path)
     {
         Resolve(path);

@@ -26,11 +26,53 @@ internal sealed class GitRepositoryReader(string root, IReadOnlyDictionary<strin
 
     public string[] TrackedFiles(string glob) => Paths(Run("ls-files", "-z", "--", glob));
 
-    public RepositorySnapshot ReadCommit(string commit) =>
-        Snapshot(commit, Run("ls-tree", "-r", "-z", "--full-tree", commit), index: false);
+    public RepositorySnapshot ReadCommit(string commit)
+    {
+        var files = new Dictionary<string, GitFile>(StringComparer.Ordinal);
+        foreach (var record in Paths(Run("ls-tree", "-r", "-z", "--full-tree", commit)))
+        {
+            // Only the first tab separates metadata from the literal path.
+            var separator = record.IndexOf('\t');
+            if (separator < 0 || record[..separator].Split(' ') is not [var mode, _, var id])
+                throw new InvalidDataException("Malformed Git tree record.");
+            files.Add(record[(separator + 1)..], new GitFile(mode, id));
+        }
+        return Snapshot(commit, files);
+    }
 
-    public RepositorySnapshot Index() =>
-        Snapshot("INDEX", Run("ls-files", "--stage", "-z", "--full-name"), index: true);
+    public RepositorySnapshot Index(RepositorySnapshot baseline)
+    {
+        var files = new Dictionary<string, GitFile>(
+            baseline.Files ?? throw new InvalidOperationException("Expected a committed baseline."), StringComparer.Ordinal);
+
+        // Git alone can distinguish intent-to-add from a staged empty blob. Pin the diff
+        // to the same commit used to populate files, even if HEAD moves during the check.
+        var output = Run("diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames",
+            "--no-ext-diff", "--ita-invisible-in-index", "--ignore-submodules=none", baseline.Name, "--");
+        var records = Paths(output);
+        if (records.Length % 2 != 0 || output.Length != 0 && output[^1] != '\0')
+            throw new InvalidDataException("Incomplete staged Git diff.");
+
+        for (var i = 0; i < records.Length; i += 2)
+        {
+            var path = records[i + 1];
+            // With rename detection disabled, each raw record has one NUL-delimited path.
+            if (records[i].Split(' ') is not [_, var mode, _, var id, var status])
+                throw new InvalidDataException($"Malformed staged Git diff for {path}.");
+            switch (status)
+            {
+                case "D":
+                    files.Remove(path);
+                    break;
+                case "A" or "M" or "T":
+                    files[path] = new GitFile(mode, id);
+                    break;
+                default:
+                    throw new InvalidDataException($"Unresolved or invalid Git entry for {path} ({status}).");
+            }
+        }
+        return Snapshot("INDEX", files);
+    }
 
     public RepositorySnapshot WorkingTree()
     {
@@ -46,24 +88,12 @@ internal sealed class GitRepositoryReader(string root, IReadOnlyDictionary<strin
         Paths(Run("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", baseline, "--"))
             .Concat(Paths(Run("ls-files", "--others", "--exclude-standard", "-z")));
 
-    private RepositorySnapshot Snapshot(string name, string output, bool index)
+    private RepositorySnapshot Snapshot(string name, Dictionary<string, GitFile> files)
     {
-        var files = new Dictionary<string, GitFile>(StringComparer.Ordinal);
-        foreach (var record in Paths(output))
+        foreach (var (path, file) in files)
         {
-            // ls-files -s and ls-tree have different metadata before the first tab.
-            // Everything after it is a literal Git path, including spaces, tabs and newlines.
-            var separator = record.IndexOf('\t');
-            if (separator < 0)
-                throw new InvalidDataException("Malformed Git file record.");
-            var fields = record[..separator].Split(' ');
-            var path = record[(separator + 1)..];
-            if (fields.Length != 3 || index && fields[2] != "0")
-                throw new InvalidDataException($"Unresolved or invalid Git entry for {path}.");
-            var file = new GitFile(fields[0], fields[index ? 1 : 2]);
             if (RepositorySnapshot.IsProject(path) && file.Mode is not ("100644" or "100755"))
                 throw new InvalidDataException($"Expected a regular project file at {path}.");
-            files.Add(path, file);
         }
 
         return new RepositorySnapshot(Root, name, files, () => ReadProjects(files));

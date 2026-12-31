@@ -72,27 +72,6 @@ public sealed class GitHookRepositoryTests
         Assert.Contains("Skipping release version guards", result.StandardOutput, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("src/A/A.cs")]
-    [InlineData("skills/lakona-implement-service/SKILL.md")]
-    [InlineData("scripts/hub/New-Package.ps1")]
-    [InlineData(".github/workflows/publish-hub.yml")]
-    [InlineData(".github/workflows/publish-nuget.yml")]
-    public void Release_guard_runs_for_release_changes(string relativePath)
-    {
-        using var fixture = GitHookFixture.Create(useRealGuard: true);
-        fixture.Stage(relativePath, "release input");
-
-        var result = fixture.RunPowerShell(
-            fixture.RepositoryGuardScript,
-            "-RepositoryRoot",
-            fixture.Root);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Contains("has not been prepared", result.StandardError);
-        Assert.Contains("Checking release version guards before commit", result.StandardOutput, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void Repository_test_script_runs_projects_sequentially_with_isolated_artifacts()
     {

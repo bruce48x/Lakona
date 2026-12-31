@@ -23,7 +23,7 @@ internal sealed class GitChangeSetReader
         head = repository.ResolveCommit(range.Head ?? "HEAD");
         Candidate = range.Mode switch
         {
-            GuardMode.Staged => repository.Index(),
+            GuardMode.Staged => repository.Index(Snapshot(head)),
             GuardMode.Worktree => repository.WorkingTree(),
             GuardMode.Development when repository.IsDirty => repository.WorkingTree(),
             _ => Snapshot(head)

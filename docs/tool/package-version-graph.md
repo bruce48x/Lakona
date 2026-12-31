@@ -162,11 +162,18 @@ Do not attempt general MSBuild property dataflow analysis.
 
 ## Change Detection
 
-The commit hook compares `HEAD` with the index selected by Git. It reads
-the index once for both checks, preserves partial staging and alternate
-indices, and looks up project XML by the captured object IDs. Paths are
-NUL-delimited. A move contributes both deletion and addition. Unmerged
-entries, unreadable objects and missing required projects fail the check.
+The commit hook first asks Git whether any staged paths can affect a
+release. The full check pins `HEAD` and applies one raw cached diff from
+Git's selected index to that commit. The NuGet and Hub guards share the
+resulting snapshot and look up project XML by the captured object IDs.
+This preserves partial staging and alternate indices.
+
+Both the prefilter and the full check exclude `git add -N` placeholders.
+Git's index listing can give a placeholder and a staged empty file the
+same object ID. The cached diff includes the empty file only once it is
+actually staged. Paths are NUL-delimited in the raw diff. A move contributes
+both deletion and addition. Unmerged entries, unreadable objects and
+missing required projects fail the check.
 Working tree files cannot supply a missing staged version or change a
 ProjectSystem dependency in this mode.
 

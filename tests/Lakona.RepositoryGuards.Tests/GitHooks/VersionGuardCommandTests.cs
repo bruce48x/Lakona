@@ -79,6 +79,9 @@ public sealed partial class VersionGuardCommandTests
         Assert.True(missing.ExitCode == 1, missing.StandardError + missing.StandardOutput);
         Assert.Contains("界面.cs", missing.StandardError);
 
+        const string placeholder = "src/Lakona.Tool/Intent.cs";
+        repository.WriteFile(placeholder, "pending");
+        repository.RegisterIntentToAdd(placeholder);
         var alternate = Path.Combine(repository.Root, ".git", "partial");
         File.Copy(Path.Combine(repository.Root, ".git", "index"), alternate);
         var before = File.ReadAllBytes(alternate);
@@ -98,6 +101,7 @@ public sealed partial class VersionGuardCommandTests
         var rejected = FixtureProcess.Run(partial, TestContext.Current.CancellationToken);
         Assert.Equal(1, rejected.ExitCode);
         Assert.Contains("界面.cs", rejected.StandardError);
+        Assert.DoesNotContain(placeholder, rejected.StandardError);
         Assert.Equal(before, File.ReadAllBytes(alternate));
 
         var explicitRange = Run(repository, Graph, "-Base", "HEAD^", "-Head", "HEAD");
@@ -112,6 +116,7 @@ public sealed partial class VersionGuardCommandTests
         repository.Remove("src/Lakona.Hub/旧名.cs");
         repository.Stage("docs/moved.cs", "unchanged");
         var first = new GitChangeSetReader(repository.Reader, GuardRange.Staged);
+        Assert.Equal(2, Run(repository, Check).ExitCode);
         repository.Stage(Hub, Package("Lakona.Hub", "1.0.2"));
         var second = new GitChangeSetReader(repository.Reader, GuardRange.Staged);
         var failure = Assert.Single(ReleaseVersionGuard.Hub(first).Failures);
