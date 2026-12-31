@@ -1,6 +1,8 @@
 using Lakona.Game.Cluster;
 using Lakona.Game.Cluster.Rpc;
 using Lakona.Game.Server.Actors;
+using Lakona.Game.Server.Tests.Testing;
+using Microsoft.Extensions.Logging;
 using Lakona.Rpc.Core;
 using Xunit;
 
@@ -129,6 +131,25 @@ public sealed class RpcClusterActorTransportTests
     }
 
     [Fact]
+    public async Task Timeout_classification_survives_a_throwing_callback_and_logger()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new ControlledDeadlineClock();
+        var logger = new ThrowingLogger<RpcClusterActorTransport>(LogLevel.Error);
+        var owner = Reference("node-b", 1);
+        var transport = new RpcClusterActorTransport(new WaitingClientFactory(failCancellation: true),
+            new FixedMembership(Snapshot(Member(owner, ClusterMemberState.Active))), clock, logger);
+        var call = transport.AskAsync(Invocation(owner), ct).AsTask();
+        var timer = await clock.NextAsync(ct);
+        clock.Advance(timer.Delay);
+        timer.Fire();
+        var result = await call.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(RemoteActorStatus.Timeout, result.Status);
+        Assert.Equal(RemoteActorRetrySafety.Indeterminate, result.RetrySafety);
+        Assert.Equal(1, logger.Attempts);
+    }
+
+    [Fact]
     public async Task Caller_cancellation_is_indeterminate_even_before_a_reply_exists()
     {
         var owner = Reference("node-b", 1);
@@ -238,13 +259,17 @@ public sealed class RpcClusterActorTransportTests
             ValueTask.FromException<IRpcClient>(exception);
     }
 
-    private sealed class WaitingClientFactory : IClusterClientFactory
+    private sealed class WaitingClientFactory(bool failCancellation = false) : IClusterClientFactory
     {
         public async ValueTask<IRpcClient> GetClientAsync(
             RouteLocation target,
             CancellationToken cancellationToken = default)
         {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            var wait = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            using var registration = failCancellation
+                ? cancellationToken.Register(() => throw new IOException("secondary cancellation failure"))
+                : default;
+            await wait;
             throw new InvalidOperationException("The wait should only end through cancellation.");
         }
     }

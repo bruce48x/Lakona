@@ -106,7 +106,8 @@ internal sealed class HotfixActorClusterHandler
             lifetime = ClusterInvocationLifetime.FromTimeToLive(
                 TimeSpan.FromTicks(header.TimeToLiveTicks),
                 _timeProvider,
-                cancellationToken);
+                cancellationToken,
+                _logger);
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -118,7 +119,7 @@ internal sealed class HotfixActorClusterHandler
             return;
         }
 
-        using (lifetime)
+        await using (lifetime.ConfigureAwait(false))
         {
             try
             {

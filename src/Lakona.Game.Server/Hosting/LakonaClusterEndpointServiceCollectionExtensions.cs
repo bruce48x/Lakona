@@ -91,7 +91,8 @@ public static class LakonaClusterEndpointServiceCollectionExtensions
         services.TryAddSingleton<IClusterActorTransport>(provider => new RpcClusterActorTransport(
             provider.GetRequiredService<IClusterClientFactory>(),
             provider.GetRequiredService<IClusterMembership>(),
-            provider.GetRequiredService<TimeProvider>()));
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetService<ILogger<RpcClusterActorTransport>>()));
         services.TryAddSingleton<IRemoteActorInvoker>(provider => new RemoteActorInvoker(
             provider.GetRequiredService<IClusterActorTransport>(),
             provider.GetService<IActorDirectory>(),

@@ -106,6 +106,11 @@ did not enter its mailbox. The receiver checks admission of this request.
 A downstream lookup failure cannot authorize replay of an accepted request,
 even when the downstream method targets the same Actor.
 
+The deadline timer signals cancellation. The invocation owner waits for
+timeout callbacks before releasing the cancellation source. Callback and
+logging failures during cleanup cannot replace the invocation outcome or
+make it eligible for retry.
+
 A remote Actor method that throws an unexpected exception replies with
 `ExecutionFailed`. The caller receives an `ActorCallException` with status
 `Failed`. An unreachable target node produces `NodeUnavailableException`.

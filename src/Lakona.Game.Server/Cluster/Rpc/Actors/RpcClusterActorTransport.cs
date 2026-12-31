@@ -2,6 +2,7 @@ using Lakona.Game.Cluster;
 using Lakona.Game.Cluster.Rpc;
 using Lakona.Rpc.Client;
 using Lakona.Rpc.Core;
+using Microsoft.Extensions.Logging;
 
 namespace Lakona.Game.Server.Actors;
 
@@ -10,15 +11,18 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
     private readonly IClusterClientFactory clientFactory;
     private readonly IClusterMembership membership;
     private readonly TimeProvider timeProvider;
+    private readonly ILogger<RpcClusterActorTransport>? logger;
 
     public RpcClusterActorTransport(
         IClusterClientFactory clientFactory,
         IClusterMembership membership,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        ILogger<RpcClusterActorTransport>? logger = null)
     {
         this.clientFactory = clientFactory ?? throw new ArgumentNullException(nameof(clientFactory));
         this.membership = membership ?? throw new ArgumentNullException(nameof(membership));
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        this.logger = logger;
     }
 
     public ValueTask<RemoteActorInvocationResult> AskAsync(
@@ -54,7 +58,8 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
             lifetime = ClusterInvocationLifetime.FromDeadline(
                 invocation.Deadline,
                 timeProvider,
-                cancellationToken);
+                cancellationToken,
+                logger);
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -64,7 +69,7 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
                 RemoteActorRetrySafety.DefinitelyNotExecuted);
         }
 
-        using (lifetime)
+        await using (lifetime.ConfigureAwait(false))
         {
             return await InvokeWithinLifetimeAsync(
                     invocation,

@@ -1,18 +1,25 @@
+using Microsoft.Extensions.Logging;
+
 namespace Lakona.Game.Server.Actors;
 
 /// <summary>
 /// Owns the local, monotonic lifetime of one cluster invocation.
 /// </summary>
-internal sealed class ClusterInvocationLifetime : IDisposable
+internal sealed class ClusterInvocationLifetime : IAsyncDisposable
 {
+    private readonly object gate = new();
     private readonly CancellationTokenSource cancellationSource;
     private readonly ITimer timer;
-    private int timedOut;
+    private readonly ILogger? logger;
+    private Task? timeoutCallbacks;
+    private volatile bool timedOut;
+    private bool disposing;
 
     private ClusterInvocationLifetime(
         TimeSpan timeToLive,
         TimeProvider timeProvider,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ILogger? logger)
     {
         if (timeToLive <= TimeSpan.Zero)
         {
@@ -22,13 +29,22 @@ internal sealed class ClusterInvocationLifetime : IDisposable
         }
 
         ArgumentNullException.ThrowIfNull(timeProvider);
+        this.logger = logger;
         Deadline = new ActorAdmissionDeadline(timeProvider, timeToLive);
         cancellationSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timer = timeProvider.CreateTimer(
-            static state => ((ClusterInvocationLifetime)state!).OnTimeout(),
-            this,
-            timeToLive,
-            Timeout.InfiniteTimeSpan);
+        try
+        {
+            timer = timeProvider.CreateTimer(
+                static state => ((ClusterInvocationLifetime)state!).OnTimeout(),
+                this,
+                timeToLive,
+                Timeout.InfiniteTimeSpan);
+        }
+        catch
+        {
+            cancellationSource.Dispose();
+            throw;
+        }
     }
 
     public CancellationToken Token => cancellationSource.Token;
@@ -37,23 +53,27 @@ internal sealed class ClusterInvocationLifetime : IDisposable
 
     public TimeSpan Remaining => Deadline.Remaining;
 
-    public bool IsExpired => Volatile.Read(ref timedOut) != 0 || Remaining == TimeSpan.Zero;
+    public bool IsExpired => timedOut || Remaining == TimeSpan.Zero;
+
+    internal Exception? CleanupFailure { get; private set; }
 
     public static ClusterInvocationLifetime FromDeadline(
         DateTimeOffset deadline,
         TimeProvider timeProvider,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         var remaining = deadline - timeProvider.GetUtcNow();
-        return new ClusterInvocationLifetime(remaining, timeProvider, cancellationToken);
+        return new ClusterInvocationLifetime(remaining, timeProvider, cancellationToken, logger);
     }
 
     public static ClusterInvocationLifetime FromTimeToLive(
         TimeSpan timeToLive,
         TimeProvider timeProvider,
-        CancellationToken cancellationToken = default) =>
-        new(timeToLive, timeProvider, cancellationToken);
+        CancellationToken cancellationToken = default,
+        ILogger? logger = null) =>
+        new(timeToLive, timeProvider, cancellationToken, logger);
 
     public RemoteActorInvocationResult ToCancellationResult(
         CancellationToken callerCancellationToken,
@@ -71,25 +91,50 @@ internal sealed class ClusterInvocationLifetime : IDisposable
                 RemoteActorRetrySafety.Indeterminate);
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        timer.Dispose();
-        cancellationSource.Dispose();
-    }
-
-    private void OnTimeout()
-    {
-        if (Interlocked.Exchange(ref timedOut, 1) != 0)
+        Task? callbacks;
+        lock (gate)
         {
-            return;
+            disposing = true;
+            callbacks = timeoutCallbacks;
         }
 
         try
         {
-            cancellationSource.Cancel();
+            try { await timer.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception error) { ReportFailure(error); }
+            if (callbacks is not null)
+            {
+                try { await callbacks.ConfigureAwait(false); }
+                catch (Exception error) { ReportFailure(error); }
+            }
         }
-        catch (ObjectDisposedException)
+        finally { cancellationSource.Dispose(); }
+    }
+
+    private void OnTimeout()
+    {
+        lock (gate)
         {
+            if (disposing || timedOut) return;
+            timedOut = true;
+            // Publish cancellation now. The invocation owner observes all callback
+            // failures outside the timer and keeps the source alive until they exit.
+            timeoutCallbacks = cancellationSource.CancelAsync();
+        }
+    }
+
+    private void ReportFailure(Exception error)
+    {
+        CleanupFailure = CleanupFailure is null ? error : new AggregateException(CleanupFailure, error);
+        try
+        {
+            logger?.LogError(error, "Cluster Actor invocation deadline cleanup failed.");
+        }
+        catch (Exception loggingError)
+        {
+            CleanupFailure = new AggregateException(CleanupFailure, loggingError);
         }
     }
 }
