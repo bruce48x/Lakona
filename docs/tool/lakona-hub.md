@@ -1,290 +1,225 @@
 # Lakona Hub
 
-## Purpose
+Lakona Hub creates, opens, and packages Lakona projects on Windows, macOS,
+and Linux. You can start with a guided form and keep working in an editor
+or terminal. Hub infers the project's layout and dependencies
+from the files in your checkout. Its local index is optional.
 
-Lakona Hub is a lightweight desktop application for people who should not need
-to install or learn the .NET CLI before creating and managing a Lakona project.
-It provides guided project creation, local project registration, packaging,
-and development-tool management while keeping every generated project usable
-without Hub.
+| Task | What changes |
+| --- | --- |
+| [Create a project](#guided-project-creation) | Hub publishes a new project directory with Shared, Server, Client, and project-scoped Agent Skills. |
+| [Import or inspect](#import-and-open-projects) | Hub reads existing files and remembers the path in your user settings. |
+| [Add a client](#add-a-client-or-regenerate-the-web-sdk) | Review a new folder, any required Shared metadata, and optional server listener changes before publication. |
+| [Regenerate a Web SDK](#add-a-client-or-regenerate-the-web-sdk) | The selected Web folders receive `lakona.js` and `lakona.d.ts`. |
+| [Package the server or Hotfix](#project-packaging) | A valid BuildTag edit saves immediately. Packaging runs the project build and writes an archive. |
+| [Update Hub](#release-and-update-contract) | The application and managed SDK have separate update paths. Neither updates a project's dependencies. |
 
-Hub V1 is a project tool. It does not provide a game catalog, game installer,
-account system, store, or distribution platform. Do not add placeholder
-navigation, storage, protocols, or modules for those capabilities.
+## Guided Project Creation
 
-Hub runs as one desktop instance per user. Launching Hub while an existing
-instance is running sends an activation request to that instance and exits the
-new process; the existing window is restored from minimized state and focused.
-The activation channel acknowledges requests after dispatching the activation
-handler; the new process waits up to two seconds for this acknowledgement.
-The instance lock and activation channel are local operating-system resources,
-and they do not add files to a Lakona project.
+### SDK Selection
 
-## Technology Decision
+Hub is self-contained. It can start without a globally installed SDK.
+Packaging, Web generation, and Unity or Tuanjie dependency resolution use
+a compatible .NET 10 SDK. Check **Settings** for the selected installation.
 
-The desktop adapter uses Avalonia on .NET 10 and release builds use NativeAOT.
-Hub itself is self-contained, while project packaging uses a compatible .NET 10
-SDK. Windows uses a per-user EXE setup, macOS uses DMG, and Linux uses native
-DEB, RPM, and Arch packages. Routine Hub updates transfer only the Hub
-application. Hub and its managed SDK have independent version lifecycles:
+1. Hub checks its managed SDK first, then compatible stable .NET 10 SDKs
+   available through `dotnet` and standard system installation locations.
+   A missing executable skips that candidate. Cancellation stops discovery.
+   Other process-start failures remain errors.
+2. If none qualifies, Hub shows the source and destination and asks for
+   consent before downloading the pinned SDK from Microsoft's official
+   release service. It selects the version and platform from the .NET
+   release metadata and accepts only `.zip` or `.tar.gz` archives. If the
+   release offers only installers, selection fails before download.
+3. Hub downloads via HTTPS, verifies SHA-512 against the metadata, extracts
+   to a temporary directory, checks the version, and atomically activates
+   the SDK in per-user application data. A failure leaves the previous
+   version usable. Installation requires no administrator access and
+   leaves the system `PATH` and global SDK installations alone.
 
-- the Hub application updater updates Hub
-- the SDK manager installs and switches verified SDK versions
+To follow the [first-project tutorial](../../blog/content/posts/getting-started.md)
+in a terminal, ensure `dotnet` is on `PATH` and `dotnet --list-sdks` shows
+a `10.0.xxx` SDK. An IDE needs its own compatible system SDK selection.
+Hub does not configure it to use the private SDK. A runtime alone cannot
+build the server.
 
-At startup, the SDK manager first checks the Hub-managed SDK, then compatible
-stable .NET 10 SDKs available through the system `dotnet` command and standard
-platform installation locations. A missing executable skips only that candidate;
-cancellation stops discovery, and other native process-start errors remain errors.
-If neither exists, Hub explains the source
-and destination and waits for explicit consent
-before downloading the pinned SDK from Microsoft's official release service.
-Selection matches the SDK version and platform and accepts only `.zip` or
-`.tar.gz` archives, regardless of installers appearing earlier in the release
-list. If no supported archive exists, installation fails before downloading it.
-The archive is SHA-512 verified, extracted to a temporary directory, version
-validated, and atomically activated in Hub's per-user application-data
-directory. Hub does not modify the user's system `PATH`, require administrator
-access, or install a global SDK.
+### Client and Server Choices
 
-The [first-project tutorial](../../blog/content/posts/getting-started.md) builds
-and runs the server from an IDE or an ordinary terminal. That path also requires
-a system .NET 10 SDK: `dotnet` must be on the terminal's `PATH`, and
-`dotnet --list-sdks` must include a `10.0.xxx` SDK. The server IDE must use a
-compatible system SDK as well. Installing only the Hub-managed SDK or a .NET
-runtime does not satisfy this prerequisite; Hub does not configure the IDE to
-use its private SDK.
+Enter a project name and output location. Hub shows the final path and
+validation result while you choose the client, transport, serializer,
+and cluster Membership provider. A fresh form defaults to Unity 2022,
+KCP, MemoryPack, OpenUPM, and in-memory Membership. Hub saves the draft
+in user settings.
 
-## Module Shape
+| Selection | Effect |
+| --- | --- |
+| Unity or Tuanjie | The form offers the applicable engine versions and shows the NuGetForUnity source. ProjectSystem uses embedded NuGetForUnity for Tuanjie. |
+| Godot | The form offers the supported Godot version and hides NuGetForUnity. |
+| Console or Web | Engine version is disabled and NuGetForUnity is hidden. |
+| [Web](web-client.md) | WebSocket and JSON are fixed. Switching away restores the previous transport and serializer. |
+| PostgreSQL, Redis, or MySQL | The generated server includes the matching Membership adapter and connection settings. Hub has no deployment profile selector. |
 
-```txt
-Lakona.ProjectSystem
-  inspect project
-  plan project creation
-  package deployable servers and Hotfix versions
-  execute validated plans
+Hub passes the selected SDK and editor paths to ProjectSystem. For Unity
+and Tuanjie the editor must match the major/minor version stream. Patch
+releases in the stream are accepted. The generated `ProjectVersion.txt`
+records the exact version and revision used to restore dependencies.
+An unavailable editor or incomplete restore prevents publication.
 
-Lakona.Tool
-  command-line adapter
+The progress dialog follows the [generation pipeline](generation-architecture.md#pipeline)
+through preparation, client dependency restore when needed, project
+staging, Web SDK export when applicable, Git initialization, and completion.
+A Git warning after publication leaves the project in place. Review the
+[Git result](default-experience.md#git-and-generated-files) in that directory.
 
-Lakona.Hub
-  Avalonia desktop adapter
-  local project index
-  SDK and editor management
-```
+### Creation Failures
 
-`Lakona.ProjectSystem` is a deep module. Its interface accepts user intent and
-returns typed descriptions, plans, progress, and results. It does not expose
-renderers, XML mutation details, process implementations, or UI concepts.
+On creation failure the progress dialog switches to a persistent summary with
+two actions. **Copy diagnostics** copies the environment, generation options,
+failed stage, exception and available process output. The button confirms the
+copy in place for two seconds. **Report to developer** opens an editable GitHub
+Issue draft in the default browser. Its URL includes a structured summary, error
+code and relevant Lakona frame when available. It omits the project name,
+directory and raw logs. The user decides whether to submit on GitHub.
+Neither action dismisses the dialog. Close or Escape returns to the populated
+form so the user can adjust it or try again.
 
-Project inspection is read-only. Generation retains the existing canonical
-pipeline:
+Hub masks paths, URLs and common credential fields in the diagnostic text and
+keeps up to 262,144 characters of exception details, retaining both ends of long
+output. It saves the same text as UTF-8 under the per-user Hub logs directory
+(`creation-*.log`, latest 20, independent of packaging logs). Failure to write
+a log does not prevent copying or reporting.
 
-```txt
-project specification -> validated generation plan -> transactional write
-```
+## Import and Open Projects
 
-Hub and Tool both depend on `ILakonaProjectCreator` and use
-`LakonaProjectCreator`; the complete pipeline now lives behind the ProjectSystem
-seam. Hub must not call `lakona-tool` as its permanent
-implementation, and neither adapter may create a second generator.
+Import and inspection are read-only. Hub neither evaluates MSBuild nor
+loads project assemblies, restores packages, or runs project code during
+inspection. It adds no `.lakona/project.json`, hidden directory, identity
+marker, or `.gitignore` entries for bookkeeping.
 
-Within Hub, `MainWindow` is the Avalonia composition, navigation, overlay, and
-window-lifetime adapter. It composes focused stateful workflows instead of
-mirroring their asynchronous state:
+The inspector checks `Shared/`, `Server/`, and `Client/` first, then scans
+immediate subdirectories for renamed roots. It reads the Shared, App,
+and Hotfix project structure, literal Lakona package references, and
+client markers.
 
-- `HubEnvironmentWorkflow` owns local application detection and registration,
-  server-editor selection, and .NET SDK inspection and installation.
-- `HubUpdateWorkflow` owns update-check freshness, activation checks,
-  installation progress, and the persisted update snapshot.
+| Client | Identification | Open with |
+| --- | --- | --- |
+| Unity or Tuanjie | `ProjectVersion.txt` | An editor matching that client and version |
+| Godot | `project.godot` | The matching Godot editor |
+| Console | `Client.csproj` | The global server editor |
+| Web | `Client/index.html` or a recognized renamed Web folder | The global server editor |
 
-Project creation and packaging retain their existing focused form modules.
-Hub should deepen those experience boundaries when they gain new policy rather
-than introducing one universal window view model or speculative workflow
-interfaces with only one implementation.
+Renamed Web peers need `index.html` and a Lakona connection module,
+generated declarations, template marker, or recognizable browser entry
+point. The single-client fallback also accepts `index.html` with `main.js`.
+Recognition alone never authorizes overwriting SDK files.
 
-## Non-Invasive Project Contract
+Each project has one row. **Open** launches a single client directly.
+With several clients it lists their directories and matched editors,
+placing the last opened client first. Entries without a compatible editor
+are disabled. **Open server** and **Package** stay on the row.
 
-A Lakona project is the authoritative source of project facts. Hub must not add
-`.lakona/project.json`, another hidden project directory, or entries in the
-project's `.gitignore` for its own bookkeeping.
+**More** lets you add a client, regenerate a Web SDK when Web clients are
+present, open the project folder, or remove the local list entry. Removing
+an entry leaves the project on disk. If the path becomes stale after a
+move, remove that entry and import the project at its new location.
 
-Project inspection derives facts from existing project content, including:
+### Add a Client or Regenerate the Web SDK
 
-- the Shared, Server App, and Server Hotfix project shape
-- literal Lakona package references
-- Unity or Tuanjie `ProjectVersion.txt`
-- Godot `project.godot`
-- the Console client project shape
-- a Web client with `Client/index.html`. Renamed Web peers are recognized
-  from the Lakona connection module, declarations or browser entry point.
-  The single-client fallback also accepts `index.html` with `main.js`.
+Choose **More → Add client**, select an engine and destination, and
+review the preview. Adding a server listener requires explicit opt-in.
+Canceling before publication leaves the project intact. Hub follows the
+same [client addition rules](default-experience.md#add-a-client-to-an-existing-project)
+as Tool and refreshes the row after publication.
 
-New projects use `Shared/`, `Server/`, and `Client/` as their project roots.
-Inspection prioritizes those names, then scans only the repository's immediate
-subdirectories for the same Shared, Server, and supported-client structure.
-This read-only fallback supports renamed roots without assuming a fixed root
-name.
-
-A project keeps one row. With one client the Open button launches it
-directly. With several clients the same button lists their directories
-and matched editors. Web and Console follow the server editor selection.
-Each engine client resolves its own editor version. Hub remembers the
-last opened client name in user settings to order the menu.
-
-Choose **More → Add client** to create a sibling directory. Check the
-destination, select an engine and review the proposed changes before
-confirming. Adding a local server listener is opt-in. Canceling before
-publication leaves the project intact. Hub uses the same
-[client addition rules](default-experience.md#add-a-client-to-an-existing-project)
-as the Tool and refreshes the project after adding the directory.
-
-Inspection must not evaluate MSBuild, load project assemblies, restore
-packages, or execute project code.
-
-Hub-owned data lives in the operating system's per-user application-data
-directory. It may contain project paths, display preferences, recent activity,
-and disposable development-tool detection caches. Hub-owned data is never
-required to build a project and can be deleted without damaging one.
-
-The versioned Hub user-settings document persists imported projects, the
-global server-editor choice, display language, the project-creation draft,
-current page, window placement, the last explicit update-check result, and a
-disposable cache of automatically detected tools. Startup displays the tool
-cache immediately and then refreshes it from the machine; manual tool
-registrations remain authoritative in their separate settings document.
-
-Settings changes are debounced and written in the background. Background and
-immediate saves serialize disk writes; a canceled save rechecks cancellation
-after obtaining write access. An immediate save writes its latest UI-captured
-snapshot after any in-flight writer. Disposal cancels pending saves and waits
-for disk I/O, without waiting for a continuation on the closing UI thread.
-Atomic file replacement preserves file integrity; serialized writes preserve
-save ordering.
-
-Hub also keeps a small crash-recovery document and active-session marker in its
-per-user application-data directory. Fatal UI or process exceptions record the
-Hub version, operating-system description, process architecture, last known
-operation, exception message, and bounded exception stack trace. User-profile,
-application-data, and temporary-directory paths are replaced with placeholders
-before the report is written. A normal shutdown removes the session marker.
-
-On the next launch after a recorded crash, Hub asks whether the user wants to
-report the problem only when the persisted report contains a non-empty exception
-stack trace. Reports without diagnostic frames and incomplete-session markers
-alone never trigger the feedback prompt. Confirmation opens a standardized,
-prefilled GitHub Issue in the default browser; Hub never stores a GitHub token,
-and the user can review, edit, or abandon the report before GitHub submission.
-
-Moving or deleting a project may make a local index entry stale. Hub reports
-that state and allows the user to locate or remove the entry; it does not write
-an identity marker into the project to avoid it.
-
-## V1 Product Scope
-
-V1 includes:
-
-- create a Lakona project through a guided form
-- import and inspect an existing Lakona project without modifying it
-- list locally registered projects
-- manage display language and detected development tools from one settings page
-- detect a Hub-managed or compatible system .NET 10 SDK and supported client editors
-- package self-contained server releases and standalone Hotfix versions for a
-  selected RID and build configuration
-- open the project folder, server editor, or client editor
-- include the project-compatible Agent Skill Pack in every newly created
-  project
-- update Hub and the Hub-managed SDK independently
-- manually check for, download, verify, and install Hub updates
-
-V1 does not include:
-
-- game discovery, installation, launching, patching, or distribution
-- accounts, commerce, publishing, or remote deployment
-- general project restore, build, start, stop, or log supervision
-- automatic project migration
-- Agent Skill installation into, updating of, or deletion from existing
-  projects
-- modification of imported projects during inspection or registration
+Creating or adding a Web client generates the SDK before publishing the
+directory. Choose **More → Regenerate Web SDK** for all Web clients or
+one folder. The preview fixes the target list. Edited files and files
+without a generation checksum require a single selection and explicit
+overwrite approval. Opening an editor or inspecting the project never
+triggers [SDK generation](web-client.md#regenerate-the-web-sdk).
 
 ## Project Packaging
 
-The project row places `Package` beside `Open server`. Packaging opens one
-bounded operation dialog rather than adding deployment state to the project
-index. The operator selects:
+Choose **Package** beside **Open server**. The dialog uses the inspected
+server directory for `BuildTag.props`, both project paths, and the default
+output path. This works for renamed server roots as well. An unresolved
+directory blocks saving and packaging. Hub must never create a fallback
+`Server/` directory. The ProjectSystem project-root save API and CLI
+defaults retain their standard-layout behavior.
 
-- a complete server package or standalone Hotfix package;
-- `Release` or `Debug`;
-- `linux-x64`, `linux-arm64`, `win-x64`, or `win-arm64` for complete server
-  packages.
+**Each valid BuildTag edit saves immediately**, even before packaging.
+ProjectSystem preserves the XML declaration if present. Invalid input
+leaves the last saved value intact. Invalid input, a failed save, or a
+tag that no longer matches the file disables packaging. The field is
+locked during a build. Package versions are assigned automatically.
 
-Hotfix packages do not select a runtime because they contain managed application
-behavior for the stable server BuildTag. On opening, the dialog retains the
-inspected server directory and uses it for BuildTag edits and both package
-project paths. The dialog displays the BuildTag from that directory's
-`BuildTag.props` in an editable field. Each valid edit is
-saved immediately through ProjectSystem, preserving whether the props file has
-an XML declaration; invalid input preserves the last saved
-value, and invalid input or a save failure disables packaging. The field is
-disabled while packaging runs. The dialog never asks for
-a package version. The artifact output directory defaults to `Build` under the
-inspected server directory (`Server/Build` for the standard layout) and
-can be edited directly or selected with the platform folder picker before the
-operation starts. Hub uses the exact compatible .NET 10 SDK executable selected
-by its SDK manager, including a Hub-managed SDK that is not on the system
-`PATH`.
+| Choice | Options |
+| --- | --- |
+| Artifact | Complete self-contained server or standalone managed Hotfix for the stable server BuildTag |
+| Configuration | `Release` or `Debug` |
+| Runtime for a complete server | `linux-x64`, `linux-arm64`, `win-x64`, or `win-arm64`. A Hotfix package has no runtime selector. |
+| Destination | `Build` under the inspected server directory (`Server/Build` by default). Type a path or use the folder picker. |
 
-Renamed server roots therefore use the same resolved location for saving and
-packaging. An unresolved server directory blocks both operations with an
-actionable message; Hub does not fall back to creating another `Server`
-directory. Custom output directories remain supported. ProjectSystem's
-existing project-root BuildTag save entry point and CLI default paths retain
-their standard-layout behavior.
+Packaging runs MSBuild targets supplied by the project. It requires an
+explicit action and runs as the current non-elevated user. Hub passes
+the exact selected SDK executable, even when it is outside `PATH`.
+Hub and Tool share `ILakonaProjectPackager`. Keep publishing, manifests,
+checksums, and archives in ProjectSystem. Its child processes open no
+extra console window.
 
-Packaging behavior belongs to the public `ILakonaProjectPackager` boundary in
-`Lakona.ProjectSystem`. Hub and Tool call that same boundary; Hub must not spawn
-`lakona-tool`, and neither adapter may maintain its own publish, manifest,
-checksum, or archive implementation. Progress is bounded to the active dialog,
-supports cancellation, and exposes the completed artifact path without adding
-Hub-owned files to the project. Packaging child processes run without creating
-a console window so focus remains in Hub; the same ProjectSystem process runner
-keeps `lakona-tool` from opening a second console window during packaging.
+- **Success.** Hub opens the containing folder and keeps the artifact
+  path visible. See [Packaging and Deployment](../deployment.md) for
+  artifact identity, production configuration, and rollout. Upload and
+  multi-node activation are external operations.
+- **Cancellation.** Progress belongs to the active dialog. Closing Hub
+  requests cancellation. The operation releases its cancellation source
+  on completion. Late progress and results cannot update the closed form
+  or launch a folder.
+- **Failure.** The dialog keeps its actions visible and shows a one-line
+  summary. Hub decodes redirected `dotnet` output as UTF-8 and writes the
+  full exception and build output to a UTF-8 log in per-user application
+  data. Open its folder from the failure action. Hub keeps the latest
+  20 packaging failure logs separately from creation logs.
 
-Packaging remains local. Uploading artifacts, rendering production
-configuration, and coordinating multi-node activation remain external
-operations workflows and are not remote-deployment features of Hub V1.
-Artifact identity and operational behavior are defined by
-[Packaging and Deployment](../deployment.md).
-After a package completes successfully, Hub opens the artifact's containing
-folder automatically while keeping the completed artifact path visible in the
-packaging dialog.
+## Editors and Settings
 
-Closing the window during packaging requests cancellation. The running
-operation releases its cancellation source when it finishes. Late progress
-and results do not update the closed form or launch an artifact folder.
+Settings groups general preferences and development tools in two compact
+sets of aligned rows. Use it to change language and appearance, inspect
+the .NET SDK, select a server editor, and refresh tool detection. Keep
+each installation's path and actions together in its row.
 
-Packaging failures keep the dialog actions visible and show only a concise,
-single-line summary in the dialog. Hub decodes redirected `dotnet` output as
-UTF-8 and writes the complete exception and build output to a UTF-8 log under
-its per-user application-data directory. The failure state exposes an explicit
-action to open that log's containing folder. Hub retains at most the latest 20
-packaging failure logs so diagnostics remain bounded.
+### Choose an Editor
 
-## Local Editor Discovery
+The server editor applies to every project, including its Console and
+Web clients. Hub tries Rider, Visual Studio, VS Code, then a manually
+registered generic IDE. Unity, Tuanjie, and Godot clients use a compatible
+editor for the inspected client kind and version. Unity Hub and Tuanjie
+Hub provide environment information. Only the actual editors open
+engine projects.
 
-Hub discovers Rider, Visual Studio, VS Code, Unity Hub, every available Unity
-Editor installation, Tuanjie Hub, every available Tuanjie Editor installation,
-and Godot from their standard installation locations, the user's `PATH`, and
-Windows application registration. Hub also recognizes portable `Godot*` folders
-at the root of a fixed drive. On Windows it checks for `Godot*.exe` directly
-inside each `%LOCALAPPDATA%\Godot*` folder and inside `GODOT_HOME`, including
-versioned Mono builds. File scans skip a `_console.exe` launcher when the
-matching editor is present. Settings shows every detected installation
-rather than collapsing all versions of one editor into one row. Tuanjie entries
-are omitted from the default empty list and appear only when detected or
-manually added. Tuanjie installation folder names expose their upstream Unity
-compatibility version; Hub resolves the user-facing Tuanjie product version
-through Tuanjie Hub's `versionMapping.json` and falls back to the compatibility
-version only when that mapping is unavailable.
+The development-tool list also accepts manually selected executables. Known
+Unity, Godot, and IDE executables retain their project-launch behavior, while an
+otherwise unknown executable is treated as a generic server IDE. Multiple
+manual installations of the same kind are allowed and can be removed
+independently. Manual registrations are stored only in Hub's per-user
+application data, take precedence over identical automatic candidates, and
+never change editor settings, the system environment, or project content.
+
+### Local Editor Discovery
+
+Hub searches standard installation locations, `PATH`, and Windows
+application registration for Rider, Visual Studio, VS Code, Unity Hub,
+Tuanjie Hub, their editors, and Godot. Settings lists each detected
+installation. Tuanjie appears only when detected or manually registered.
+Its installation folder names expose the upstream Unity compatibility
+version. Hub resolves the product version through Tuanjie Hub's
+`versionMapping.json` and falls back to the compatibility version if the
+mapping is unavailable.
+
+On Windows, Hub also recognizes portable `Godot*` folders at the root of
+a fixed drive. It checks for `Godot*.exe` directly inside
+`%LOCALAPPDATA%\Godot*` and `GODOT_HOME`, including versioned Mono builds.
+It skips the `_console.exe` launcher when the corresponding editor exists.
 
 On Linux, Hub checks execute permission and uses case-sensitive paths. It
 discovers VS Code (`code`), Unity and Tuanjie Hubs and Editors, Godot, and Rider
@@ -300,64 +235,109 @@ installation, automatic discovery and manual registration use the active
 deployment's stable path. Hub opens projects with `flatpak run` in the selected
 installation scope, including after a Hub restart or a Flatpak update.
 
-When Hub creates a Unity or Tuanjie project, it passes the selected detected
-editor executable to ProjectSystem. Editor compatibility is checked by the
-major/minor version stream, so patch releases in the same stream are accepted.
-The generated client `ProjectVersion.txt` records the exact editor version and
-revision that performed dependency restoration.
+### Language and Appearance
 
-The development-tool list also accepts manually selected executables. Known
-Unity, Godot, and IDE executables retain their project-launch behavior, while an
-otherwise unknown executable is treated as a generic server IDE. Multiple
-manual installations of the same kind are allowed and can be removed
-independently. Manual registrations are stored only in Hub's per-user
-application data, take precedence over identical automatic candidates, and
-never change editor settings, the system environment, or project content.
+Hub and Tool share culture detection. `zh-Hant`, `zh-TW`, `zh-HK`,
+`zh-MO`, and `zh-CHT` select Traditional Chinese. Other Chinese cultures
+select Simplified Chinese. All other cultures select English. Switch
+languages immediately without changing the operating-system language.
+UI model tests must call `HubLocalization.SetLanguage` explicitly.
 
-Settings owns one server-editor selector shared by every project. It defaults
-to Rider, then Visual Studio, then VS Code, then a manually added generic IDE.
-Project rows expose only the server open and package actions. Console clients
-reuse the global server-editor selection. Unity, Tuanjie, and Godot clients
-open with the best detected or manually added editor matching the inspected
-client kind; Unity Hub and Tuanjie Hub are environment information and are not
-used in place of an Editor. Hub disables the action when no compatible editor
-is available.
-The per-project overflow menu is reserved for opening the project folder and
-removing only Hub's local list entry; server and client editor actions remain
-visible in the project row.
+Replacing localized ComboBox choices may transiently clear Avalonia's selected
+item. Project-creation state must preserve its last valid selections during
+that binding transition, and persistence must only capture a complete draft.
 
-## Settings And Localization
+Dark, light, and follow-system choices apply immediately and persist.
+The follow-system option uses Avalonia's default theme variant to track
+operating-system changes.
 
-Environment status is part of Settings rather than a separate navigation area.
-The settings page owns the Hub display language, appearance, .NET SDK status,
-global server IDE selection, detected editor summary, and an explicit editor
-re-detection action. General preferences and development settings use two
-compact groups of aligned rows rather than a separate card for every setting.
-SDK details and development-tool actions stay in their respective rows, while
-each detected installation retains its own path and action. Appearance offers
-dark, light, and follow-system choices.
-The preference is persisted, changes apply immediately, and follow-system uses
-Avalonia's default theme variant so operating-system appearance changes do not
-require platform-specific code.
+## Local Data and Diagnostics
 
-Light appearance uses neutral gray page surfaces, white cards, and dark text.
-Primary actions use mango yellow (`#FFB824`) suited to white surfaces, with
-matching warm yellow hover and pressed fills rather than brown shades. Selected
-items use pale yellow with black text; accent text, meaningful icons, progress indicators,
-and accent borders use black in light appearance. The selected sidebar item
-uses a separate mango tint (`#FFD782`), with matching
-hover and pressed shades; it does not change other selected-item surfaces. Color
-and opacity overrides for control states are scoped to the actual light theme,
-including when following the system. Dark appearance retains its established
-palette and control-state colors; font and size improvements are shared.
-Enabled text must maintain at least 4.5:1 contrast against its surface, and
-control boundaries and focus indicators at least 3:1 against the surrounding
-surface. Hover, pressed, selected, and keyboard-focus states must preserve
-those foreground/background pairings. Supporting text starts at 12 logical
-pixels, and form hints and body copy use 13 and 14 pixels respectively. The
-shared font stack includes Windows, macOS, and Linux CJK sans-serif families so
-missing platform fonts do not silently degrade Chinese text into thin serif
-fallbacks. Form hints wrap within their columns at the minimum window size.
+Hub stores its index, preferences, recent activity, and disposable tool
+cache in the operating system's per-user application-data directory.
+A project remains buildable without Hub's index or settings.
+
+### Project Index and Settings
+
+Hub records when each project was added separately from when it was
+last opened. Sort by most recent opening, falling back to the added
+time for projects never opened. This puts new imports near the top
+without claiming someone opened them.
+
+The minute timer refreshes relative-time labels in place. Display-only
+time and language notifications must never rebuild the project collection
+or save settings. Opening a project updates the timestamp, resorts the
+list, and schedules persistence.
+
+The versioned settings document stores registered projects, the last
+selected client, global server editor, language, appearance, creation
+draft, current page, window placement, last successful update check, and
+a disposable cache of detected tools. Show the cache immediately and
+refresh from the machine on startup. Manual registrations remain
+authoritative in their separate settings document.
+
+Debounce changes and serialize background and immediate saves. A canceled
+save rechecks cancellation after obtaining write access. An immediate
+save writes the latest UI snapshot after any in-flight writer. Disposal
+cancels pending saves and waits for disk I/O without waiting for a
+continuation on the closing UI thread. Atomic file replacement preserves
+file integrity. Serialized writes preserve order.
+
+### Crash Recovery and Reporting
+
+Hub also keeps a small crash-recovery document and active-session marker in its
+per-user application-data directory. Fatal UI or process exceptions record the
+Hub version, operating-system description, process architecture, last known
+operation, exception message, and bounded exception stack trace. User-profile,
+application-data, and temporary-directory paths are replaced with placeholders
+before the report is written. A normal shutdown removes the session marker.
+
+On the next launch after a recorded crash, Hub asks whether the user wants to
+report the problem only when the persisted report contains a non-empty exception
+stack trace. Reports without diagnostic frames and incomplete-session markers
+alone never trigger the feedback prompt. Confirmation opens a standardized,
+prefilled GitHub Issue in the default browser. Hub stores no GitHub
+token. The user can review, edit, or abandon the report before GitHub submission.
+
+## Desktop Architecture
+
+Hub is an Avalonia desktop adapter on .NET 10. Release builds use
+NativeAOT. `Lakona.ProjectSystem` owns inspection, creation, plan
+execution, client addition, Web SDK export, and packaging. It returns typed
+descriptions, plans, progress, and results while keeping UI, renderers,
+XML edits, and process details out of the public interface.
+
+Both Hub and `Lakona.Tool` call `ILakonaProjectCreator` through
+`LakonaProjectCreator`. Keep a single generator and packager. Hub must
+never depend on spawning `lakona-tool` to implement those operations.
+
+| Component | Owns |
+| --- | --- |
+| `MainWindow` | Avalonia composition, navigation, overlays, and window lifetime |
+| `HubEnvironmentWorkflow` | Local tool detection and registration, server editor selection, and SDK inspection and installation |
+| `HubUpdateWorkflow` | Check freshness, window activation checks, installation progress, and the persisted update snapshot |
+| Creation and packaging forms | Their inputs, validation, active operations, and results |
+
+Keep asynchronous state and new policy in the workflow that owns it.
+Avoid a universal window view model, duplicate state in `MainWindow`,
+or speculative single-implementation workflow interfaces.
+
+### Product Scope
+
+Hub V1 manages local projects and development tools. It excludes general
+restore, build, run, stop, and log supervision, automatic project migration,
+remote deployment, and [Skill management for existing projects](agent-skills.md#existing-projects).
+Game discovery, installation, launching, patching, distribution, accounts,
+commerce, and publishing are also outside V1. Keep placeholder navigation,
+storage, protocols, and modules for these features out of Hub.
+
+### Window Lifetime
+
+Only one desktop instance runs per user. A second process asks the
+running instance to restore and focus its window, waits up to two seconds
+for acknowledgement, then exits. The local activation channel acknowledges
+after dispatching the handler. The instance lock and channel use local
+operating-system resources and leave the project untouched.
 
 The desktop window is user-resizable even though Hub draws its own frame. Its
 minimum supported size is 1000 by 800 logical pixels. Hub restores its last
@@ -379,97 +359,90 @@ close button or a platform gesture such as Alt+F4.
 
 ### Cross-Platform Visual Contract
 
-Hub's visual language, hierarchy, spacing, state emphasis, and interaction
-feedback must remain coherent across Windows, macOS, and Linux. Platform-native
-differences are appropriate when they preserve operating-system conventions,
-accessibility, or security, but a decorative effect must not silently make one
-platform look like a different product or leave another with a visibly degraded
-substitute.
+Preserve visual hierarchy, spacing, state emphasis, and interaction
+feedback on Windows, macOS, and Linux. Native differences can serve
+platform conventions, accessibility, or security. Keep information,
+readability, interaction semantics, and visual quality consistent even
+when a decorative effect is unavailable.
 
-Use Avalonia's public, shared controls, composition primitives, and supported
-platform capabilities as the default implementation boundary. A visual proposal
-that cannot be implemented cleanly through those facilities is a design
-checkpoint, not routine implementation work. If it would require
-platform-specific interop, undocumented hooks, duplicated rendering paths, or a
-fragile workaround, stop before implementing it and discuss the tradeoff
-explicitly. That discussion must cover the intended visual outcome, affected
-platforms, fallback behavior, accessibility and performance impact, validation
-cost, and long-term maintenance burden.
+Start with public Avalonia controls, composition primitives, and supported
+platform capabilities. If a design requires platform-specific interop,
+undocumented hooks, duplicate rendering paths, or a fragile workaround,
+stop before implementation and review the tradeoff. Cover the intended
+result, affected platforms, fallback behavior, accessibility, performance,
+validation cost, and long-term maintenance. Proceed only if every platform
+keeps the same hierarchy, readability, interaction semantics, and intended
+quality. Effects must stay within their intended surface.
 
-A platform-specific enhancement may proceed only after that review establishes
-that it is progressive enhancement: every supported platform retains the same
-information hierarchy, readability, interaction semantics, and deliberate
-visual quality, and the enhancement does not create artifacts outside its
-intended surface. Cross-platform consistency takes precedence over decorative
-fidelity when those requirements conflict.
+#### Theme and Accessibility
 
-Hub supports Simplified Chinese, Traditional Chinese, and English. It follows
-the same culture detection as Lakona.Tool: `zh-Hant`, `zh-TW`, `zh-HK`,
-`zh-MO`, and `zh-CHT` select Traditional Chinese; other Chinese cultures select
-Simplified Chinese; all other cultures select English. The user can switch
-among all three languages immediately without changing the operating-system
-language. The manual `HubLocalization.SetLanguage` seam is also the test
-contract: UI model tests must select a language explicitly instead of relying
-on the machine's current culture.
+Use neutral gray pages, white cards, and dark text in light appearance.
+Primary actions use mango yellow (`#FFB824`) with warm yellow hover and
+pressed fills. Selected items use pale yellow and black text. Use black
+for accent text, meaningful icons, progress indicators, and accent borders.
+Reserve the mango tint (`#FFD782`) and matching hover and pressed shades
+for the selected sidebar item. Scope color and opacity overrides to the
+active light theme, including when following the system. Preserve the
+dark theme's established palette and control-state colors.
 
-Replacing localized ComboBox choices may transiently clear Avalonia's selected
-item. Project-creation state must preserve its last valid selections during
-that binding transition, and persistence must only capture a complete draft.
+Enabled text must maintain at least 4.5:1 contrast against its surface, and
+control boundaries and focus indicators at least 3:1 against the surrounding
+surface. Hover, pressed, selected, and keyboard-focus states must preserve
+those foreground/background pairings. Supporting text starts at 12 logical
+pixels, and form hints and body copy use 13 and 14 pixels respectively. The
+shared font stack includes Windows, macOS, and Linux CJK sans-serif families so
+missing platform fonts do not silently degrade Chinese text into thin serif
+fallbacks. Form hints wrap within their columns at the minimum window size.
 
-## Release And Update Contract
+## Release and Update Contract
 
-`src/Lakona.Hub/Lakona.Hub.csproj` is the single source of truth for the Hub
-release version. A relevant change merged to `main` runs Hub tests, validates
-that the version has not already been published, builds the release, creates
-the matching `hub-v<semver>` tag, and publishes the GitHub Release. The manual
-workflow trigger takes no version input and exists only to retry an unpublished
-version.
+### Version and Publication
 
-Relevant release inputs are Hub source, Lakona.ProjectSystem source, Hub
-packaging scripts and workflow, and repository-level .NET build inputs. The Hub
-version guard requires `<Version>` to change whenever one of these inputs
-changes. Hub publishes a stable three-part version higher than every existing
-stable `hub-v` tag. Both release workflows run this check, including before
-packing NuGet dependencies. Local preview builds stay outside that channel.
-Existing tags and releases are immutable. For rollback, reinstall a known-good
-artifact. A corrected release needs a higher version.
+[`src/Lakona.Hub/Lakona.Hub.csproj`](../../src/Lakona.Hub/Lakona.Hub.csproj)
+owns the release `<Version>`. The [NuGet workflow](../../.github/workflows/publish-nuget.yml)
+selects the jobs for a change to `main`. It calls the
+[Hub workflow](../../.github/workflows/publish-hub.yml) only after NuGet
+publication succeeds. A manual dispatch from `main` can request
+`publish_hub`, which also selects the NuGet job. There is no version input.
+Retry only an unpublished version.
 
-The release targets Windows x64, Linux x64, macOS x64, and macOS arm64,
-covering the three desktop operating-system families. Every artifact is a
-self-contained NativeAOT Hub application and does not include the .NET SDK.
-NativeAOT publishing runs on a matching Windows, Linux, or macOS runner; cross-
-operating-system publishing is not a supported release path. Linux support is
-limited to glibc-based Debian, RPM, and Arch distribution families on x64.
+Release guards cover Hub, Setup, Updater, and Installation sources, Hub
+packaging scripts, both publishing workflows, and the [shared ProjectSystem
+inputs](package-version-graph.md). Those inputs include the public Skill
+Pack and repository-level .NET build inputs. Advance the Hub version
+when a release input changes.
 
-Each Release contains `Lakona.Hub.Setup.exe` and a `win-x64-user.zip` update
-payload for Windows, x64 and arm64 DMGs for macOS, x64 DEB, RPM, and
-`.pkg.tar.zst` packages for Linux, and `lakona-hub-manifest.json`. Linux asset
-names include `linux-x64`.
-New MSI packages are no longer built or published. Existing MSI users download
-the EXE once to migrate; their older built-in MSI updater cannot install it.
+Hub publishes a stable three-part version higher than every existing
+stable `hub-v` tag. Both release workflows run the
+[release version check](../../scripts/hub/Get-HubReleaseVersion.ps1),
+including before packing NuGet dependencies for a Hub release. Local
+preview builds stay outside that channel.
 
-Windows updates use the independent per-user updater described below. macOS
-opens the verified DMG for installation. Linux invokes the distribution package
-manager through PolicyKit, waits for its result, and keeps ownership under
-`/usr/lib/lakona-hub`; successful installation restarts Hub. Platform-managed
-application files are never replaced by the Windows user updater.
+CI also checks for an existing `hub-v<major>.<minor>.<patch>` tag or
+release, runs tests and version checks, builds the artifacts, and
+publishes the matching GitHub Release. Existing tags and releases are
+immutable. For rollback, reinstall a known-good artifact. A corrected
+release needs a higher version.
 
-On Arch Linux and derivatives such as Omarchy, download the `.pkg.tar.zst`
-asset and install it with `sudo pacman -U`, passing the downloaded file.
-Hub detects the Arch package family and uses `pacman -U` for in-app updates.
-Release CI installs the package with pacman in an Arch Linux container and
-runs the installed executable's NativeAOT smoke test.
+Build self-contained NativeAOT artifacts on runners matching the target
+operating system. Each release includes `lakona-hub-manifest.json` and
+the following platform assets. The SDK ships separately.
 
-Hub automatically checks for updates when the main window opens and whenever
-the user returns to it after it was deactivated, but a successful check remains
-fresh for one hour. Automatic checks during that interval reuse the persisted
-result, including an available update, and a return during an active check does
-not queue a redundant check after it completes. The sidebar shows the installed
-Hub version above the **Help & feedback** button; clicking the version opens the
-update dialog, which owns the explicit **Check for updates** action that always
-performs a fresh check. When an update is available, an **Update** button
-appears beside the version number, and both the dialog action and the button
-run the same verified installer flow.
+| Platform | Assets | Installation and update |
+| --- | --- | --- |
+| Windows x64 | `Lakona.Hub.Setup.exe` and `lakona-hub-<version>-win-x64-user.zip` | Offline per-user setup and an independent updater. Existing MSI users must run the EXE once. |
+| macOS x64 and arm64 | A DMG for each architecture | Hub opens the verified DMG for installation. |
+| Linux x64 | DEB, RPM, and `.pkg.tar.zst` assets with `linux-x64` in their names | Supported glibc-based Debian, RPM, and Arch families use their distribution package managers. |
+
+### Check and Install an Update
+
+Hub checks when the main window opens and regains focus. A successful
+result stays fresh for one hour, including an available update.
+Returning to the window during an active check queues no extra work.
+Select the installed version above **Help & feedback** to open the update
+dialog. **Check for updates** requests a fresh check. If an update is
+available, the dialog action and the **Update** button beside the
+version use the same installer flow.
 
 Hub compares stable `hub-v<major>.<minor>.<patch>` tags across the release
 listing, including later pages. It skips drafts and prereleases and reads only
@@ -477,47 +450,55 @@ the manifest of the highest version newer than the installed Hub. A missing
 or inconsistent manifest or a missing package for the current platform fails
 the check. Hub never silently falls back to an older release.
 
-The update module exposes only check and install operations to the window.
-GitHub discovery, platform and Linux package-family selection, semantic-version
-comparison, delta selection, downloading, verification, staging, replacement,
-package-installer launch, and rollback remain behind that interface.
-Platform detection runs during update checks, not window construction. An
-unsupported Linux environment reports an update error without preventing Hub
-startup. Inside Flatpak, Hub identifies the host through `/run/host/os-release`
-and checks host package-manager paths under `/run/host/usr/bin`, never the
-runtime's distribution or package manager. Installation and restarting the
-installed Hub use `flatpak-spawn --host`; the IDE must already permit host
-commands and expose the host tools. PolicyKit still owns installation
-authorization. The downloaded package must be reachable at the same absolute
-path on the host, as it is in Rider's per-app data directory under `~/.var/app`.
-Missing host tools or denied host-command permissions produce an update error;
-Hub does not change Flatpak permissions.
+The window delegates checking and installation to the update module.
+It owns GitHub discovery, release and platform selection, version
+comparison, downloads, verification, staging, installer launch, and
+recovery. Platform detection runs during a check. An unsupported Linux
+environment reports an update error and still allows Hub to start.
 
-Before opening an installer, Hub verifies its length and SHA-256 against the
-Release manifest. A failed download or verification leaves the installed Hub
-unchanged.
+1. Fetch release assets and manifests via HTTPS from the GitHub API and
+   GitHub Releases. Validate the manifest's tag, version, and repository. Release
+   permissions stay with the publishing job. The desktop client never
+   receives a GitHub token.
+2. Stream the selected full asset to staging. Report actual bytes
+   against the manifest size, with a determinate percentage and transfer
+   count. Show verification and installer launch as distinct stages.
+3. Verify length and SHA-256 against the manifest before launching the
+   installer. Reuse staged files only after rechecking them. A download
+   or verification failure leaves the installed Hub unchanged.
 
-Installer downloads stream directly to the staged package and report actual
-received bytes against the manifest size. The update dialog shows a determinate
-progress bar with percentage and transferred size while downloading, followed
-by explicit verification and installer-launch states. Retrying an installation
-reuses the staged package after verifying it again against the manifest. Linux
-installer failures include the package manager's diagnostic, such as a pacman
-database lock while another system update is running.
+### Linux Packages
 
-Release assets and manifests are retrieved over authenticated HTTPS from the
-GitHub API and GitHub Releases. Repository release permissions are restricted
-to the publishing job; the desktop client never receives a GitHub token.
+Linux invokes the distribution package manager through PolicyKit, waits
+for its result, and restarts Hub on success. The package manager retains
+ownership under `/usr/lib/lakona-hub`. Surface its diagnostics on failure,
+including a pacman database lock during another system update.
+Platform-managed application files stay outside the Windows updater.
 
-### Windows User-Scoped Installation
+On Arch Linux and derivatives such as Omarchy, download the `.pkg.tar.zst`
+asset and install it with `sudo pacman -U`, passing the downloaded file.
+Hub detects the Arch package family and uses `pacman -U` for in-app updates.
+Release CI installs the package with pacman in an Arch Linux container and
+runs the installed executable's NativeAOT smoke test.
 
-Windows uses three components: an offline NativeAOT setup bootstrap, an
-independent Avalonia updater window, and shared installation logic. The updater
-shares Hub's color dictionary, without referencing Hub features. First install,
-repair, and updates use the same verified payload, staging, startup confirmation,
-and recovery code. There is no background service or delta-patch implementation.
+Inside Flatpak, Hub identifies the host through `/run/host/os-release`
+and checks host package managers under `/run/host/usr/bin`. Installation
+and restart use `flatpak-spawn --host`. The IDE must already allow host
+commands and expose the tools. PolicyKit still handles authorization.
+The downloaded package must be reachable at the same absolute host path,
+as in Rider's per-app data directory under `~/.var/app`.
+Missing tools and permission failures surface as update errors. Hub
+leaves Flatpak permissions unchanged.
 
-The installer writes only the current user's application and registration:
+## Windows User-Scoped Installation
+
+An offline NativeAOT setup bootstrap and an independent Avalonia updater
+share the installation logic. The updater reuses Hub's color dictionary
+without depending on Hub features. First installation, repair, and updates
+use the same verified payload, staging, startup confirmation, and recovery
+code. There is no background service or delta patching.
+
+### Files and Registration
 
 ```txt
 %LOCALAPPDATA%/Programs/Lakona Hub/
@@ -533,22 +514,36 @@ The installer writes only the current user's application and registration:
     staging/, backup/, setup-<id>/, handoff-<id>/
 ```
 
-Setup creates a current-user Start menu shortcut and Windows uninstall entry.
-It does not modify `PATH` or write the new application into `Program Files`.
-The installer uses a compact borderless window with the Hub identity, one
-Install action, and a close control. Progress and diagnostics appear only after
-an operation starts. Re-running setup updates or repairs the current installation;
-uninstall is available through the Windows installed-apps entry. Uninstall
-removes the application, shortcut and registration, preserving projects,
-settings and downloaded SDKs. There is no implicit user-data removal option.
+Setup creates a current-user Start menu shortcut and uninstall entry,
+leaving `PATH` and `Program Files` alone. A compact borderless window shows
+the Hub identity, one Install action, and a close control. Progress and
+diagnostics appear only after the operation starts. Run setup again for
+updates or repair. Uninstall through Windows installed apps to remove
+the application, shortcut, and registration. Projects, settings, and
+downloaded SDKs stay in place. There is no implicit user-data removal.
 
-#### Package Trust And Release Builds
+### Existing MSI Users
 
-Windows Authenticode publisher signing is deferred. Unsigned executables work,
-but Windows may display security warnings; setup does not suppress or bypass
-them. This is separate from the required RSA-PSS/SHA-256 signature on the update
-payload's file manifest. Every file is bound to that manifest before activation.
-Archives reject tampering, undeclared files, traversal, links, duplicate names,
+New releases omit MSI packages. The old MSI updater cannot install the
+new EXE.
+
+Close the old Hub and run `Lakona.Hub.Setup.exe` once. Setup detects legacy MSI
+registration by its existing UpgradeCode, installs and confirms the per-user
+copy first, registers its shortcut, and then offers **Remove old installation**.
+Settings already reside in per-user application data and need no copying.
+Only Windows Installer removes the old machine-owned files, which may require
+one final authorization prompt. Canceling or failing that removal leaves the
+new Hub available and migration pending. Run setup again to retry. Migration
+is complete only when MSI registration is gone. The new shortcut is registered
+again after removal so legacy cleanup cannot leave it pointing at the old copy.
+
+### Package Trust and Release Builds
+
+Windows Authenticode publisher signing is deferred. Windows may warn
+about unsigned executables. Setup must never suppress those warnings.
+The update payload still requires an RSA-PSS/SHA-256 signature on its
+file manifest. Bind every file to the signed manifest before activation.
+Reject tampering, undeclared files, traversal, links, duplicate names,
 wrong platforms, unsupported protocols, and downgrades.
 
 The public update key is tracked in `src/Lakona.Hub.Installation/release-public.pem`.
@@ -557,83 +552,77 @@ CI writes it to a temporary file, clears the environment variable before buildin
 and removes that file afterwards. No private key is embedded in a binary or
 published artifact. The packager rejects a private key that does not match the
 tracked public key. Do not replace this key without a tested trust-migration
-plan: installed clients pin it across releases.
+plan. Installed clients pin it across releases.
 
-Build on Windows with a serviced .NET 10 SDK:
+On Windows, use a serviced .NET 10 SDK and the stable three-part Hub
+version. Set `$manifestPrivateKeyPath` to the protected private key path
+before running the packaging script from the repository root.
 
 ```powershell
+$project = [xml](Get-Content -Raw -LiteralPath 'src/Lakona.Hub/Lakona.Hub.csproj')
+$version = $project.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
 pwsh -NoProfile -File scripts/hub/New-HubUserSetup.ps1 `
-  -Version 0.18.1 -OutputRoot artifacts/hub-user-package `
-  -ManifestPrivateKeyPath <protected-RSA-private-key.pem>
+  -Version $version -OutputRoot artifacts/hub-user-package `
+  -ManifestPrivateKeyPath $manifestPrivateKeyPath
 ```
 
 The optional `-SignScript` and `-PublisherThumbprint` must be supplied together
-when Authenticode becomes available. The script receives `-FilePath`; the build
+when Authenticode becomes available. The script receives `-FilePath`. The build
 then checks certificate identity and Windows signature validity. The optional
 `-RuntimeFrameworkVersion` selects the same serviced runtime and NativeAOT
 compiler patch when the local SDK defaults to an older patch.
 
 `New-HubRelease.ps1` requires the EXE and update ZIP under
-`hub-win-x64-package`. The release manifest exposes only `win-x64-user` for
-Windows. The complete setup supports `--smoke-test`: it verifies and extracts
-the embedded payload, opens and closes the updater, and leaves installation
-and registration unchanged. An ordinary setup run still requires the user to
-choose Install or Repair.
+`hub-win-x64-package`. The release manifest exposes only `win-x64-user`
+for Windows. Setup's `--smoke-test` verifies and extracts the embedded
+payload and opens and closes the updater without changing installation
+or registration. A normal setup still requires the user to choose
+Install or Repair.
 
-#### Update And Recovery
+### Handoff and Recovery
 
-Hub streams the download with bounded retries and resumes only when the server
-confirms the same asset. Length and SHA-256 are checked before handoff; the
-pinned key authenticates the package itself. A failed download or verification
-does not change the installed application.
+Hub retries downloads a bounded number of times and resumes only when the
+server confirms the same asset. In addition to length and SHA-256 checks,
+the pinned key authenticates the package.
 
-Hub verifies the target package and launches its updater from an external
-handoff directory. It passes its process ID and start time, language, theme,
-and a readiness marker; Hub exits only after the updater accepts the handoff.
-The updater waits for that exact parent process and acquires the per-user lock.
-A second installer fails promptly instead of waiting indefinitely.
+1. Hub verifies the target package and launches its updater from an
+   external handoff directory. It passes the parent process ID and start
+   time, language, theme, and readiness marker. Hub waits up to 20 seconds
+   for acceptance and exits only after a successful handoff.
+2. The updater waits for that exact process to exit and acquires the
+   per-user lock. A second installer fails promptly. The updater verifies
+   staging, backs up the application, moves staging to the stable path,
+   and starts Hub with a one-time token.
+3. Journal transitions use atomic replacement and disk flushes. Startup
+   succeeds only when the live process confirms the expected version and
+   token after initialization. Record `confirmed` before registration
+   and backup cleanup.
 
-The transaction extracts and verifies staging, moves the current application
-to backup, activates staging at the stable application path, and starts Hub
-with a one-time token. Journal transitions use atomic replacement and disk
-flushes. Startup succeeds only when the live process confirms the expected
-version and token after application initialization. Timeout, early exit, or a
-bad confirmation triggers rollback and relaunch of the previous version.
-After stopping a failed child, the updater waits at most five seconds for Windows
-to release its native files before removing them; persistent locks remain errors.
-The installation host's running-process check and rollback cleanup are scoped to
-that installation's executable. Setup separately checks the legacy MSI executable
-before installing, and migration checks it again before invoking Windows Installer.
-An unrelated Hub does not block recovery or uninstall of the current installation.
-Ordinary process tests use isolated temporary installations and never require a
-developer to close their installed Hub. The opt-in MSI acceptance test still
-requires a clean, dedicated installation scope.
-The backup is removed only after confirmation. Interrupted transactions recover
-from the journal on the next setup or Hub start. If the backup cannot be
-verified, both copies are preserved and the UI offers diagnostics; it does not
-guess which damaged copy to delete.
+| Interruption | Recovery |
+| --- | --- |
+| Startup times out, exits early, or sends the wrong confirmation | Stop the failed child. Verify and restore the previous version when available, then relaunch it. A failed first install has no previous copy. |
+| The journal already records `confirmed` | Verify the current installation, finish registration, and remove the backup. |
+| The backup cannot be verified | Preserve both copies and offer diagnostics. An unrecognized backup without a journal also requires repair. |
+| Setup or uninstall finds an interrupted operation | Recover from the journal first. Close Hub and retry the intended operation. Hub startup also checks for interrupted work. |
 
-Application, staging and backup paths are canonicalized and checked for links
-before replacement or deletion. An installed updater copies verified helper
-files outside the application before uninstall or recovery, avoiding Windows
-file locks. Transaction-time window closing is blocked. Logs contain bounded
-stage names and exception types, never project paths or credentials. Temporary
-work cleanup respects active file leases and retains only recent work; the
-application has at most one staging directory and one rollback backup.
+After stopping a failed child, wait up to five seconds for Windows to
+release native files. Persistent locks remain errors. Scope process
+checks and rollback cleanup to the installation's executable. An
+unrelated running Hub must not block recovery or uninstall. Setup checks
+the legacy MSI executable separately and migration checks it again
+before invoking Windows Installer.
 
-#### Existing MSI Users
+Canonicalize application, staging, and backup paths and check for links
+before replacement or deletion. For uninstall or recovery, copy verified
+helper files outside the application to avoid locks. Block window closing
+during a transaction. Logs contain bounded stage names and exception
+types and exclude project paths and credentials. Temporary cleanup
+respects active file leases and retains only recent work. The application
+has at most one staging directory and one rollback backup.
 
-Close the old Hub and run `Lakona.Hub.Setup.exe` once. Setup detects legacy MSI
-registration by its existing UpgradeCode, installs and confirms the per-user
-copy first, registers its shortcut, and then offers **Remove old installation**.
-Settings already reside in per-user application data and need no copying.
-Only Windows Installer removes the old machine-owned files, which may require
-one final authorization prompt. Canceling or failing that removal leaves the
-new Hub available and migration pending. Run setup again to retry; migration
-is complete only when MSI registration is gone. The new shortcut is registered
-again after removal so legacy cleanup cannot leave it pointing at the old copy.
+## Release Verification
 
-#### Verification
+### Windows Acceptance
 
 Hub tests cover signed archive validation, lock contention, journal recovery,
 startup-token validation, failed-start rollback, repair, downgrade rejection,
@@ -642,101 +631,24 @@ release CI additionally runs the complete offline-setup smoke test and real
 native installation, damaged-file repair, and preservation of user data on
 uninstall before publication.
 
+Ordinary process tests use isolated temporary installations. Developers
+can leave their installed Hub running. Reserve real installation and MSI
+acceptance for a clean, dedicated scope.
+
 Set `LAKONA_HUB_ACCEPTANCE_PACKAGE` to the absolute path of the signed update
 ZIP to enable `WindowsInstallerAcceptanceTests` on a clean Windows test host.
 The test checks that the ZIP exists and refuses to replace an existing installation.
 For local release acceptance also exercise an actual previous-version update
-through `UpdaterLaunch`; unit tests alone do not establish cross-process
-handoff behavior. Local Windows acceptance is not a claim of physical power-loss
-testing, clean-VM coverage, Authenticode trust, or absence of security prompts.
+through `UpdaterLaunch` to verify the handoff between processes. Local
+Windows acceptance leaves physical power loss, a clean VM, Authenticode
+trust, and possible security prompts outside its scope.
 
-## Guided Project Creation
+### Release Budgets and Native Smoke Tests
 
-The creation form shows the project name, output location, client and engine
-version, transport, serializer, and cluster Membership provider on one page.
-The NuGetForUnity source appears for Unity and Tuanjie and is hidden for Godot
-and for Console and Web. Console and Web disable the engine version field.
-Selecting [Web](web-client.md) fixes the transport to WebSocket and the
-serializer to JSON.
-Leaving Web restores the previous transport and serializer. Web projects
-open their client directory with the selected code editor.
-
-Creating or adding a Web client uses the selected .NET SDK to generate
-`lakona.js` and `lakona.d.ts` before publishing the directory. Projects
-with Web clients offer **More → Regenerate Web SDK** for all Web clients
-or a selected folder. The preview binds the target list. Local edits and
-files with no generation checksum require a single folder selection and
-an explicit overwrite decision. See [Web SDK generation](web-client.md#regenerate-the-web-sdk).
-Inspection and opening an editor never trigger generation.
-
-Hub keeps the most recently entered project name and output location in its
-user-settings draft. New forms default to Unity 2022, KCP, MemoryPack,
-OpenUPM NuGetForUnity packages, and in-memory Membership. PostgreSQL, Redis,
-and MySQL choices generate the matching Adapter package and connection
-configuration. Hub does not expose or generate deployment configuration.
-Changing the client immediately updates its
-supported version choices. The final project path and validation result remain
-visible before creation.
-
-Hub delegates creation to the same `Lakona.ProjectSystem` creator as the CLI.
-For Unity and Tuanjie, Hub passes the selected .NET SDK and editor paths.
-ProjectSystem resolves package versions with the SDK and verifies the restored
-files in a temporary editor project. If the required editor cannot start or restore all packages, creation
-reports the failure and no final project directory is published.
-
-While creation is active, Hub keeps a bounded modal progress dialog visible and
-reports the current ProjectSystem stage: preparing the request, restoring and
-verifying client dependencies, writing the transactional project, initializing
-Git, and completing the operation.
-
-On creation failure the progress dialog switches to a persistent summary with
-two actions. **Copy diagnostics** copies the environment, generation options,
-failed stage, exception and available process output. The button confirms the
-copy in place for two seconds. **Report to developer** opens an editable GitHub
-Issue draft in the default browser. Its URL includes a structured summary, error
-code and relevant Lakona frame when available. It omits the project name,
-directory and raw logs. The user decides whether to submit on GitHub.
-Neither action dismisses the dialog. Close or Escape returns to the populated
-form so the user can adjust it or try again.
-
-Hub masks paths, URLs and common credential fields in the diagnostic text and
-keeps up to 262,144 characters of exception details, retaining both ends of long
-output. It saves the same text as UTF-8 under the per-user Hub logs directory
-(`creation-*.log`, latest 20, independent of packaging logs). Failure to write
-a log does not prevent copying or reporting.
-
-The project index persists when each project was added to Hub separately from
-when it was last opened. The default descending time sort uses the last-opened
-time when present and otherwise the added time, so a newly created or manually
-imported project that has never been opened appears first without being labeled
-as opened.
-
-The minute timer refreshes relative-time labels in place. Display-only time and
-language notifications must not rebuild the project collection or save settings.
-Opening a project changes its stored timestamp and triggers sorting and persistence;
-the passage of time does not change the ordering of those timestamps.
-
-## Security Contract
-
-Opening and inspecting files is distinct from packaging a project. An imported
-project may contain arbitrary MSBuild targets, so Hub requires an explicit user
-action before packaging. Packaging uses the selected compatible SDK, executes
-as the current non-elevated user, and supports cancellation.
-
-Downloaded SDK archives and application updates must be retrieved over HTTPS
-and verified before activation. SDK asset URLs and SHA-512 digests come from
-Microsoft's official .NET release metadata. A failed SDK or Hub update keeps
-the previous version usable.
-
-## V1 Validation Budgets
-
-Release validation must measure, rather than assume:
-
-- cold and warm startup time
-- idle private working set
-- application payload size and on-demand SDK download size separately
-- cancellation and cleanup of packaging child processes
-- successful startup on a machine without a globally installed .NET SDK
+Measure cold and warm startup, idle private working set, application
+payload size, and the separate on-demand SDK download size. Verify
+cancellation and cleanup of packaging child processes and successful
+startup on a machine without a global .NET SDK.
 
 Every release treats trim and AOT analysis warnings as errors. After each native
 publish, CI starts the produced executable on the matching operating system and
