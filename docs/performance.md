@@ -1,147 +1,182 @@
 # Runtime Performance
 
-This document is the current performance-risk register for Lakona runtime and
-load-testing packages. It records evidence that still needs investigation; it
-is not an implementation-history log.
+Use this register to investigate the cost of one Lakona runtime path or
+interpret a load-test result. Start with the question you need to answer.
 
-Focused regression tests in the owning test projects isolate one Lakona
-runtime path and guard one fix. They are distinct from the local,
-framework-neutral macrobenchmark defined by
-[Cross-Framework Game Server Benchmarking](./framework-benchmarking.md), which
-compares complete request/response and cluster RPC paths across Lakona and
-other game-server frameworks. Its publishable multi-machine profile is
-specified but not implemented. Lasting behavior and lifecycle rules live in the
-owning Hotfix, Session, Cluster, RPC, and Actor documents.
+| Question | Where to look |
+| --- | --- |
+| What tradeoffs do the current KCP defaults make? | [Accepted KCP risks](#accepted-kcp-risks) |
+| Which operations contribute to p99, and what happens on cancellation? | [LoadTesting latency summaries](#loadtesting-latency-summaries) |
+| Which benchmark isolates a particular runtime cost? | [Focused measurements](#focused-measurements) |
+| What does a complete request or cluster call cost across frameworks? | [Cross-framework benchmarking](framework-benchmarking.md) |
+
+Focused tests and probes can reproduce a regression in a shared runtime path.
+The cross-framework benchmark compares complete deployments on one workstation.
+Its multi-machine profile is a design for future work.
 
 ## Investigation Workflow
 
-Address one risk at a time. Each investigation must:
+1. Isolate one risk. Identify or add a deterministic regression test or
+   benchmark that exercises the real shared path and can expose the symptom.
+2. Record the baseline. For quantitative claims, include runtime, OS, CPU
+   count, GC mode, workload size, concurrency, and warm-up policy.
+3. Measure the relevant signals. These normally include throughput,
+   p50/p95/p99 latency, allocation, CPU time, and a path-specific signal
+   for contention or delayed work.
+4. Verify one fix in isolation. Preserve cross-index atomicity, ordering,
+   lifecycle, cancellation, unload, and protocol guarantees. A collection
+   change alone provides no evidence that these guarantees survived.
+5. Move lasting behavior and lifecycle rules into the owning guide and
+   remove completed entries from this register.
 
-1. Add or identify one deterministic benchmark or regression test that
-   exercises the real shared path and can fail on the reported symptom.
-2. For quantitative claims, record runtime, OS, CPU count, GC mode, workload
-   size, concurrency, and warm-up policy with the baseline.
-3. Measure the signals relevant to the claim, normally throughput,
-   p50/p95/p99 latency, allocation, CPU time, and a path-specific contention or
-   delayed-work signal.
-4. Preserve cross-index atomicity, ordering, lifecycle, cancellation, unload,
-   and protocol guarantees. Replacing a collection type alone is not evidence
-   that those guarantees survived.
-5. Implement and verify one fix without folding unrelated behavior into the
-   measurement.
-6. Move lasting rules into the owning authority document and remove the
-   completed entry from this register.
+| Risk status | Evidence |
+| --- | --- |
+| Candidate | Static evidence suggests a cost. No repeatable measurement has confirmed it. |
+| Measured | A repeatable benchmark demonstrates material impact. |
+| Fixing | An isolated implementation and regression benchmark are active. |
+| Accepted | The measured cost has a documented bound or deployment constraint. |
 
-The [RPC reliability performance probe](../benchmarks/rpc-reliability/README.md)
-compares a pinned baseline with a working-tree snapshot over real KCP and TCP
-RPC connections. It records small-message throughput and latency distributions,
+## Accepted KCP Risks
+
+The [KCP transport contract](rpc/transport-contract.md#kcp) defines the
+send and receive bounds. Both decisions below retain those bounds.
+
+### Idle Scheduling and Active Latency
+
+A 20 ms update interval and a 128-segment send window improved small-message
+latency and throughput and shortened large transfers in the measured cases.
+The cost appeared in idle scheduling. A separate single-process probe with
+200 idle connection pairs measured the following allocations over five seconds.
+
+| Configuration | Idle allocation |
+| --- | ---: |
+| Previous defaults, 100 ms and 32 segments | About 1.7 MiB |
+| Current defaults, 20 ms and 128 segments | About 4.3 MiB |
+| 10 ms candidate | About 5.2 MiB |
+
+CPU-time samples were too coarse to establish whether CPU cost changed.
+Validate deployments with many idle connections under their own workload.
+Applications can select a longer `UpdateIntervalMilliseconds`. Preserve
+[per-connection scheduling isolation](rpc/transport-contract.md#update-scheduling-and-failure-isolation)
+when reducing idle cost.
+
+### Large-Frame Receive Memory
+
+The receiver grows contiguous storage incrementally. Growth and business
+deserialization still allocate in proportion to payload size. The sampled
+increase in peak managed memory was about 32 MiB for a 12 MiB payload and
+74 MiB for a 24 MiB payload. These figures exclude the preallocated business
+payload and include garbage awaiting collection. They cannot establish a
+retained-buffer or process RSS bound.
+
+Completed large accumulators transfer their storage, so the connection
+releases its reference to the jumbo array. In a separate three-upload probe,
+receiver allocation fell from about 107 to 97 MiB and post-GC managed memory
+from about 61 to 13 MiB with the connection still open. Larger growth steps
+reserve more spare capacity for a partial frame within the same frame limit.
+Avoid allocating the full size from an untrusted length prefix or adding
+unbounded queues of decoded frames.
+
+### Measurement Conditions
+
+The [RPC reliability probe](../benchmarks/rpc-reliability/README.md) compares
+a pinned baseline with a working-tree snapshot over real KCP and TCP RPC
+connections. It records small-message throughput and latency distributions,
 large-message completion time, and per-process memory, allocation, and CPU
-counters. Its local closed-loop results are development evidence; the retained
-run artifacts include environment and workload details and independent-run
-variation.
+counters. The run artifacts capture environment, workload, and variation
+across independent runs.
 
-Risk statuses are:
+The KCP tuning comparison used a baseline that already included
+RELIABILITY-022 and the signal and client-dispatch fixes. The recorded
+artifact directory, `artifacts/rpc-reliability/kcp-tuning`, is local to the
+measurement environment. The files include immutable
+source snapshots from before and after tuning, hashes, build logs, replay
+drivers, raw results, `summary.json`, and `report.html`.
 
-- **Candidate**: static evidence exists, but no repeatable measurement has
-  confirmed impact.
-- **Measured**: a repeatable benchmark demonstrates material impact.
-- **Fixing**: an isolated implementation and regression benchmark are active.
-- **Accepted**: measured impact is intentionally accepted with a documented
-  bound or deployment constraint.
+- **Environment.** Windows, .NET 10.0.11, 16 logical CPUs, Release build,
+  workstation GC, MemoryPack, separate processes, and IPv4 loopback on a
+  shared workstation.
+- **Small messages.** Three seconds of warm-up and 15 seconds of measurement
+  per repetition, with three repetitions. The initial candidate alternated
+  with the baseline. The final growth refinement used that preserved baseline.
+- **Large messages.** Three repetitions per direction for 12 MiB and one
+  per direction for 24 MiB.
 
-## Open Risks
+These closed-loop local results do not establish network capacity.
 
-The current KCP tuning evidence is retained in
-`artifacts/rpc-reliability/kcp-tuning`: immutable pre-tuning and post-tuning
-sources, hashes, build logs, replay drivers, raw results, `summary.json`, and
-`report.html`. The baseline already includes RELIABILITY-022 and the signal /
-client-dispatch fixes. Measurements use Windows, .NET 10.0.11, 16 logical CPUs,
-Release, workstation GC, MemoryPack, separate processes and IPv4 loopback on a
-shared workstation. Small cases use 3 seconds warm-up, 15 seconds measurement
-and three repetitions. The initial candidate alternated with the baseline; the
-final growth refinement was rerun against that preserved baseline. 12 MiB uses
-three repetitions per direction,
-and 24 MiB one per direction. These are closed-loop local observations, not
-network-capacity guarantees. The bounded send and receive contracts are unchanged.
+## LoadTesting Latency Summaries
 
-- **Accepted — KCP idle scheduling allocation versus active latency.** The
-  20 ms update / 128 send-window default improves the measured small-message
-  latency and throughput and large-message time. In a separate one-process
-  probe with 200 idle connection pairs, five seconds of idle scheduling allocated
-  about 4.3 MiB, versus 1.7 MiB at the previous 100 ms / 32 defaults. The 10 ms
-  candidate allocated about 5.2 MiB. CPU-time samples were too coarse to claim
-  unchanged CPU cost. High idle-connection counts require deployment-specific
-  validation; applications may explicitly select a longer update interval.
-  Do not remove per-connection scheduling isolation merely to reduce this cost.
-- **Accepted — contiguous large-frame receive memory and GC pressure.**
-  Incremental growth and business deserialization still allocate in proportion
-  to payload size. The optimized receiver's sampled managed occupied-memory
-  peak increase was about 32 MiB for 12 MiB payloads and 74 MiB for 24 MiB,
-  excluding the preallocated business payload. This includes garbage awaiting
-  GC, not just live data; it is neither a retained-buffer nor a process-RSS
-  bound. Completed large accumulators transfer their storage and no longer
-  retain a jumbo array on the connection. A separate three-upload probe reduced
-  receiver allocation from about 107 to 97 MiB and post-GC managed memory from
-  about 61 to 13 MiB with the connection still open. Larger growth steps reserve
-  more spare capacity during a partial large frame, within the same frame limit.
-  Avoid upfront allocation from an
-  untrusted length prefix or unbounded decoded-frame queues as a shortcut.
+`Lakona.Game.LoadTesting` includes every successful operation from ramp-up
+through the end of the run. Failures and cancellations have separate counts
+and contribute no latency samples. For example, if 95 of 100 calls succeed
+and five fail, p99 describes the slowest of the 95 successes. An operation
+with no successes has no latency row. Read the counts alongside percentiles.
 
-## Reviewed Patterns Not Currently Listed as Risks
+### Precision and Memory
 
-### LoadTesting Latency Summaries
+- **Percentiles.** P50/P95/P99 use the nearest rank in a fixed histogram
+  per operation name. Durations below 64 ticks are exact. Larger values
+  use 32 buckets per power of two. The inclusive upper bound never
+  understates the ranked duration and overstates a positive duration by
+  less than 3.125%. Zero and `TimeSpan.MaxValue` are supported. The recorder
+  rejects negative durations before recording a success.
+- **Average.** A two-word sum preserves the original ticks even when
+  multiple large durations would overflow a single word. The average
+  rounds down to a tick.
+- **Storage.** Each name has 1,888 64-bit bucket counters, or 15,104 bytes
+  of counter storage regardless of request count or duration. Use stable
+  operation names. A distinct name per request creates a new histogram each time.
+- **Concurrency.** Recording is thread-safe. Recording successes allocates
+  nothing after the operation name is initialized. Summary creation allocates
+  a fixed-size histogram snapshot per name. Wait for all writers to finish
+  as `LoadRunner` does. A live snapshot has no atomicity guarantee.
 
-From LoadTesting 0.2.0, operation totals, successful/failed/canceled counts,
-latency sample counts and error occurrence counts use `long` throughout
-recording and reporting. User counts remain `int`. This is a breaking API
-change to the constructors, properties and deconstruction signatures of
-`LoadRunSummary`, `LoadOperationLatencySummary` and `LoadErrorSummary`.
-Recompile consumers against 0.2.0 and change `int` variables that receive these
-operation counts to `long`; do not replace the DLL in an already-built consumer.
-Normal text report formatting and the latency distribution algorithm are unchanged.
+The [recorder](../src/Lakona.Game.LoadTesting/Internal/LoadRunRecorder.cs)
+tracks up to 64 distinct error messages for each operation and exception
+type and reports up to five of those messages by frequency. Use the run's
+failure counts for totals. Summing the displayed errors can miss failures.
 
-`LoadRunner.RunAsync` owns every virtual user it starts. Before each start it
-checks the run's cancellation token, including when ramp-up is zero. Planned
-expiry stops scheduling, cancels active users and returns a summary after all
-started users finish. Caller cancellation follows the same drain path, then
-throws `OperationCanceledException` carrying the caller's token, regardless of
-whether cancellation happened before startup, during ramp-up or after startup.
-Scheduling failures also cancel and drain started users before propagating.
-Individual scenario failures retain the existing failure statistics and do not
-stop other users. Scenario tasks must await their own resource cleanup and
-cooperate with cancellation; the runner does not impose a cleanup timeout or
-return while started tasks are still running. From LoadTesting 0.1.4, callers
-that previously received a partial summary after external cancellation must
-handle cancellation instead. Normal duration expiry still returns a summary.
+The [recording benchmark](../benchmarks/load-recording/README.md) measures
+recorder cost and allocations against a pinned pre-fix revision, independently
+of RPC transport and application latency.
 
-`Lakona.Game.LoadTesting` includes every successful operation in its latency
-distribution, throughout ramp-up and the rest of the run. Failed and canceled
-operations retain separate counts and do not contribute latency samples.
-P50/P95/P99 use nearest ranks in a fixed histogram per operation name: ticks
-below 64 are exact, and larger values use 32 buckets per power of two. A
-percentile reports the bucket's inclusive upper bound, never below the observed
-rank and less than 3.125% above it. Zero and `TimeSpan.MaxValue` are supported;
-negative successful-operation durations are rejected before recording.
+### Run Completion and Cancellation
 
-The average uses original ticks, rounded down to a tick, with a two-word sum
-that avoids overflow when multiple large durations are recorded. Recording is
-thread-safe and allocates nothing after an operation name is initialized.
-Each name has 1,888 64-bit bucket counters (15,104 bytes of counter storage),
-independent of request count or run duration. Memory still grows with the
-number of distinct operation names; use stable names, not request identifiers.
-Summary creation allocates a fixed-size snapshot per name. Create the final
-summary after all writers finish, as `LoadRunner` does; it is not an atomic
-live-progress snapshot.
+[LoadRunner.RunAsync](../src/Lakona.Game.LoadTesting/LoadRunner.cs) checks
+for cancellation before starting each virtual user, including when ramp-up
+is zero. Each scenario must cooperate with cancellation and await its own
+resource cleanup. The runner waits for every started user with no cleanup
+timeout.
 
-The [recording benchmark](../benchmarks/load-recording/README.md) compares the
-real recorder against a pinned pre-fix source revision. It measures recorder
-cost and allocations, independently of RPC transport and application latency.
+| Event | Result |
+| --- | --- |
+| Planned expiry after ramp-up plus duration | Stop scheduling, cancel active users, wait for cleanup, and return a summary. |
+| Caller cancellation before, during, or after startup | Stop scheduling, cancel and drain any started users, then throw `OperationCanceledException` with the caller's token. |
+| Scheduling failure | Cancel and drain started users before propagating the failure. |
+| Individual scenario failure | Record the failure and allow other users to continue. |
+
+### Consumer Compatibility
+
+Since LoadTesting 0.1.4, handle caller cancellation explicitly. Callers
+that previously received a partial summary now receive cancellation.
+Planned expiry still returns a summary.
+
+LoadTesting 0.2.0 changed operation totals, successful, failed, and canceled
+counts, latency sample counts, and error occurrence counts to `long` throughout
+recording and reporting. User counts remain `int`. The constructors, properties,
+and deconstruction signatures of `LoadRunSummary`, `LoadOperationLatencySummary`,
+and `LoadErrorSummary` changed. Recompile consumers against 0.2.0 or later
+and use `long` for variables that receive these counts. Replacing the DLL
+alone breaks existing binaries. Normal text formatting and the latency
+distribution algorithm are unchanged.
+
+## Focused Measurements
 
 ### Runtime Synchronization
 
 Keep changes to synchronization and buffer ownership scoped to one measured
-path. Runtime guarantees belong to the guides below; this register retains
-the evidence needed to reconsider their cost.
+path. Use the contract owner to check behavior and the measurements below
+to evaluate its cost.
 
 | Path | Contract owner | Performance evidence or reconsideration check |
 | --- | --- | --- |
@@ -149,16 +184,16 @@ the evidence needed to reconsider their cost.
 | Actor execution | [Actor turns](actor.md#actor-turns-and-hotfix-generations) | Measure mailbox throughput and cross-Actor interference. |
 | RPC admission and send lifetime | [Server admission](rpc/architecture.md#connection-and-request-admission) and [client lifetime](rpc/architecture.md#client-lifetime) | Measure overload and stalled-send behavior. |
 | Client dispatch handoff | [Ordered message entry](rpc/architecture.md#ordered-message-entry) | Retain a deterministic concurrent-post regression alongside scheduling measurements. |
-| KCP synchronization and scheduling | [KCP contract](rpc/transport-contract.md#kcp) | Use the [reliability probe](../benchmarks/rpc-reliability/README.md); include idle and active connections. |
-| Timer scheduling | [Actor timers](actor.md#timers) | The [wakeup benchmark](../benchmarks/timer-wakeup/README.md) compares ordinary and gated registration bursts; full Hotfix callback cost needs the timer performance suite. |
+| KCP synchronization and scheduling | [KCP contract](rpc/transport-contract.md#kcp) | Use the [reliability probe](../benchmarks/rpc-reliability/README.md) with idle and active connections. |
+| Timer scheduling | [Actor timers](actor.md#timers) | The [wakeup benchmark](../benchmarks/timer-wakeup/README.md) compares ordinary and gated registration bursts. Use [LakonaTimerPerformanceTests](../tests/Lakona.Game.Server.Tests/LakonaTimerPerformanceTests.cs) for full Hotfix dispatch. |
 | Cross-node Actor encoding | [Cluster RPC](cluster.md#cluster-rpc-composition) | Measure allocations across request encoding, receive and reply paths before introducing extra copies or reflection. |
-| Cross-node client-cache hits | [Cluster client ownership](cluster.md#cluster-rpc-composition) | The [cache benchmark](../benchmarks/cluster-client-cache/README.md) covers exact-route and formation-contact lookups, including concurrent hits; it does not measure end-to-end RPC latency. |
-| Typed RPC frame writing | [Frame ownership](rpc/architecture.md#frame-ownership) | Removing a payload allocation is structural evidence; throughput gains still need a benchmark. |
+| Cross-node client-cache hits | [Cluster client ownership](cluster.md#cluster-rpc-composition) | The [cache benchmark](../benchmarks/cluster-client-cache/README.md) covers exact-route and formation-contact lookups, including concurrent hits. Its percentiles describe 1,000-lookup batch means. Measure individual calls and end-to-end RPC separately. |
+| Typed RPC frame writing | [Frame ownership](rpc/architecture.md#frame-ownership) | Removing a payload allocation is structural evidence. Verify throughput gains with a benchmark. |
 
 ### RPC Route Metrics
 
 Route classification and metric labels follow
-[Observability](observability.md#instrumentation-scopes).
+[Observability](observability.md#rpc-requests).
 The [route-metrics benchmark](../benchmarks/rpc-route-metrics/README.md) compares
 recording cost and real 32-byte loopback requests against a pinned pre-fix runtime,
 both with and without metric listeners. Loopback measurements include dispatch
@@ -167,7 +202,7 @@ and framing, but do not represent network latency or exporter cost.
 ### Session Population Collection
 
 Collection freshness and failure semantics follow
-[Observability](observability.md#instrumentation-scopes).
+[Observability](observability.md#session-population).
 
 The [population benchmark](../benchmarks/session-population/README.md) compares
 direct scans, forced refreshes and cache hits against a pinned baseline. It also
@@ -177,20 +212,20 @@ metric collection. Cache-hit measurements must not stand in for refresh cost.
 ### Application HTTP Body Reads
 
 Buffering changes must preserve the raw-body lifetime and validation contract in
-[Application HTTP](http.md#hotfix-owns-product-behavior).
+[Application HTTP](http.md#request-and-response-values).
 
 The [body-reader benchmark](../benchmarks/http-body-reader/README.md) compares
 the actual reader method with a pinned pre-fix revision, covering empty, small,
 and larger bodies with known or unknown lengths and segmented reads. It measures
-warmed allocation and buffering cost; it does not measure HTTP network latency
-or retained process memory.
+warmed allocation and buffering cost. Measure HTTP network latency and
+retained process memory separately.
 
 ### Client Notification Queue
 
-[Client notification queue](rpc/architecture.md#client-notification-queue) defines the queue's delivery
-policy and warning thresholds. The performance tradeoff deliberately favors
-response reception over a fixed notification-memory bound. Reconsidering it
-requires a representative stress/soak test that measures notification rate,
+The [notification queue contract](rpc/architecture.md#client-notification-queue)
+defines delivery and warning thresholds. The queue lets the client keep
+receiving responses when notification handlers fall behind. Memory use can
+grow with the backlog. Before proposing a fixed bound or dropping messages,
+run a representative stress or soak test. Measure notification rate,
 handler latency, queue growth, retained memory, request latency, and recovery
-after the burst; neither a bounded queue nor dropping should be presented as
-a cost-free replacement.
+after the burst. Account for any effect on response reception and delivery.
