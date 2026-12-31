@@ -796,6 +796,7 @@ internal sealed partial class ActorActivationCatalog :
         private readonly ActorRuntimeOptions _runtimeOptions;
         private readonly ActorMailbox _mailbox;
         private readonly ActorTimerOwner _timerOwner;
+        private TaskCompletionSource? _timerAdmission;
         private ActorDirectoryRecord? _directoryRecord;
         private ActorActivationId _activationId;
         private int _activationState = (int)ActorActivationState.Creating;
@@ -835,7 +836,7 @@ internal sealed partial class ActorActivationCatalog :
                 setCurrentCallContext,
                 diagnostics,
                 runtime._draining.Token);
-            _timerOwner = new ActorTimerOwner(_mailbox.InvokeTimerAsync,
+            _timerOwner = new ActorTimerOwner(DispatchTimerAsync,
                 () => CurrentTurn.Value is { IsActive: true } turn && ReferenceEquals(turn.Cell, this));
         }
 
@@ -940,6 +941,26 @@ internal sealed partial class ActorActivationCatalog :
                 _runtimeOptions.CallTimeout,
                 cancellationToken,
                 allowStopping: true).ConfigureAwait(false);
+        }
+
+        private ValueTask DispatchTimerAsync(ActorWorkItem work) =>
+            GetActivationState() == ActorActivationState.Valid
+                ? _mailbox.InvokeTimerAsync(work)
+                : WaitForTimerAdmissionAsync(work);
+
+        private async ValueTask WaitForTimerAdmissionAsync(ActorWorkItem work)
+        {
+            // Register before checking again so a concurrent state transition
+            // cannot be lost. A due tick never occupies a slot needed by startup
+            // or compensation. This signal belongs to this exact cell only.
+            var signal = LazyInitializer.EnsureInitialized(ref _timerAdmission,
+                static () => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            if (GetActivationState() is ActorActivationState.Creating or ActorActivationState.Activating)
+                await signal.Task.WaitAsync(work.CancellationToken).ConfigureAwait(false);
+
+            work.CancellationToken.ThrowIfCancellationRequested();
+            if (GetActivationState() == ActorActivationState.Valid)
+                await _mailbox.InvokeTimerAsync(work).ConfigureAwait(false);
         }
 
         public void OpenAdmission()
@@ -1153,8 +1174,11 @@ internal sealed partial class ActorActivationCatalog :
             {
                 var current = Volatile.Read(ref _activationState);
                 if (proposed <= current) return;
-                if (Interlocked.CompareExchange(ref _activationState, proposed, current) == current)
-                    return;
+                if (Interlocked.CompareExchange(ref _activationState, proposed, current) != current)
+                    continue;
+                if (state is ActorActivationState.Valid or ActorActivationState.Deactivating or ActorActivationState.Invalid)
+                    Interlocked.Exchange(ref _timerAdmission, null)?.TrySetResult();
+                return;
             }
         }
 

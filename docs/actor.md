@@ -643,6 +643,12 @@ or `[ActorStop]`. Registrations retain serialized arguments and method
 identity, never a Hotfix delegate. The callback acquires the current generation
 when its mailbox turn begins.
 
+An `ActorStart` hook can register a timer. A tick due during startup waits
+outside the mailbox until that exact activation opens admission. It uses no
+mailbox slot while waiting. Failed or canceled startup discards pending ticks,
+including when a new Actor later takes the same ID. Do not wait for a tick
+from inside the startup hook.
+
 Timer callbacks follow their owning Actor's `NodeRole`, using the same local
 role filter as ordinary methods and lifecycle hooks. Initial load and reload
 exclude non-local callbacks before Behavior activation and dependency checks;

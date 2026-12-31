@@ -232,9 +232,11 @@ public sealed partial class ActorTimerTests
         public HotfixRuntimeSnapshot Current { get; private set; } = null!;
 
         public Fixture(int maxTimers = 100, TimeProvider? time = null, int mailboxCapacity = 1,
-            ILakonaTimerSchedulerObserver? observer = null)
+            ILakonaTimerSchedulerObserver? observer = null, IActorLifecycleDispatcher? lifecycle = null)
         {
-            services = new ServiceCollection().AddLakonaGameServerActors(options =>
+            var builder = new ServiceCollection();
+            if (lifecycle is not null) builder.AddSingleton(lifecycle);
+            services = builder.AddLakonaGameServerActors(options =>
             {
                 options.MailboxCapacity = mailboxCapacity;
             }).BuildServiceProvider();
