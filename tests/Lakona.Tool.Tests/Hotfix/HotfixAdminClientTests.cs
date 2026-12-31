@@ -15,12 +15,16 @@ namespace Lakona.Tool.Tests.Hotfix;
 
 public sealed class HotfixAdminClientTests
 {
-    [Fact]
-    public async Task Real_manager_failure_reaches_cli_through_registered_admin_routes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Real_manager_failure_reaches_cli_through_registered_admin_routes(bool versionBacked)
     {
         var directory = Path.Combine(Path.GetTempPath(), "lakona-admin-cli-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        var manager = new HotfixManager(new CurrentDirectoryHotfixAssemblySource(directory, "Broken.dll"));
+        var manager = new HotfixManager(versionBacked
+            ? new VersionPointerHotfixAssemblySource(directory, "current.txt", "Broken.dll")
+            : new CurrentDirectoryHotfixAssemblySource(directory, "Broken.dll"));
         try
         {
             await File.WriteAllTextAsync(Path.Combine(directory, "Broken.dll"), "invalid assembly", TestContext.Current.CancellationToken);
@@ -39,6 +43,8 @@ public sealed class HotfixAdminClientTests
             };
             var builder = WebApplication.CreateBuilder();
             builder.Logging.ClearProviders();
+            var probe = new FailingAdminLogger();
+            builder.Services.AddSingleton<ILogger<HotfixAdminController>>(probe);
             builder.Services.AddSingleton(runtime);
             builder.Services.AddSingleton<IHotfixManager>(manager);
             builder.Services.AddLakonaGameHotfixAdmin(options => options.HotfixRoot = directory);
@@ -51,7 +57,9 @@ public sealed class HotfixAdminClientTests
             var exception = await Assert.ThrowsAsync<HotfixAdminRequestException>(() => client.PostAsync(
                 $"http://127.0.0.1:{port}", "/_lakona/hotfix/reload", new { }, TestContext.Current.CancellationToken));
 
+            Assert.Contains("HTTP 400", exception.Message);
             Assert.Contains("HOTFIX_RELOAD_FAILED", exception.Message);
+            Assert.Contains("Dispatch table version 0.", exception.Message);
             Assert.Contains("Stage: reload", exception.Message);
             Assert.Contains("Next step:", exception.Message);
             Assert.Contains("Loaded version: none", exception.Message);
@@ -61,6 +69,7 @@ public sealed class HotfixAdminClientTests
             Assert.NotNull(status.LastOperationFailure);
             Assert.Contains(status.LastOperationFailure.Message, exception.Message);
             Assert.Contains(status.LastOperationFailure.CorrelationId, exception.Message);
+            Assert.Contains(status.LastOperationFailure.CorrelationId, Assert.Single(probe.Messages));
             Assert.Equal(0, manager.Current.DispatchTableVersion);
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -70,9 +79,27 @@ public sealed class HotfixAdminClientTests
                 ["hotfix", "rollback", "--server", $"http://127.0.0.1:{port}"]).WaitAsync(deadline.Token);
             Assert.Equal(1, exitCode);
             var error = Assert.Single(terminal.Errors);
-            Assert.Contains("HOTFIX_NO_PREVIOUS_VERSION", error);
-            Assert.Contains("Next step: Install and activate", error);
+            Assert.Contains("HTTP 400", error);
+            Assert.Contains(versionBacked ? "HOTFIX_NO_PREVIOUS_VERSION" : "HOTFIX_VERSION_SOURCE_REQUIRED", error);
+            Assert.Contains(versionBacked ? "Next step: Install and activate" : "Next step: Reload the development directory", error);
             Assert.Empty(terminal.Output);
+
+            var server = $"http://127.0.0.1:{port}";
+            const string path = "/_lakona/hotfix/status";
+            var pointer = Path.Combine(directory, "current.txt");
+            await File.WriteAllTextAsync(pointer, "v1", deadline.Token);
+            await using (var held = new FileStream(pointer, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var failure = await Assert.ThrowsAsync<HotfixAdminRequestException>(() =>
+                    client.GetAsync(server, path, deadline.Token));
+                Assert.Contains("HTTP 500", failure.Message);
+                Assert.Contains("MANAGEMENT_ENDPOINT_FAILED", failure.Message);
+                Assert.Contains("Correlation ID: ", failure.Message);
+                Assert.DoesNotContain(directory, failure.Message);
+                Assert.DoesNotContain("Loaded version:", failure.Message);
+                Assert.DoesNotContain("candidate:", failure.Message);
+            }
+            Assert.Contains("v1", await client.GetAsync(server, path, deadline.Token));
             await app.StopAsync(TestContext.Current.CancellationToken);
         }
         finally
@@ -95,6 +122,18 @@ public sealed class HotfixAdminClientTests
         var exception = await Assert.ThrowsAsync<HotfixAdminRequestException>(() => new HotfixAdminClient(http).GetAsync(
             "http://localhost:20090", "/_lakona/hotfix/status", TestContext.Current.CancellationToken));
         Assert.Contains(body, exception.Message);
+    }
+
+    private sealed class FailingAdminLogger : ILogger<HotfixAdminController>
+    {
+        public List<string> Messages { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> format)
+        {
+            Messages.Add(format(state, error));
+            throw new IOException("Warning sink unavailable.");
+        }
     }
 
     private sealed class RecordingTerminal : ICliTerminal

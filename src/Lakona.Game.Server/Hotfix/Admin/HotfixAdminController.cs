@@ -1,6 +1,7 @@
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Loading;
 using Lakona.Game.Server.Hotfix.Abstractions;
+using Lakona.Game.Server.Observability;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.Json;
@@ -160,8 +161,9 @@ public sealed partial class HotfixAdminController
             Guid.NewGuid().ToString("N"), current.Version, current.DispatchTableVersion,
             Array.AsReadOnly(diagnostics?.ToArray() ?? []));
         RecordFailure(diagnostic);
-        _logger.LogWarning("Hotfix operation failed: {Code}, stage {Stage}, candidate {CandidateVersion}, correlation {CorrelationId}: {Message}",
-            code, stage, candidate, diagnostic.CorrelationId, message);
+        DiagnosticSink.Write(() => _logger.LogWarning(
+            "Hotfix operation failed: {Code}, stage {Stage}, candidate {CandidateVersion}, correlation {CorrelationId}: {Message}",
+            code, stage, candidate, diagnostic.CorrelationId, message));
         return new HotfixAdminException(diagnostic);
     }
 }

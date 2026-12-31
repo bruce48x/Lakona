@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Health;
 using Lakona.Game.Server.LocalAdmin;
@@ -59,24 +60,71 @@ public sealed class LakonaManagementRoutingTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Unexpected_handler_failure_returns_500_without_exception_details(bool health)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Unexpected_handler_failure_returns_correlated_500_without_exception_details(bool health, bool failLog)
     {
-        await using var app = Create(health, true, () => throw new InvalidOperationException("private-secret"), out var address);
+        var probe = new ProbeLogger(failLog);
+        var failure = new InvalidOperationException("private-secret");
+        await using var app = Create(health, true, () => throw failure, out var address, logger: probe);
         await app.StartAsync(TestContext.Current.CancellationToken);
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(address), Timeout = TimeSpan.FromSeconds(5) };
             using var response = await client.GetAsync("/_lakona/test", TestContext.Current.CancellationToken);
             Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
-            Assert.DoesNotContain("private-secret", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+            var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.DoesNotContain("private-secret", body);
+            Assert.DoesNotContain("broken-logger", body);
+            using var json = JsonDocument.Parse(body);
+            var diagnostic = json.RootElement.GetProperty("diagnostic");
+            Assert.Equal("MANAGEMENT_ENDPOINT_FAILED", diagnostic.GetProperty("code").GetString());
+            Assert.Equal("management", diagnostic.GetProperty("stage").GetString());
+            var correlationId = diagnostic.GetProperty("correlationId").GetString();
+            Assert.True(Guid.TryParseExact(correlationId, "N", out _));
+            Assert.Contains(correlationId!, probe.Message);
+            Assert.Same(failure, probe.Error);
         }
         finally { await app.StopAsync(TestContext.Current.CancellationToken); }
     }
 
+    [Fact]
+    public async Task Management_boundary_preserves_cancellation_and_bad_transport_requests()
+    {
+        var context = new DefaultHttpContext();
+        var canceled = new OperationCanceledException();
+        Assert.Same(canceled, await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            ManagementEndpointErrors.InvokeAsync(context, _ => Task.FromException(canceled))));
+        var bad = new BadHttpRequestException("bad transport");
+        Assert.Same(bad, await Assert.ThrowsAsync<BadHttpRequestException>(() =>
+            ManagementEndpointErrors.InvokeAsync(context, _ => Task.FromException(bad))));
+        context.RequestAborted = new CancellationToken(canceled: true);
+        var error = new IOException("disconnected");
+        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() =>
+            ManagementEndpointErrors.InvokeAsync(context, _ => Task.FromException(error))));
+    }
+
+    private sealed class ProbeLogger(bool failLog) : ILoggerProvider, ILogger
+    {
+        public string Message { get; private set; } = "";
+        public Exception? Error { get; private set; }
+        public ILogger CreateLogger(string categoryName) => categoryName == "Lakona.Game.Management"
+            ? this : Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public void Dispose() { }
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> format)
+        {
+            Message = format(state, error);
+            Error = error;
+            if (failLog) throw new IOException("broken-logger");
+        }
+    }
+
     private static WebApplication Create(bool health, bool requireLoopback, Action handle,
-        out string address, bool simulateRemote = false)
+        out string address, bool simulateRemote = false, ILoggerProvider? logger = null)
     {
         using var reservation = new TcpListener(IPAddress.Loopback, 0);
         reservation.Start();
@@ -94,6 +142,7 @@ public sealed class LakonaManagementRoutingTests
         };
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.Logging.ClearProviders();
+        if (logger != null) builder.Logging.AddProvider(logger);
         builder.Services.AddSingleton(runtime);
         if (health) builder.Services.AddSingleton<ILakonaHealthHttpRoute>(new HealthRoute(handle));
         else builder.Services.AddSingleton<ILakonaLocalAdminRoute>(new AdminRoute(handle));

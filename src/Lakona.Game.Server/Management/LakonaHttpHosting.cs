@@ -85,6 +85,7 @@ internal static class LakonaHttpHosting
                 context => IsManagementRequest(context, runtime),
                 branch =>
                 {
+                    branch.Use(ManagementEndpointErrors.InvokeAsync);
                     branch.UseRouting();
                     branch.UseEndpoints(endpoints =>
                         MapManagementEndpoints(endpoints, app.Services, runtime));

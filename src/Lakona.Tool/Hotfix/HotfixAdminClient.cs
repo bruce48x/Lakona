@@ -76,11 +76,17 @@ internal sealed class HotfixAdminClient
             var lines = new List<string>
             {
                 $"[{code}] {message}",
-                $"Stage: {stage}; candidate: {Read("candidateVersion") ?? "unknown"}.",
-                $"Loaded version: {Read("loadedVersion") ?? "none"}.",
-                $"Next step: {remediation}",
-                $"Correlation ID: {correlation}"
+                diagnostic.TryGetProperty("candidateVersion", out _)
+                    ? $"Stage: {stage}; candidate: {Read("candidateVersion") ?? "unknown"}."
+                    : $"Stage: {stage}."
             };
+            if (diagnostic.TryGetProperty("loadedVersion", out _))
+                lines.Add($"Loaded version: {Read("loadedVersion") ?? "none"}.");
+            if (diagnostic.TryGetProperty("dispatchTableVersion", out var table) &&
+                table.ValueKind == JsonValueKind.Number && table.TryGetInt64(out var version))
+                lines.Add($"Dispatch table version {version}.");
+            lines.Add($"Next step: {remediation}");
+            lines.Add($"Correlation ID: {correlation}");
             if (diagnostic.TryGetProperty("diagnostics", out var details) && details.ValueKind == JsonValueKind.Array)
                 foreach (var detail in details.EnumerateArray())
                     if (detail.ValueKind == JsonValueKind.String && detail.GetString() is { } text && text != message)

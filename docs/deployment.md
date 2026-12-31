@@ -275,12 +275,19 @@ Expected activation, rollback, and reload failures return HTTP 400 with an
 matches the Hotfix admin warning in server logs. Stages identify the admin
 operation boundary; `reload` includes loading and publication failures.
 
-The CLI prints these details and exits with code 1. For example, a dependency
-cycle retains its type chain; a BuildTag mismatch identifies both tags and tells
-the operator to build against the running stable release or deploy a matching
-full package. Unrecognized responses from older servers retain their original
-body. Unexpected route exceptions still use the generic local-admin error and
-server-side logging; cancellation continues to propagate.
+The CLI prints these details, including `loadedVersion` and `dispatchTableVersion`
+when supplied, and exits with code 1. The dispatch generation distinguishes
+repeated reloads of one version. A dependency cycle retains its type chain.
+A BuildTag mismatch identifies both tags and directs the operator to build
+against the running stable release or deploy a matching full package.
+Unrecognized responses from older servers retain their original body.
+
+A failed warning sink preserves the HTTP 400 and its correlation ID in status.
+For unexpected management failures before the response starts, the host returns
+HTTP 500 with `MANAGEMENT_ENDPOINT_FAILED`, stage `management`, and a correlation
+ID. Only the server log receives the exception, when logging is available.
+Check status before retrying. Transport errors, canceled requests and responses
+already in progress stay under the HTTP server's control.
 
 `GET /_lakona/hotfix/status` adds `activeOperation` only during an admin
 operation. Its controller-local `sequence` increases for each admitted request.
