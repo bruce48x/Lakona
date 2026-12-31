@@ -1035,13 +1035,14 @@ public sealed partial class HotfixActorClusterHandlerTests
 
     private static HotfixRuntimeSnapshot CreateSnapshot(
         HotfixActorMethodDescriptor descriptor,
-        Action? onRetired = null)
+        Action? onRetired = null,
+        HotfixActorMethodDescriptor? additional = null)
     {
         var table = new HotfixDispatchTable(
             1,
             [],
             [],
-            [descriptor]);
+            additional is null ? [descriptor] : [descriptor, additional]);
         var services = new ServiceCollection().BuildServiceProvider();
         table.ValidateModuleActivation(services);
         return new HotfixRuntimeSnapshot(
@@ -1184,6 +1185,8 @@ public sealed partial class HotfixActorClusterHandlerTests
 
     public sealed class TestActor : GameActor
     {
+        internal Func<string, ValueTask>? OnTurn { get; set; }
+
         public TaskCompletionSource? PingEntered { get; set; }
 
         public Task? PingRelease { get; set; }
@@ -1202,6 +1205,7 @@ public sealed partial class HotfixActorClusterHandlerTests
             PingRequest request,
             CancellationToken cancellationToken)
         {
+            if (OnTurn is not null) await OnTurn(request.Value);
             PingEntered?.TrySetResult();
             if (PingRelease is not null) await PingRelease;
             LastPing = request.Value;
@@ -1212,6 +1216,7 @@ public sealed partial class HotfixActorClusterHandlerTests
             NotifyRequest request,
             CancellationToken cancellationToken)
         {
+            if (OnTurn is not null) await OnTurn(request.Value);
             NotificationSnapshot = HotfixDispatchRuntimeScope.Current?.Snapshot;
             NotificationEntered?.TrySetResult();
             if (NotificationRelease is not null) await NotificationRelease;

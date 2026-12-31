@@ -9,6 +9,8 @@ internal sealed class ActorWorkAdmission(IDistributedWorkAdmissionGate? gate, Di
     private int accepted;
     private int completed;
 
+    internal bool WasAccepted => Volatile.Read(ref accepted) != 0;
+
     internal void Accept() => Volatile.Write(ref accepted, 1);
 
     internal void Complete()
@@ -19,6 +21,6 @@ internal sealed class ActorWorkAdmission(IDistributedWorkAdmissionGate? gate, Di
 
     internal void CompleteIfRejected()
     {
-        if (Volatile.Read(ref accepted) == 0) Complete();
+        if (!WasAccepted) Complete();
     }
 }

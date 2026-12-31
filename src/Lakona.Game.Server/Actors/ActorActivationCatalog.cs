@@ -884,20 +884,29 @@ internal sealed partial class ActorActivationCatalog :
             CancellationToken cancellationToken,
             Action? onAccepted = null)
         {
-            if (CurrentTurn.Value is { IsActive: true } turn &&
-                ReferenceEquals(turn.Cell, this))
+            // The catalog rejects a missing target before entering the cell.
+            // A rejection escaping this turn belongs to a downstream call.
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                onAccepted?.Invoke();
-                return await callback(Actor, state, CancellationToken.None).ConfigureAwait(false);
-            }
+                if (CurrentTurn.Value is { IsActive: true } turn &&
+                    ReferenceEquals(turn.Cell, this))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    onAccepted?.Invoke();
+                    return await callback(Actor, state, CancellationToken.None).ConfigureAwait(false);
+                }
 
-            ActorWorkItem work = new(callback, state, CancellationToken.None, onAccepted);
-            return await _mailbox.CallAsync(
-                work,
-                _runtimeOptions.CallTimeout,
-                _runtimeOptions.CallTimeout,
-                cancellationToken).ConfigureAwait(false);
+                ActorWorkItem work = new(callback, state, CancellationToken.None, onAccepted);
+                return await _mailbox.CallAsync(
+                    work,
+                    _runtimeOptions.CallTimeout,
+                    _runtimeOptions.CallTimeout,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (ActorNotFoundException error) when (error.DefinitelyNotExecuted)
+            {
+                throw error.ForEnclosingCall();
+            }
         }
 
         public async ValueTask<object?> InvokeLifecycleAsync(

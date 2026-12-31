@@ -93,7 +93,9 @@ if the receiver's TTL expires. Behavior methods do not receive a caller
 and any other failure after sending are therefore indeterminate and are never
 retried automatically. A stale exact route may be resolved and retried once
 only when the receiver or local Membership check proves that the Actor method
-did not enter its mailbox.
+did not enter its mailbox. The receiver checks admission of this request.
+A downstream lookup failure cannot authorize replay of an accepted request,
+even when the downstream method targets the same Actor.
 
 A remote Actor method that throws an unexpected exception replies with
 `ExecutionFailed`. The caller receives an `ActorCallException` with status

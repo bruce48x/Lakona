@@ -83,26 +83,22 @@ public sealed class ActorNotFoundException : ActorCallException
         Exception? innerException = null)
         : base(ActorCallStatus.ActorNotFound, actorId, actorName, methodName, message, node, correlationId, innerException)
     {
+        detail = message;
     }
 
-    private ActorNotFoundException(
-        ActorId actorId,
-        string actorName,
-        string methodName,
-        string message,
-        bool definitelyNotExecuted)
-        : base(ActorCallStatus.ActorNotFound, actorId, actorName, methodName, message)
-    {
-        DefinitelyNotExecuted = definitelyNotExecuted;
-    }
-
-    internal bool DefinitelyNotExecuted { get; }
+    private readonly string detail;
+    internal bool DefinitelyNotExecuted { get; private init; }
 
     internal static ActorNotFoundException BeforeDispatch(
         ActorId actorId,
         string actorName,
         string methodName,
-        string message) => new(actorId, actorName, methodName, message, definitelyNotExecuted: true);
+        string message) => new(actorId, actorName, methodName, message) { DefinitelyNotExecuted = true };
+
+    // The nested exception remains useful for diagnostics. Its rejection only
+    // describes that nested dispatch, even if the actor IDs happen to match.
+    internal ActorNotFoundException ForEnclosingCall() =>
+        new(ActorId, ActorName, MethodName, detail, Node, CorrelationId, this);
 }
 
 /// <summary>

@@ -743,7 +743,10 @@ Automatic retry is permitted only when local or remote evidence proves the
 Behavior did not enter its mailbox. A stale exact route may be invalidated,
 resolved again, and retried once under that proof. Timeout, disconnect,
 cancellation, and any other failure after possible execution are indeterminate
-and are not retried automatically.
+and are not retried automatically. A rejection belongs to a single dispatch.
+When an accepted turn observes a downstream actor missing, the caller still
+receives the failure, but the outer operation cannot be retried on that
+evidence. This also applies to reentrant calls and local Startup Actor selection.
 
 Missing Actor behavior is deterministic: calls return or throw
 `ActorNotFound`, and timers never resolve or recreate an Actor by id.

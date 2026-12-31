@@ -286,7 +286,7 @@ internal sealed class HotfixActorClusterHandler
                     response,
                     MapRemoteStatus(exception),
                     exception.Message,
-                    exception is ActorNotFoundException { DefinitelyNotExecuted: true }
+                    !admission.WasAccepted && exception is ActorNotFoundException { DefinitelyNotExecuted: true }
                         ? RemoteActorRetrySafety.DefinitelyNotExecuted
                         : RemoteActorRetrySafety.Indeterminate);
                 return;

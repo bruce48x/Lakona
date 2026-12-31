@@ -5,6 +5,7 @@ using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Abstractions;
 using Lakona.Game.Server.Hosting;
+using Lakona.Game.Server.Tests.Testing;
 using Lakona.Rpc.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -586,6 +587,53 @@ public sealed class StartupActorInvokerTests
 
         Assert.Same(businessFailure, actual);
         Assert.Equal(1, selectorCalls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Local_retry_requires_non_admission_of_the_current_call(bool actuallyMissing)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var owner = Member("node-a", 1).Reference;
+        var identity = new LocalActorNodeIdentity(owner.Node);
+        identity.Observe(owner);
+        await using var services = new ServiceCollection()
+            .AddSingleton(identity)
+            .AddLakonaGameServerActors()
+            .AddSingleton<IActorDirectory, TestActorDirectory>()
+            .BuildServiceProvider();
+        var catalog = services.GetRequiredService<ActorActivationCatalog>();
+        var declaration = ActorStartupDeclaration.Create<TestActor, string>(context => context.Candidates[0]);
+        var remote = new RecordingRemoteInvoker(RemoteActorInvocationResult.Replied("fallback"));
+        var invoker = CreateInvoker(declaration, [Member("node-a", 1), Member("node-b", 2)], remote);
+        var id = StartupActorIdentity.CreateReplicaId("test", owner.Node);
+        if (!actuallyMissing) await catalog.CreateAsync<TestActor>(id, ct);
+        var turns = 0;
+        var call = invoker.CallAsync<TestActor, string, Request, string>(
+            "tenant", "test", "Ping", 1, new Request("hello"),
+            (actorId, _, token) => catalog.AskAsync<TestActor, string>(actorId, async (_, _) =>
+            {
+                turns++;
+                return await catalog.AskAsync<TestActor, string>(ActorId.From("test/missing"), static (_, _) => default, token);
+            }, token), ct);
+        if (actuallyMissing)
+        {
+            Assert.Equal("fallback", await call);
+            Assert.Single(remote.Invocations);
+            Assert.Equal(0, turns);
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<ActorNotFoundException>(() => call.AsTask());
+            Assert.Equal(ActorId.From("test/missing"), failure.ActorId);
+            Assert.False(failure.DefinitelyNotExecuted);
+            var downstream = Assert.IsType<ActorNotFoundException>(failure.InnerException);
+            Assert.True(downstream.DefinitelyNotExecuted);
+            Assert.Equal(downstream.Message, failure.Message);
+            Assert.Empty(remote.Invocations);
+            Assert.Equal(1, turns);
+        }
     }
 
     private static StartupActorInvoker CreateInvoker(
