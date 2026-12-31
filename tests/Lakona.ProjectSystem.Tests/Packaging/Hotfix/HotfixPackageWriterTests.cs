@@ -46,7 +46,7 @@ public sealed partial class HotfixPackageWriterTests
                 Assert.Equal("publish", arguments[0]);
                 var output = arguments[Array.IndexOf(arguments.ToArray(), "-o") + 1];
                 Directory.CreateDirectory(output);
-                await File.WriteAllTextAsync(Path.Combine(output, "Server.Hotfix.dll"), "hotfix", cancellationToken);
+                await File.WriteAllBytesAsync(Path.Combine(output, "Server.Hotfix.dll"), BuildIdentityTests.Compile("Server.Hotfix", "AgarDev"), cancellationToken);
                 return new DotNetCommandResult(0, "", "");
             });
 

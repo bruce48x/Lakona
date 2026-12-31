@@ -132,7 +132,7 @@ public sealed class HotfixDependencyPackagingTests
             async Task WriteProjectAsync(string name, string extra, string source)
             {
                 await File.WriteAllTextAsync(Path.Combine(root, name, name + ".csproj"),
-                    "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup>" + extra + "</Project>", cancellationToken);
+                    "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup><Import Project=\"../BuildTag.props\"/><ItemGroup><AssemblyMetadata Include=\"LakonaBuildTag\" Value=\"$(LakonaBuildTag)\" /></ItemGroup>" + extra + "</Project>", cancellationToken);
                 await File.WriteAllTextAsync(Path.Combine(root, name, "Code.cs"), source, cancellationToken);
             }
         }

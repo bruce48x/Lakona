@@ -28,7 +28,7 @@ public sealed class ServerPackageWriterTests
                     Assert.True(outputIndex >= 0);
                     var publishDirectory = arguments[outputIndex + 1];
                     Directory.CreateDirectory(publishDirectory);
-                    await File.WriteAllTextAsync(Path.Combine(publishDirectory, "Server.App.dll"), "server dll", cancellationToken);
+                    await File.WriteAllBytesAsync(Path.Combine(publishDirectory, "Server.App.dll"), BuildIdentityTests.Compile("Server.App", BuildTag), cancellationToken);
                     await File.WriteAllTextAsync(Path.Combine(publishDirectory, "appsettings.json"), "{}", cancellationToken);
                     await File.WriteAllTextAsync(Path.Combine(publishDirectory, "Server.App.runtimeconfig.json"), "{}", cancellationToken);
                     return new DotNetCommandResult(0, "", "");

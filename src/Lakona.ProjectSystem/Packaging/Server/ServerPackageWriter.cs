@@ -56,7 +56,7 @@ internal sealed class ServerPackageWriter : IServerPackageWriter
 
         var projectDirectory = Path.GetDirectoryName(projectPath)!;
         var entryAssembly = ReadAssemblyName(projectPath) + ".dll";
-        var buildTag = BuildTagReader.Read(projectPath);
+        var buildTag = BuildTagReader.Read(projectPath, options.ExpectedBuildTag);
 
         Directory.CreateDirectory(outputDirectory);
         var stagingRoot = Path.Combine(outputDirectory, ".staging", Guid.NewGuid().ToString("N"));
@@ -89,6 +89,7 @@ internal sealed class ServerPackageWriter : IServerPackageWriter
                     $"dotnet publish failed.{Environment.NewLine}{publishResult.StandardOutput}{Environment.NewLine}{publishResult.StandardError}");
             }
 
+            BuildTagReader.VerifyAssembly(Path.Combine(publishDirectory, entryAssembly), buildTag);
             var hotfixPackagePath = await hotfixPackageBuilder.PackAsync(
                 hotfixProjectPath,
                 hotfixPackageOutputDirectory,
@@ -98,6 +99,7 @@ internal sealed class ServerPackageWriter : IServerPackageWriter
                 options.RuntimeIdentifier,
                 cancellationToken).ConfigureAwait(false);
 
+            BuildTagReader.Read(projectPath, buildTag);
             return await WritePackageFromPublishedAppAsync(
                 new ServerPackageWriteRequest(
                     publishDirectory,
@@ -323,7 +325,7 @@ internal sealed class ServerPackageWriter : IServerPackageWriter
         return Path.Combine(outputDirectory, $"Server.Full-{buildTag}-{version}-{runtimeIdentifier}.zip");
     }
 
-    private static string ReadAssemblyName(string projectPath)
+    internal static string ReadAssemblyName(string projectPath)
     {
         var assemblyName = XDocument.Load(projectPath)
             .Descendants()

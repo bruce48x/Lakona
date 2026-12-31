@@ -26,7 +26,8 @@ internal sealed class HotfixPackageWriter
         CancellationToken cancellationToken = default,
         string? hostProjectPath = null,
         string? publishedHostDirectory = null,
-        string? runtimeIdentifier = null)
+        string? runtimeIdentifier = null,
+        string? expectedBuildTag = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
@@ -35,6 +36,7 @@ internal sealed class HotfixPackageWriter
 
         var fullProjectPath = Path.GetFullPath(projectPath);
         var project = LoadProject(fullProjectPath);
+        var buildTag = BuildTagReader.Read(fullProjectPath, expectedBuildTag);
         var workDirectory = Path.Combine(Path.GetFullPath(outputDirectory), ".staging", Guid.NewGuid().ToString("N"));
         var publishDirectory = Path.Combine(workDirectory, "hotfix");
         Directory.CreateDirectory(publishDirectory);
@@ -45,13 +47,20 @@ internal sealed class HotfixPackageWriter
                 publishedHostDirectory = Path.Combine(workDirectory, "host");
                 await PublishAsync(Path.GetFullPath(hostProjectPath), configuration, publishedHostDirectory, runtimeIdentifier, cancellationToken).ConfigureAwait(false);
             }
+            if (hostProjectPath != null && publishedHostDirectory != null)
+            {
+                var host = ServerPackageWriter.ReadAssemblyName(hostProjectPath) + ".dll";
+                BuildTagReader.VerifyAssembly(Path.Combine(publishedHostDirectory, host), buildTag);
+            }
             await PublishAsync(fullProjectPath, configuration, publishDirectory, runtimeIdentifier, cancellationToken).ConfigureAwait(false);
+            BuildTagReader.VerifyAssembly(Path.Combine(publishDirectory, project.AssemblyName + ".dll"), buildTag);
+            BuildTagReader.Read(fullProjectPath, buildTag);
             return await WritePackageAsync(
                 publishDirectory,
                 outputDirectory,
                 project.AssemblyName,
                 project.TargetFramework,
-                BuildTagReader.Read(fullProjectPath),
+                buildTag,
                 version,
                 DateTimeOffset.UtcNow,
                 cancellationToken,

@@ -6,4 +6,5 @@ internal sealed record ServerPackOptions(
     string OutputDirectory,
     string RuntimeIdentifier,
     string Configuration,
-    string Version);
+    string Version,
+    string? ExpectedBuildTag = null);

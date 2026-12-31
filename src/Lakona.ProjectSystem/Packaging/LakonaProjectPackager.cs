@@ -108,7 +108,8 @@ public sealed class LakonaProjectPackager : ILakonaProjectPackager
             Path.Combine("Server", "Hotfix", "Server.Hotfix.csproj"));
         RequireFile(appProject, "server project");
         RequireFile(hotfixProject, "hotfix project");
-        _ = BuildTagReader.Read(hotfixProject);
+        var buildTag = BuildTagReader.Read(hotfixProject);
+        BuildTagReader.Read(appProject, buildTag);
 
         var version = timeProvider.GetUtcNow().ToString("yyyyMMdd-HHmmss'Z'");
 
@@ -136,7 +137,7 @@ public sealed class LakonaProjectPackager : ILakonaProjectPackager
                         runtimeIdentifier,
                         request.Configuration,
                         version,
-                        request.DotNetExecutablePath),
+                        request.DotNetExecutablePath, buildTag),
                     cancellationToken);
                 break;
 
@@ -152,7 +153,7 @@ public sealed class LakonaProjectPackager : ILakonaProjectPackager
                             Path.Combine("Server", "Build")),
                         request.Configuration,
                         version,
-                        request.DotNetExecutablePath),
+                        request.DotNetExecutablePath, buildTag),
                     cancellationToken);
                 break;
 
@@ -220,7 +221,8 @@ internal sealed record LakonaServerPackagePlan(
     string RuntimeIdentifier,
     string Configuration,
     string Version,
-    string? DotNetExecutablePath);
+    string? DotNetExecutablePath,
+    string ExpectedBuildTag);
 
 internal sealed record LakonaHotfixPackagePlan(
     string ProjectPath,
@@ -228,7 +230,8 @@ internal sealed record LakonaHotfixPackagePlan(
     string OutputDirectory,
     string Configuration,
     string Version,
-    string? DotNetExecutablePath);
+    string? DotNetExecutablePath,
+    string ExpectedBuildTag);
 
 internal interface ILakonaPackageBackend
 {
@@ -256,7 +259,7 @@ internal sealed class LakonaPackageBackend(string toolVersion) : ILakonaPackageB
                 request.OutputDirectory,
                 request.RuntimeIdentifier,
                 request.Configuration,
-                request.Version),
+                request.Version, request.ExpectedBuildTag),
             cancellationToken);
     }
 
@@ -272,6 +275,6 @@ internal sealed class LakonaPackageBackend(string toolVersion) : ILakonaPackageB
             request.Configuration,
             request.Version,
             cancellationToken,
-            hostProjectPath: request.HostProjectPath);
+            hostProjectPath: request.HostProjectPath, expectedBuildTag: request.ExpectedBuildTag);
     }
 }
