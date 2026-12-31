@@ -1,3 +1,4 @@
+using Lakona.Game.Server.Observability;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging;
@@ -144,10 +145,10 @@ internal sealed class LakonaNodeLifecycle(
             catch (Exception exception)
             {
                 failures.Add(exception);
-                logger.LogError(
+                DiagnosticSink.Write(() => logger.LogError(
                     exception,
                     "Lakona node lifecycle participant {Participant} failed to stop.",
-                    participant.Name);
+                    participant.Name));
             }
         }
 

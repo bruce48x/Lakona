@@ -2,6 +2,7 @@ using System.Reflection;
 using Lakona.Game.Server.Health;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.BuildTag;
+using Lakona.Game.Server.Observability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -39,9 +40,9 @@ internal static class LakonaGameServerRunner
                 catch (Exception cleanupFailure)
                 {
                     startupFailure.Data["Lakona.StartupCleanupFailure"] = cleanupFailure;
-                    host.Services.GetService<ILoggerFactory>()?
+                    DiagnosticSink.Write(() => host.Services.GetService<ILoggerFactory>()?
                         .CreateLogger("Server.Startup")
-                        .LogError(cleanupFailure, "Cleanup after server startup failure failed.");
+                        .LogError(cleanupFailure, "Cleanup after server startup failure failed."));
                 }
 
                 throw;
@@ -94,19 +95,17 @@ internal static class LakonaGameServerRunner
         ArgumentNullException.ThrowIfNull(services);
         using var scope = services.CreateScope();
         var hotfix = scope.ServiceProvider.GetRequiredService<IHotfixManager>();
-        var logger = scope.ServiceProvider
-            .GetRequiredService<ILoggerFactory>()
-            .CreateLogger("Server.Hotfix");
         var result = await hotfix.ReloadAsync(cancellationToken).ConfigureAwait(false);
+        ILogger? GetLogger() => scope.ServiceProvider.GetService<ILoggerFactory>()?.CreateLogger("Server.Hotfix");
 
         if (result.Succeeded)
         {
-            logger.LogInformation(
+            DiagnosticSink.Write(() => GetLogger()?.LogInformation(
                 "Initial hotfix load succeeded from {HotfixPath} with {MethodCount} method(s). LakonaBuildTag={LakonaBuildTag}. Version={Version}.",
                 result.Current.SourcePath,
                 result.Current.Methods.Count,
                 HotfixBuildTag.Get(Assembly.GetEntryAssembly() ?? typeof(LakonaGameServerRunner).Assembly),
-                result.Current.Version);
+                result.Current.Version));
             return;
         }
 
@@ -115,7 +114,7 @@ internal static class LakonaGameServerRunner
             : " Diagnostics: " + string.Join("; ", result.Diagnostics);
         var message =
             $"Initial hotfix load failed for '{result.RequestedPath}': {result.ErrorMessage}{diagnostics}";
-        logger.LogError("{Message}", message);
+        DiagnosticSink.Write(() => GetLogger()?.LogError("{Message}", message));
         throw new InvalidOperationException(message);
     }
 

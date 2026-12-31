@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using Lakona.Game.Server.Hosting;
+using Lakona.Game.Server.Tests.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -274,6 +275,47 @@ public sealed class LakonaNodeLifecycleTests
             [
                 "start:components", "start:membership", "start:membership-stopping",
                 "stop:membership-stopping", "stop:membership", "stop:components"
+            ],
+            events);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failing_error_logger_cannot_interrupt_reverse_cleanup_or_change_the_primary_error(
+        bool rollback)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var events = new List<string>();
+        var logger = new ThrowingLogger<LakonaNodeLifecycle>(LogLevel.Error);
+        var startup = new InvalidOperationException("start failed");
+        var membership = new IOException("membership cleanup failed");
+        var components = new IOException("component cleanup failed");
+        var lifecycle = new LakonaNodeLifecycle(
+            [
+                Participant("components", LakonaNodeLifecycleStage.Hotfix, events, stopFailure: components),
+                Participant("rpc", LakonaNodeLifecycleStage.ClusterTransport, events),
+                Participant("membership", LakonaNodeLifecycleStage.Membership, events,
+                    startFailure: rollback ? startup : null, stopFailure: membership)
+            ],
+            logger,
+            Options.Create(new HostOptions()));
+
+        if (rollback)
+            Assert.Same(startup, await Record.ExceptionAsync(() => lifecycle.StartAsync(token)));
+        else
+        {
+            await lifecycle.StartAsync(token);
+            var error = await Assert.ThrowsAsync<AggregateException>(() => lifecycle.StopAsync(token));
+            Assert.Equal([membership, components], error.InnerExceptions);
+        }
+
+        await lifecycle.StopAsync(token);
+        Assert.Equal(2, logger.Attempts);
+        Assert.Equal(
+            [
+                "start:components", "start:rpc", "start:membership",
+                "stop:membership", "stop:rpc", "stop:components"
             ],
             events);
     }
