@@ -10,11 +10,13 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using System.Reflection;
 using Lakona.Game.Server.Hosting;
+using Lakona.Game.Server.Observability;
 
 namespace Lakona.Game.Server.Hotfix;
 
 public sealed class HotfixManager
     : IHotfixManager,
+      IHotfixVersionPublisher,
       IHotfixServiceProviderAccessor,
       IHotfixRuntimeAccessor,
       IDisposable,
@@ -132,32 +134,53 @@ public sealed class HotfixManager
         }
     }
 
-    public async ValueTask<HotfixReloadResult> ReloadAsync(CancellationToken cancellationToken = default)
+    public ValueTask<HotfixReloadResult> ReloadAsync(CancellationToken cancellationToken = default) =>
+        ReloadAsync(null, cancellationToken);
+
+    ValueTask<HotfixReloadResult> IHotfixVersionPublisher.ReloadVersionAsync(
+        HotfixVersionTransition transition, CancellationToken token) => ReloadAsync(transition, token);
+
+    private async ValueTask<HotfixReloadResult> ReloadAsync(
+        HotfixVersionTransition? transition, CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _stopping) != 0, this);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
+        ThrowIfStopping();
         await _reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _stopping) != 0, this);
-            var result = await LoadCoreAsync(_source, publish: true, cancellationToken).ConfigureAwait(false);
-            if (result.Succeeded)
-                result = NotifyReloaded(result);
-            LogReloadResult(result);
-            return result;
+            ThrowIfStopping();
+            if (transition is null)
+                return await ReloadCoreAsync(null, cancellationToken).ConfigureAwait(false);
+
+            var previous = Volatile.Read(ref _publication).Runtime;
+            return await transition.ExecuteAsync(
+                token => ReloadCoreAsync(transition.Version, token),
+                () => !ReferenceEquals(previous, Volatile.Read(ref _publication).Runtime),
+                cancellationToken).ConfigureAwait(false);
         }
-        finally
-        {
-            _reloadLock.Release();
-        }
+        finally { _reloadLock.Release(); }
+    }
+
+    private void ThrowIfStopping()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _stopping) != 0, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
+    }
+
+    private async ValueTask<HotfixReloadResult> ReloadCoreAsync(string? expectedVersion, CancellationToken token)
+    {
+        var result = await LoadCoreAsync(_source, publish: true, token, expectedVersion).ConfigureAwait(false);
+        if (result.Succeeded) result = NotifyReloaded(result);
+        DiagnosticSink.Write(() => LogReloadResult(result));
+        return result;
     }
 
     private async ValueTask<HotfixReloadResult> LoadCoreAsync(
         IHotfixAssemblySource source,
         bool publish,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? expectedVersion = null)
     {
+        HotfixRuntimeSnapshot? candidate = null;
         HotfixAssemblySourceResult? resolved = null;
         HotfixAssemblyLoadContext? pendingContext = null;
         IServiceProvider? hotfixProvider = null;
@@ -186,6 +209,8 @@ public sealed class HotfixManager
             resolved = initial?.Source ?? await source.ResolveAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
 
+            if (expectedVersion is not null && !StringComparer.Ordinal.Equals(expectedVersion, resolved.Version))
+                throw new InvalidOperationException($"Hotfix source resolved '{resolved.Version}' during activation of '{expectedVersion}'.");
             if (initial is null && !File.Exists(resolved.AssemblyPath))
             {
                 throw new FileNotFoundException("Hotfix assembly was not found.", resolved.AssemblyPath);
@@ -249,7 +274,7 @@ public sealed class HotfixManager
                 return new HotfixReloadResult(status, snapshot.WithReloadStatus(status), resolved.Version, resolved.AssemblyPath, dependencyWarnings);
             }
 
-            var runtimeSnapshot = new HotfixRuntimeSnapshot(
+            candidate = new HotfixRuntimeSnapshot(
                 new HotfixServiceInvoker(table),
                 hotfixProvider,
                 table,
@@ -267,12 +292,23 @@ public sealed class HotfixManager
             hotfixProvider = null;
             pendingContext = null;
             return await PublishCandidateAsync(
-                runtimeSnapshot,
+                candidate,
                 snapshot,
                 cancellationToken,
                 resolved.Version,
                 resolved.AssemblyPath,
                 dependencyWarnings).ConfigureAwait(false);
+        }
+        catch (Exception error) when (candidate is not null && ReferenceEquals(candidate, Volatile.Read(ref _publication).Runtime))
+        {
+            // A visible runtime is authoritative even if a subsequent observer
+            // or cleanup step fails. It must never enter the rejection path.
+            var published = Volatile.Read(ref _publication);
+            var warning = published.Snapshot.WithReloadStatus(HotfixReloadStatus.SucceededWithWarnings);
+            Volatile.Write(ref _publication, published.WithSnapshot(warning));
+            return new HotfixReloadResult(HotfixReloadStatus.SucceededWithWarnings, warning,
+                resolved?.Version, resolved?.AssemblyPath,
+                [.. dependencyWarnings, $"Hotfix post-publication cleanup failed: {error.GetType().Name}: {error.Message}"]);
         }
         catch (OperationCanceledException cancellationException)
         {

@@ -3,6 +3,8 @@ using System.Text.Json;
 using Lakona.Game.Server.Hotfix.Abstractions;
 using Lakona.Game.Server.Hotfix.Loading;
 using Lakona.Game.Server.HotfixAdmin;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
@@ -267,6 +269,100 @@ public sealed class HotfixActivationRetryTests
     }
 
     [Fact]
+    public async Task RejectingAnActivationRestoresPointersBeforeADirectReloadCanReadTheSource()
+    {
+        var participant = new BlockingPublicationParticipant();
+        await using var fixture = await Fixture.CreateAsync(participant);
+        var publisher = (IHotfixVersionPublisher)fixture.Runtime;
+        var restoring = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wait = TimeSpan.FromSeconds(5);
+        var entered = participant.BlockNextActivation();
+        var transition = new HotfixVersionTransition("v2",
+            token => fixture.Store.WritePointerAsync("current.txt", "v2", token),
+            async _ =>
+            {
+                restoring.TrySetResult();
+                await release.Task.WaitAsync(wait, Token);
+                await fixture.Store.WritePointerAsync("current.txt", "v1", Token);
+            });
+        var activation = publisher.ReloadVersionAsync(transition, Token).AsTask();
+        Task<HotfixReloadResult> pending;
+        try
+        {
+            await entered.WaitAsync(wait, Token);
+            participant.RejectActivation();
+            await restoring.Task.WaitAsync(wait, Token);
+            pending = fixture.Runtime.ReloadAsync(Token).AsTask();
+            Assert.False(pending.IsCompleted);
+            Assert.Equal("v2", await fixture.Store.ReadPointerAsync("current.txt", Token));
+        }
+        finally
+        {
+            participant.ReleaseActivation();
+            release.TrySetResult();
+        }
+
+        Assert.Equal(HotfixReloadStatus.Failed, (await activation.WaitAsync(wait, Token)).Status);
+        var result = await pending.WaitAsync(wait, Token);
+        Assert.True(result.Succeeded);
+        Assert.Equal("v1", result.RequestedVersion);
+        await fixture.AssertStateAsync("v1", null, "v1");
+    }
+
+    [Fact]
+    public async Task AChangedSourceCannotPublishADifferentVersionUnderTheApprovedTarget()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var generation = fixture.Runtime.Current.DispatchTableVersion;
+        var restores = 0;
+        var transition = new HotfixVersionTransition("v2", _ => Task.CompletedTask,
+            _ => { restores++; return Task.CompletedTask; });
+        var result = await ((IHotfixVersionPublisher)fixture.Runtime).ReloadVersionAsync(transition, Token);
+        Assert.False(result.Succeeded);
+        Assert.Contains("resolved 'v1'", result.ErrorMessage);
+        Assert.Equal(generation, fixture.Runtime.Current.DispatchTableVersion);
+        Assert.Equal(1, restores);
+        await fixture.AssertStateAsync("v1", null, "v1");
+    }
+
+    [Fact]
+    public async Task FinalLogFailureCannotUndoActivationSameVersionReloadOrRollback()
+    {
+        var logger = new ThrowingHotfixLogger();
+        await using var services = new ServiceCollection().AddLogging(b => b.AddProvider(logger)).BuildServiceProvider();
+        await using var fixture = await Fixture.CreateWithServicesAsync(services);
+        var admin = fixture.BuiltInAdmin;
+        var initial = fixture.Runtime.Current.DispatchTableVersion;
+        var notifications = 0;
+        fixture.Runtime.Reloaded += (_, _) => notifications++;
+        logger.ShouldFail = message => message.Contains("Hotfix reload succeeded", StringComparison.Ordinal);
+
+        var activated = await admin.ActivateAsync(new("v2", "v1", null), Token);
+        Assert.True(activated.DispatchTableVersion > initial);
+        Assert.Equal("Succeeded", activated.LastReloadStatus);
+        await fixture.AssertStateAsync("v2", "v1", "v2");
+        var retry = await admin.ActivateAsync(new("v2", "v2", null), Token);
+        Assert.Equal(activated.DispatchTableVersion, retry.DispatchTableVersion);
+        var reloaded = await admin.ReloadAsync(Token);
+        Assert.True(reloaded.DispatchTableVersion > activated.DispatchTableVersion);
+        await fixture.AssertStateAsync("v2", "v1", "v2");
+        Assert.Equal(2, logger.Failures);
+        Assert.Equal(2, notifications);
+
+        await admin.RollbackAsync(Token);
+        Assert.Equal(3, logger.Failures);
+        Assert.Equal(3, notifications);
+        await fixture.AssertStateAsync("v1", "v2", "v1");
+        await fixture.Runtime.DisposeAsync();
+        await using var restarted = new HotfixManager(
+            new VersionPointerHotfixAssemblySource(fixture.Root, "current.txt", "Server.Hotfix.dll"));
+        var restored = await restarted.ReloadAsync(Token);
+        Assert.True(restored.Succeeded);
+        Assert.Equal("v1", restored.Current.Version);
+    }
+
+    [Fact]
     public async Task FaultAfterPublicationKeepsCommittedPointer()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -380,17 +476,25 @@ public sealed class HotfixActivationRetryTests
         public ControlledManager Manager { get; }
         public HotfixAdminController Admin { get; }
 
-        private Fixture(IHotfixRuntimePublicationParticipant[] participants)
+        public HotfixAdminController BuiltInAdmin { get; }
+
+        private Fixture(IServiceProvider? services, IHotfixRuntimePublicationParticipant[] participants)
         {
             Store = new(Root);
-            Runtime = new(new VersionPointerHotfixAssemblySource(Root, "current.txt", "Server.Hotfix.dll"), participants: participants);
+            Runtime = new(new VersionPointerHotfixAssemblySource(Root, "current.txt", "Server.Hotfix.dll"), rootServices: services, participants: participants);
             Manager = new(Runtime);
-            Admin = new(new HotfixAdminOptions { HotfixRoot = Root, BuildTag = "test" }, Store, Manager);
+            var options = new HotfixAdminOptions { HotfixRoot = Root, BuildTag = "test" };
+            Admin = new(options, Store, Manager);
+            BuiltInAdmin = new(options, Store, Runtime);
         }
 
-        public static async Task<Fixture> CreateAsync(params IHotfixRuntimePublicationParticipant[] participants)
+        public static Task<Fixture> CreateAsync(params IHotfixRuntimePublicationParticipant[] participants) =>
+            CreateWithServicesAsync(null, participants);
+
+        public static async Task<Fixture> CreateWithServicesAsync(
+            IServiceProvider? services, params IHotfixRuntimePublicationParticipant[] participants)
         {
-            var fixture = new Fixture(participants);
+            var fixture = new Fixture(services, participants);
             try
             {
                 await fixture.WriteVersionAsync("v1");

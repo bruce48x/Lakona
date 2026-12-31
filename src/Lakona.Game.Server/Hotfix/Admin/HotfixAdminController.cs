@@ -116,27 +116,29 @@ public sealed partial class HotfixAdminController
             throw ResultFailure(validation, "validation", version);
         }
 
-        var generation = _manager.Current.DispatchTableVersion;
         SetPhase("reload");
-        if (changesVersion)
-            await SwitchPointersAsync(version, oldCurrent, oldPrevious, cancellationToken).ConfigureAwait(false);
-        try
+        var transition = new HotfixVersionTransition(version,
+            token => changesVersion ? SwitchPointersAsync(version, oldCurrent, oldPrevious, token) : Task.CompletedTask,
+            error => changesVersion ? RestorePointersAsync(oldCurrent, oldPrevious, error) : Task.CompletedTask);
+        var result = _manager is IHotfixVersionPublisher publisher
+            ? await publisher.ReloadVersionAsync(transition, cancellationToken).ConfigureAwait(false)
+            : await ReloadCustomManagerAsync(transition, cancellationToken).ConfigureAwait(false);
+        if (!result.Succeeded)
+            throw ResultFailure(result, "reload", version);
+        return Array.AsReadOnly(validation.Diagnostics.Concat(result.Diagnostics).Distinct(StringComparer.Ordinal).ToArray());
+    }
+
+    private ValueTask<HotfixReloadResult> ReloadCustomManagerAsync(
+        HotfixVersionTransition transition, CancellationToken token)
+    {
+        // Legacy managers expose only Current. They must serialize their other
+        // writers and change the dispatch generation on every publication.
+        var generation = _manager.Current.DispatchTableVersion;
+        return transition.ExecuteAsync(_manager.ReloadAsync, () =>
         {
-            var result = await _manager.ReloadAsync(cancellationToken).ConfigureAwait(false);
-            if (!result.Succeeded)
-            {
-                throw ResultFailure(result, "reload", version);
-            }
-            return Array.AsReadOnly(validation.Diagnostics.Concat(result.Diagnostics).Distinct(StringComparer.Ordinal).ToArray());
-        }
-        catch (Exception failure)
-        {
-            var observed = _manager.Current;
-            var published = observed.DispatchTableVersion != generation && observed.Version == version;
-            if (changesVersion && !published)
-                await RestorePointersAsync(oldCurrent, oldPrevious, failure).ConfigureAwait(false);
-            throw;
-        }
+            var current = _manager.Current;
+            return current.DispatchTableVersion != generation && current.Version == transition.Version;
+        }, token);
     }
 
     internal HotfixAdminException InvalidRequest() => Failure("HOTFIX_INVALID_REQUEST", "request", null,

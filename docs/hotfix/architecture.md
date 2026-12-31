@@ -70,6 +70,15 @@ loading, validation within reload, preparation or activation. A failure updates
 clears both. Standalone validation and a clean cancellation leave this record
 unchanged. The local admin operation result is tracked separately.
 
+For version-backed activation, the built-in manager serializes the pointer
+switch, source resolution, publication and any pointer restoration with direct
+reloads. It checks that the resolved version matches the target and uses
+runtime identity to recognize publication, including same-version reloads.
+A failed final log cannot alter that outcome. A custom `IHotfixManager`
+opting into version activation must serialize its other writers and advance
+`DispatchTableVersion` at every publication, including same-version reloads.
+The controller uses that generation and the target version for custom managers.
+
 After a candidate becomes current, participant commit and disposal are
 post-publication cleanup and cannot safely roll back the visible generation.
 If that cleanup fails, the reload result and current snapshot report
