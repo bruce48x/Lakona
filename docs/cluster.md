@@ -642,6 +642,10 @@ draining responses already received, and transport cleanup follows
 finishes so shutdown also cancels and joins clients still draining.
 Shutdown closes admission before invoking any callbacks. All synchronous
 and asynchronous disposers share one completion and its final outcome.
+Cancellation and disposal begin for all owned clients before shutdown waits.
+Failures from cancellation, connected clients and final disposal are reported
+after cleanup, in that order. A failed connection attempt reports its own
+startup and cleanup errors to its waiters.
 
 Warm cache hits reuse their existing entry without constructing a candidate,
 connection delegate, or lazy connection task. Entry creation happens only on a

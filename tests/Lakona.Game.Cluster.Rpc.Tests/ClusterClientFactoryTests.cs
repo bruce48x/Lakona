@@ -571,11 +571,80 @@ public sealed class ClusterClientFactoryTests
         Assert.Equal(1, connection.DisposeCount);
     }
 
-    [Fact]
-    public async Task Factory_disposal_cancels_and_joins_evicted_clients_still_draining_responses()
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Shutdown_observes_all_failures_and_joins_every_owned_client(
+        bool failCancellation, bool failDisposal)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var transports = new RecordingTransportFactory();
+        var factory = new ClusterClientFactory(CreateChannel(transports),
+            new ClusterClientFactoryOptions { ConnectTimeout = null });
+        const string incarnation = "bbbbbbbb-0000-0000-0000-000000000001";
+        await factory.GetClientAsync(CreateTarget("tcp://127.0.0.1:20010", incarnation), ct);
+        await factory.GetClientAsync(CreateTarget("tcp://127.0.0.1:20011", incarnation), ct);
+        var blocked = transports.Transports[0];
+        var other = transports.Transports[1];
+        var cancelError = new IOException("cancel");
+        var disposeError = new IOException("dispose");
+        blocked.DisposeRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (failDisposal) other.DisposeError = disposeError;
+        Task? reentrant = null;
+        transports.Connector = token => WaitForShutdownAsync(token, () =>
+        {
+            reentrant = factory.DisposeAsync().AsTask();
+            if (failCancellation) throw cancelError;
+        });
+
+        var connecting = factory.GetClientAsync(CreateTarget("tcp://127.0.0.1:20012", incarnation), ct).AsTask();
+        var close = factory.DisposeAsync().AsTask();
+        try
+        {
+            await blocked.Disposing.Task.WaitAsync(Deadline, ct);
+            await other.Disposed.Task.WaitAsync(Deadline, ct);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connecting.WaitAsync(Deadline, ct));
+            Assert.Same(close, reentrant);
+            Assert.False(close.IsCompleted);
+            Assert.Same(close, factory.DisposeAsync().AsTask());
+        }
+        finally { blocked.DisposeRelease.TrySetResult(); }
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => close.WaitAsync(Deadline, ct));
+        var errors = new AggregateException(error).Flatten().InnerExceptions;
+        Assert.Equal((failCancellation ? 1 : 0) + (failDisposal ? 1 : 0), errors.Count);
+        if (failCancellation) Assert.Contains(cancelError, errors);
+        if (failDisposal) Assert.Contains(disposeError, errors);
+        if (failCancellation && failDisposal)
+            Assert.Same(disposeError, Assert.IsType<AggregateException>(error).InnerExceptions[1]);
+        Assert.Same(close, factory.DisposeAsync().AsTask());
+        Assert.Same(error, Assert.ThrowsAny<Exception>(factory.Dispose));
+        Assert.All(transports.Transports, connection =>
+        {
+            Assert.Equal(1, connection.DisposeCount);
+            Assert.False(connection.IsConnected);
+        });
+    }
+
+    private static async ValueTask<ITransport> WaitForShutdownAsync(CancellationToken token, Action onCancelled)
+    {
+        var pending = new TaskCompletionSource<ITransport>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = token.Register(() =>
+        {
+            try { onCancelled(); }
+            finally { pending.TrySetCanceled(token); }
+        });
+        return await pending.Task;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Factory_disposal_cancels_and_joins_evicted_clients_still_draining_responses(bool failCancel)
     {
         var transportFactory = new RecordingTransportFactory();
-        await using var factory = new ClusterClientFactory(CreateChannel(transportFactory));
+        var factory = new ClusterClientFactory(CreateChannel(transportFactory));
         var target = CreateTarget("tcp://127.0.0.1:20010", "bbbbbbbb-0000-0000-0000-000000000001");
         var context = new PausedContext();
         var first = Assert.IsType<RpcClientRuntime>(await GetClientWithContext(factory, target, context));
@@ -593,6 +662,15 @@ public sealed class ClusterClientFactoryTests
         await stopped.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         await factory.GetClientAsync(target, TestContext.Current.CancellationToken);
 
+        var ct = TestContext.Current.CancellationToken;
+        var failure = new IOException("cancel during drain");
+        Task? connecting = null;
+        if (failCancel)
+        {
+            transportFactory.Connector = token => WaitForShutdownAsync(token, () => throw failure);
+            connecting = factory.GetClientAsync(CreateTarget("tcp://127.0.0.1:20011",
+                "bbbbbbbb-0000-0000-0000-000000000001"), ct).AsTask();
+        }
         var disposal = factory.DisposeAsync().AsTask();
         try
         {
@@ -603,8 +681,15 @@ public sealed class ClusterClientFactoryTests
         finally
         {
             transport.DisposeRelease.TrySetResult();
-            await disposal.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         }
+
+        if (connecting is not null)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connecting.WaitAsync(Deadline, ct));
+            var error = await Assert.ThrowsAsync<AggregateException>(() => disposal.WaitAsync(Deadline, ct));
+            Assert.Same(failure, Assert.Single(error.Flatten().InnerExceptions));
+        }
+        else await disposal.WaitAsync(Deadline, ct);
 
         Assert.All(transportFactory.Transports, item => Assert.True(item.Disposed.Task.IsCompleted));
         Assert.All(transportFactory.Transports, item => Assert.Equal(1, item.DisposeCount));
@@ -648,6 +733,7 @@ public sealed class ClusterClientFactoryTests
 
         public List<IdleTransport> Transports { get; } = new();
         public Action<IdleTransport>? Configure { get; init; }
+        public Func<CancellationToken, ValueTask<ITransport>>? Connector { get; set; }
 
         public ValueTask<ITransport> ConnectAsync(
             ClusterEndpoint endpoint,
@@ -655,6 +741,7 @@ public sealed class ClusterClientFactoryTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Calls.Add(endpoint);
+            if (Connector is not null) return Connector(cancellationToken);
             var transport = new IdleTransport();
             Configure?.Invoke(transport);
             Transports.Add(transport);

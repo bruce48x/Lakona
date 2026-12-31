@@ -147,7 +147,7 @@ namespace Lakona.Game.Cluster.Rpc
                 runtime.Disconnected += reason =>
                 {
                     RemoveCached(key, entry);
-                    _ = DisposeRuntimeAsync(entry, runtime);
+                    _ = DisposeDisconnectedAsync(entry, runtime);
                 };
                 await runtime.StartAsync(effectiveToken).ConfigureAwait(false);
                 ObjectDisposedException.ThrowIf(_disposal is not null, this);
@@ -184,19 +184,38 @@ namespace Lakona.Game.Cluster.Rpc
 
         private async Task CompleteDisposalAsync(ClientEntry[] clients, TaskCompletionSource completion)
         {
+            var failures = new List<Exception>();
             try
             {
-                _shutdown.Cancel();
-                foreach (var client in clients)
-                {
-                    await DisposeWhenReadyAsync(client).ConfigureAwait(false);
-                }
-                _shutdown.Dispose();
-                completion.TrySetResult();
+                // Initiate every cleanup before waiting. A blocked connector or a
+                // pending response drain must not delay cancellation of other clients.
+                Task cancellation;
+                try { cancellation = _shutdown.CancelAsync(); }
+                catch (Exception error) { cancellation = Task.FromException(error); }
+                var cleanups = new Task[clients.Length];
+                for (var i = 0; i < clients.Length; i++)
+                    cleanups[i] = DisposeWhenReadyAsync(clients[i]);
+
+                await ObserveAsync(cancellation).ConfigureAwait(false);
+                foreach (var cleanup in cleanups)
+                    await ObserveAsync(cleanup).ConfigureAwait(false);
             }
-            catch (Exception error)
+            catch (Exception error) { failures.Add(error); }
+            finally
             {
-                completion.TrySetException(error);
+                try { _shutdown.Dispose(); }
+                catch (Exception error) { failures.Add(error); }
+            }
+
+            if (failures.Count == 0) completion.TrySetResult();
+            else completion.TrySetException(failures.Count == 1
+                ? failures[0]
+                : new AggregateException("Cluster client shutdown failed.", failures));
+
+            async Task ObserveAsync(Task operation)
+            {
+                try { await operation.ConfigureAwait(false); }
+                catch (Exception error) { failures.Add(error); }
             }
         }
 
@@ -211,14 +230,21 @@ namespace Lakona.Game.Cluster.Rpc
                 .Remove(new KeyValuePair<ClientKey, ClientEntry>(key, entry));
         }
 
-        private async Task DisposeRuntimeAsync(ClientEntry entry, RpcClientRuntime runtime)
+        private async Task DisposeDisconnectedAsync(ClientEntry entry, RpcClientRuntime runtime)
         {
             try
             {
                 await runtime.DisposeAsync().ConfigureAwait(false);
             }
-            catch
+            catch (Exception error)
             {
+                // An independent disconnect may finish before shutdown takes a snapshot.
+                try
+                {
+                    _loggerFactory?.CreateLogger<ClusterClientFactory>()
+                        .LogError(error, "Disconnected cluster client cleanup failed.");
+                }
+                catch (Exception) { }
             }
             finally
             {
@@ -230,11 +256,14 @@ namespace Lakona.Game.Cluster.Rpc
         {
             try
             {
-                var runtime = await entry.RuntimeTask.ConfigureAwait(false);
-                await DisposeRuntimeAsync(entry, runtime).ConfigureAwait(false);
-            }
-            catch
-            {
+                RpcClientRuntime runtime;
+                try { runtime = await entry.RuntimeTask.ConfigureAwait(false); }
+                catch (Exception)
+                {
+                    // Startup already cleaned its owner and reports the connection error to its waiters.
+                    return;
+                }
+                await runtime.DisposeAsync().ConfigureAwait(false);
             }
             finally
             {
