@@ -1198,6 +1198,15 @@ the queue registry. Existing drains own cleanup of their admitted work. Once
 work drains, both capacity and per-session queue entries are released, including
 after bursts of rejected notifications to different sessions.
 
+One worker owns a session queue until it retires that queue under the same
+lock used for admission. A failed delivery settles that publication and the
+worker continues with the next item. A failed worker closes its queue and
+fails any pending publications without retrying the in-flight operation.
+Both paths return the item and byte reservations. Concurrent shutdown
+callers wait for the same cleanup, including when a delivery cancellation
+callback fails. Logging and metric failures cannot change admission or
+delivery results.
+
 Every rejected notification increments
 `lakona.game.notification.backpressure` on the `Lakona.Game.Session` meter.
 Reason tags and their low-cardinality contract are defined in

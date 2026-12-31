@@ -1,17 +1,15 @@
 using Lakona.Game.Cluster.Rpc;
+using Lakona.Game.Server.Observability;
 using Lakona.Rpc.Server;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Lakona.Game.Server.Sessions;
 
 internal sealed class LocalClientNotificationCommandDispatcher
 {
     private readonly GameSessionCallbackResolver _callbacks;
-    private readonly ILogger _logger;
-    private readonly TimeProvider _timeProvider;
+    private readonly ClientNotificationDiagnostics _diagnostics;
     private readonly IGameSessionRegistry _sessions;
-    private long _nextFailureLogAt;
 
     internal LocalClientNotificationCommandDispatcher(
         GameSessionCallbackResolver callbacks,
@@ -19,8 +17,9 @@ internal sealed class LocalClientNotificationCommandDispatcher
         ILoggerFactory? loggerFactory = null,
         TimeProvider? timeProvider = null)
     {
-        _timeProvider = timeProvider ?? TimeProvider.System;
-        _logger = (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<LocalClientNotificationCommandDispatcher>();
+        ILogger? logger = null;
+        DiagnosticSink.Write(() => logger = loggerFactory?.CreateLogger<LocalClientNotificationCommandDispatcher>());
+        _diagnostics = new(logger, timeProvider);
         _callbacks = callbacks ?? throw new ArgumentNullException(nameof(callbacks));
         _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
     }
@@ -132,9 +131,8 @@ internal sealed class LocalClientNotificationCommandDispatcher
 
     private void RecordSendFailure(GameSessionKey session, int serviceId, int methodId, Exception exception)
     {
-        ClientNotificationDiagnostics.SendFailures.Add(1);
-        ClientNotificationDiagnostics.LogFailure(_logger, _timeProvider, ref _nextFailureLogAt,
-            "send", session, exception, serviceId, methodId);
+        ClientNotificationDiagnostics.RecordSendFailure();
+        _diagnostics.LogFailure("send", session, exception, serviceId, methodId);
     }
 
     private static GameSessionKey ToSessionKey(ClientNotificationCommand command) =>

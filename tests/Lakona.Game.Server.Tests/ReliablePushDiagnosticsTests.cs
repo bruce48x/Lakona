@@ -13,7 +13,7 @@ using Xunit;
 namespace Lakona.Game.Server.Tests;
 
 [Collection(GameSessionPopulationMetricsCollectionNames.Diagnostics)]
-public sealed class ReliablePushDiagnosticsTests
+public sealed partial class ReliablePushDiagnosticsTests
 {
     [Theory]
     [InlineData(false)]
@@ -336,6 +336,7 @@ public sealed class ReliablePushDiagnosticsTests
     private sealed class Evidence : ILoggerFactory
     {
         private readonly MeterListener listener = new();
+        public bool FailOnWrite { get; init; }
         public ConcurrentQueue<Dictionary<string, object?>> Logs { get; } = new();
         public ConcurrentQueue<(string Category, string Message, Exception? Exception, Dictionary<string, object?> Fields)> Entries { get; } = new();
         public ConcurrentQueue<(string Name, long Value, KeyValuePair<string, object?>[] Tags)> Measurements { get; } = new();
@@ -347,7 +348,10 @@ public sealed class ReliablePushDiagnosticsTests
                     current.EnableMeasurementEvents(instrument);
             };
             listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
-                Measurements.Enqueue((instrument.Name, value, tags.ToArray())));
+            {
+                Measurements.Enqueue((instrument.Name, value, tags.ToArray()));
+                if (FailOnWrite) throw new IOException("listener unavailable");
+            });
             listener.Start();
         }
         public ILogger CreateLogger(string categoryName) => new CategoryLogger(this, categoryName);
@@ -363,6 +367,7 @@ public sealed class ReliablePushDiagnosticsTests
                 var fields = ((IEnumerable<KeyValuePair<string, object?>>)state!).ToDictionary();
                 owner.Logs.Enqueue(fields);
                 owner.Entries.Enqueue((category, formatter(state, exception), exception, fields));
+                if (owner.FailOnWrite) throw new IOException("log provider unavailable");
             }
         }
         public void Dispose() => listener.Dispose();
