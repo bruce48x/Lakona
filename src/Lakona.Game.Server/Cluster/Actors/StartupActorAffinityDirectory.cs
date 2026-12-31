@@ -53,7 +53,7 @@ internal sealed class StartupActorAffinityDirectory(
         var owner = StartupActorAffinityLayout.GetOwner(StartupActorAffinityLayout.GetShard(id), snapshot)
             ?? throw new StartupActorUnavailableException(typeof(IActor));
         StampAuthority(request, owner, snapshot.View);
-        if (owner.Node == localNode.NodeId) return await HandleAsync(method, request, ct).ConfigureAwait(false);
+        if (localNode.IsLocalTarget(owner)) return await HandleAsync(method, request, ct).ConfigureAwait(false);
         var member = snapshot.Members.Single(value => value.Reference == owner);
         var client = await clients.GetClientAsync(new RouteLocation(new RouteKey("startup-affinity"), owner, snapshot.View, member.ClusterEndpoint), ct).ConfigureAwait(false);
         return await client.CallAsync(method, request, ct).ConfigureAwait(false);
@@ -62,6 +62,7 @@ internal sealed class StartupActorAffinityDirectory(
     internal async ValueTask<AffinityReply> HandleAsync(RpcMethod<AffinityRequest, AffinityReply> method, AffinityRequest request, CancellationToken ct)
     {
         var snapshot = membership.Current;
+        var receiver = localNode.RequireMember(snapshot);
         var id = ActorId.From(request.Id);
         var shardId = request.Shard >= 0 ? request.Shard : StartupActorAffinityLayout.GetShard(id);
         if ((uint)shardId >= StartupActorAffinityLayout.ShardCount)
@@ -75,8 +76,7 @@ internal sealed class StartupActorAffinityDirectory(
             return Reply(shards[shardId].HandoffSnapshot(authority, new MembershipViewId(request.View)));
         if (method.MethodId == CatalogLookupId || method.MethodId == RetainId)
         {
-            if (method.MethodId == RetainId && Target(request) != snapshot.Members
-                    .SingleOrDefault(member => member.Reference.Node == localNode.NodeId)?.Reference)
+            if (method.MethodId == RetainId && Target(request) != receiver)
                 throw new ActorDirectoryUnavailableException("Startup affinity catalog retain reached the wrong exact replica.");
             var replica = catalog[shardId];
             if (method.MethodId == CatalogLookupId)
@@ -88,7 +88,7 @@ internal sealed class StartupActorAffinityDirectory(
             var retained = replica.FencedBind(authority, new MembershipViewId(request.View), id, Target(request), Math.Max(1, request.Generation));
             return Reply(retained, true);
         }
-        if (owner?.Node != localNode.NodeId) return new AffinityReply();
+        if (owner != receiver) return new AffinityReply();
         await EnsureOwnerShardAsync(shardId, owner, snapshot, ct).ConfigureAwait(false);
         if (method.MethodId == LookupId)
         {
@@ -191,7 +191,7 @@ internal sealed class StartupActorAffinityDirectory(
         CancellationToken cancellationToken)
     {
         if (member.Reference == authority) return [];
-        if (member.Reference.Node == localNode.NodeId)
+        if (localNode.IsLocalTarget(member.Reference))
             return shards[shardId].HandoffSnapshot(authority, snapshot.View);
         var client = await clients.GetClientAsync(
             new RouteLocation(new RouteKey("startup-affinity-owner"), member.Reference, snapshot.View, member.ClusterEndpoint),
@@ -210,7 +210,7 @@ internal sealed class StartupActorAffinityDirectory(
         ClusterMembershipSnapshot snapshot,
         CancellationToken cancellationToken)
     {
-        if (member.Reference.Node == localNode.NodeId)
+        if (localNode.IsLocalTarget(member.Reference))
         {
             var local = catalog[shardId];
             return local.FenceAndSnapshot(authority, snapshot.View);
@@ -227,7 +227,7 @@ internal sealed class StartupActorAffinityDirectory(
 
     private async ValueTask<StartupActorAffinityRecord> RetainAsync(ActorId id, NodeReference target, long generation, ClusterMembershipSnapshot snapshot, CancellationToken ct)
     {
-        if (target.Node == localNode.NodeId)
+        if (localNode.IsLocalTarget(target))
         {
             var localAuthority = StartupActorAffinityLayout.GetOwner(StartupActorAffinityLayout.GetShard(id), snapshot)
                 ?? throw new ActorDirectoryUnavailableException("Startup affinity has no Ready owner.");

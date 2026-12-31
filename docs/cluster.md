@@ -72,6 +72,12 @@ flowchart TB
 | `ActorActivationId` | An Actor is recreated | Rejects traffic for an older in-memory Actor instance. |
 | Time to live (TTL) | Every call | Bounds the call without comparing clocks from different machines. |
 
+Only a confirmed local join establishes this process's `NodeReference`.
+The first Directory view, Startup Actor affinity operations, and local
+Startup Actor dispatch all check that identity. A missing or conflicting
+incarnation cannot claim the local slot by name. Standalone Actor hosting
+requires no cluster join.
+
 A routed request carries the exact target `NodeReference`, Actor activation
 id, membership view, and remaining TTL. The sender converts its
 local deadline into a duration before serialization. The receiver starts a new

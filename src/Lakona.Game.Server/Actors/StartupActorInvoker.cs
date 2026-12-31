@@ -26,7 +26,7 @@ internal sealed class StartupActorInvoker(
             var selection = await SelectAsync<TActor, TKey>(key, actorName, excluded, cancellationToken).ConfigureAwait(false);
             var target = selection.Target;
             remainingAttempts ??= selection.CandidateCount;
-            if (target.Node == localNode.NodeId)
+            if (IsLocal(target))
             {
                 try { await invokeLocal(target.ActorId, request, cancellationToken).ConfigureAwait(false); return; }
                 catch (ActorNotFoundException exception) when (exception.DefinitelyNotExecuted) { ExcludeOrThrow<TActor>(target, excluded, ref remainingAttempts); continue; }
@@ -49,7 +49,7 @@ internal sealed class StartupActorInvoker(
             var selection = await SelectAsync<TActor, TKey>(key, actorName, excluded, cancellationToken).ConfigureAwait(false);
             var target = selection.Target;
             remainingAttempts ??= selection.CandidateCount;
-            if (target.Node == localNode.NodeId)
+            if (IsLocal(target))
             {
                 try { return await invokeLocal(target.ActorId, request, cancellationToken).ConfigureAwait(false); }
                 catch (ActorNotFoundException exception) when (exception.DefinitelyNotExecuted) { ExcludeOrThrow<TActor>(target, excluded, ref remainingAttempts); continue; }
@@ -73,7 +73,7 @@ internal sealed class StartupActorInvoker(
             var selection = await SelectAsync<TActor, TKey>(key, actorName, excluded, cancellationToken).ConfigureAwait(false);
             var target = selection.Target;
             remainingAttempts ??= selection.CandidateCount;
-            if (target.Node == localNode.NodeId)
+            if (IsLocal(target))
             {
                 var result = await invokeLocal(target.ActorId, request, cancellationToken).ConfigureAwait(false);
                 if (result == ActorTellResult.Accepted) return;
@@ -86,6 +86,17 @@ internal sealed class StartupActorInvoker(
             if (remoteResult.RetrySafety == RemoteActorRetrySafety.DefinitelyNotExecuted) { LogExcluded<TActor>(target, remoteResult); ExcludeOrThrow<TActor>(target, excluded, ref remainingAttempts); continue; }
             RemoteActorCall.EnsureAccepted(remoteResult, target.ActorId, actorName, methodName, target.Node);
         }
+    }
+
+    private bool IsLocal(StartupActorTarget target)
+    {
+        if (target.Activation is { } replica)
+            return localNode.IsLocalTarget(replica.OwnerReference);
+        if (target.Node != localNode.NodeId) return false;
+
+        // Standalone Actor hosting has no membership or physical claim.
+        if (membership is not null) localNode.RequireMember(membership.Current);
+        return true;
     }
 
     private async ValueTask<(StartupActorTarget Target, int CandidateCount)> SelectAsync<TActor, TKey>(TKey key, string actorName, HashSet<NodeId> excluded, CancellationToken cancellationToken) where TActor : class, IActor

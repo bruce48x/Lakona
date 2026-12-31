@@ -16,6 +16,26 @@ public sealed class LocalActorNodeIdentity
 
     public NodeReference? Reference => Volatile.Read(ref reference);
 
+    // Membership supplies peers, never our identity. Only the successful
+    // local join can establish which incarnation runs in this process.
+    internal NodeReference RequireMember(ClusterMembershipSnapshot snapshot)
+    {
+        var local = Reference;
+        if (local is null || !snapshot.TryGetMember(local, out _))
+            throw new ActorDirectoryUnavailableException(
+                $"Membership has no confirmed local incarnation for '{NodeId.Value}'.");
+        return local;
+    }
+
+    internal bool IsLocalTarget(NodeReference target)
+    {
+        if (target.Node != NodeId) return false;
+        if (target != Reference)
+            throw new ActorDirectoryUnavailableException(
+                $"Target '{NodeId.Value}' does not match the observed local incarnation.");
+        return true;
+    }
+
     // Set only after the Membership Table has committed Stopping. The routing
     // snapshot deliberately omits Stopping members, so absence alone is no proof.
     internal NodeReference? StoppingReference => Volatile.Read(ref stoppingReference);

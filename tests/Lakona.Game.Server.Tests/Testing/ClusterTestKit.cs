@@ -1,7 +1,18 @@
 using Lakona.Game.Cluster;
+using Lakona.Game.Server.Actors;
 using Xunit;
 
 namespace Lakona.Game.Server.Tests.Testing;
+
+internal static class TestLocalIdentity
+{
+    public static LocalActorNodeIdentity Observed(NodeReference reference)
+    {
+        var identity = new LocalActorNodeIdentity(reference.Node);
+        identity.Observe(reference);
+        return identity;
+    }
+}
 
 internal sealed class TestClusterMembership(ClusterMembershipSnapshot current) : IClusterMembership
 {

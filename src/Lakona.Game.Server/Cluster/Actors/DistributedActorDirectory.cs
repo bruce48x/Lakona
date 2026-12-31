@@ -791,12 +791,9 @@ internal sealed class DistributedActorDirectory :
 
     private void EnsureLocalPartitions(ClusterMembershipSnapshot snapshot)
     {
-        var exact = snapshot.Members.SingleOrDefault(member => member.Reference.Node == localNode.NodeId)
-            ?.Reference;
         if (localReference is null)
         {
-            localReference = exact ?? throw new ActorDirectoryUnavailableException(
-                $"Local node '{localNode.NodeId.Value}' is absent from Membership.");
+            localReference = localNode.RequireMember(snapshot);
             partitions = Enumerable.Range(0, ActorDirectoryRing.DefaultPartitionsPerNode)
                 .Select(index => new ActorDirectoryPartition(
                     new ActorDirectoryPartitionId(localReference, index),
@@ -805,6 +802,10 @@ internal sealed class DistributedActorDirectory :
             return;
         }
 
+        // A confirmed stopping process leaves the routing view but still
+        // owns its draining partitions. A replacement cannot inherit them.
+        var exact = snapshot.Members.SingleOrDefault(member => member.Reference.Node == localNode.NodeId)
+            ?.Reference;
         if (exact is not null && exact != localReference)
             throw new ActorDirectoryUnavailableException(
                 $"Local node '{localNode.NodeId.Value}' was replaced by another process incarnation.");

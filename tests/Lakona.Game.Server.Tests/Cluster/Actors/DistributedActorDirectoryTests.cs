@@ -229,6 +229,31 @@ public sealed class DistributedActorDirectoryTests
             (await directoryA.ResolveAsync(actor, TestContext.Current.CancellationToken))!.ActivationId);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task First_directory_view_must_match_the_observed_local_incarnation(bool observed)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var previous = Reference("node-a", 1);
+        var replacement = Reference("node-a", 2);
+        var identity = new LocalActorNodeIdentity(previous.Node);
+        if (observed) identity.Observe(previous);
+        var membership = new MutableMembership(Snapshot(1, Active(replacement)));
+        using var directory = new DistributedActorDirectory(membership, new RejectingClientFactory(), identity);
+        var actor = ActorId.From("first-view");
+        var activation = ActorActivationId.New();
+        await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(
+            () => directory.AcquireAsync(actor, replacement, activation, token).AsTask());
+
+        // A rejected first view cannot pin partitions to the wrong process.
+        if (!observed) identity.Observe(previous);
+        membership.Current = Snapshot(2, Active(previous));
+        Assert.True((await directory.AcquireAsync(actor, previous, activation, token)).Acquired);
+        membership.Current = Snapshot(3, Active(replacement));
+        await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(() => directory.ResolveAsync(actor, token).AsTask());
+    }
+
     [Fact]
     public async Task Concurrent_registration_in_one_view_has_one_exact_winner()
     {
@@ -237,7 +262,7 @@ public sealed class DistributedActorDirectoryTests
         var directory = new DistributedActorDirectory(
             membership,
             new RejectingClientFactory(),
-            new LocalActorNodeIdentity(node.Node.Value));
+            TestLocalIdentity.Observed(node));
         var actor = ActorId.From("room/42");
         var first = ActorActivationId.New();
         var second = ActorActivationId.New();
@@ -1984,7 +2009,7 @@ public sealed class DistributedActorDirectoryTests
         IActorActivationSnapshotSource? registry = null) => new(
         membership,
         network,
-        new LocalActorNodeIdentity(local.Node.Value),
+        TestLocalIdentity.Observed(local),
         registry,
         new RefreshingMembership(membership, refreshed));
 

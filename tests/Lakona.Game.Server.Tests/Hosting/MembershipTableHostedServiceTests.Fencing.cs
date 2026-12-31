@@ -115,7 +115,7 @@ public sealed partial class MembershipTableHostedServiceTests
         var probes = services.GetRequiredService<MembershipProbeHandler>();
         var refresher = services.GetRequiredService<IClusterMembershipRefresher>();
         using var directory = new DistributedActorDirectory(services.GetRequiredService<IClusterMembership>(),
-            new NoRemoteClients(), new LocalActorNodeIdentity(previous.Local.Node), membershipRefresher: refresher);
+            new NoRemoteClients(), services.GetRequiredService<LocalActorNodeIdentity>(), membershipRefresher: refresher);
         await time.WaitForDelayAsync(TimeSpan.FromSeconds(120));
         var other = await NewManager(storage, "server-1").JoinAsync(token);
         var rows = await storage.ReadOrCreateAsync(token);

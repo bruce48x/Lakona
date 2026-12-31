@@ -102,7 +102,7 @@ public sealed partial class StartupActorInvokerTests
         var directory = new StartupActorAffinityDirectory(
             membership,
             new FixedClusterClientFactory(client),
-            new LocalActorNodeIdentity(local.Node));
+            TestLocalIdentity.Observed(local));
 
         await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(async () =>
             await directory.BindAsync(
@@ -224,7 +224,7 @@ public sealed partial class StartupActorInvokerTests
         var invoker = new StartupActorInvoker(
             new StubHotfixAccessor(snapshot),
             new ClusterCapabilityIndex(membership),
-            new LocalActorNodeIdentity("node-b"),
+            TestLocalIdentity.Observed(membership.Current.Members.Single(m => m.Reference.Node.Value == "node-b").Reference),
             new RecordingRemoteInvoker(),
             new RemoteActorOptions(),
             logger: null,
@@ -316,7 +316,8 @@ public sealed partial class StartupActorInvokerTests
         var directory = await RegisterReplicasAsync(membership.Current);
         var first = new StartupActorInvoker(
             new StubHotfixAccessor(hotfix), new ClusterCapabilityIndex(membership),
-            new LocalActorNodeIdentity("node-a"), new RecordingRemoteInvoker(), new RemoteActorOptions(),
+            TestLocalIdentity.Observed(membership.Current.Members.Single(m => m.Reference.Node.Value == "node-a").Reference),
+            new RecordingRemoteInvoker(), new RemoteActorOptions(),
             affinityDirectory: affinity, actorDirectory: directory, membership: membership);
 
         var firstResult = await first.CallAsync<TestActor, string, Request, string>(
@@ -360,7 +361,7 @@ public sealed partial class StartupActorInvokerTests
         var first = new StartupActorInvoker(
             new StubHotfixAccessor(snapshot),
             new ClusterCapabilityIndex(firstMembership),
-            new LocalActorNodeIdentity("node-a"),
+            TestLocalIdentity.Observed(Assert.Single(initial.Members).Reference),
             new RecordingRemoteInvoker(),
             new RemoteActorOptions(),
             affinityDirectory: affinity,
@@ -714,7 +715,9 @@ public sealed partial class StartupActorInvokerTests
         return new StartupActorInvoker(
             new StubHotfixAccessor(snapshot),
             new ClusterCapabilityIndex(membership),
-            new LocalActorNodeIdentity(new NodeId(localNode)),
+            members.SingleOrDefault(member => member.Reference.Node.Value == localNode) is { } local
+                ? TestLocalIdentity.Observed(local.Reference)
+                : new LocalActorNodeIdentity(new NodeId(localNode)),
             remote ?? new RecordingRemoteInvoker(),
             new RemoteActorOptions(),
             membership: membership);
