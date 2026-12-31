@@ -65,9 +65,25 @@ public sealed class PostgresMembershipTableTests : MembershipTableContractTests
         }
     }
 
+    [Fact]
+    public Task UpgradePreservesGenerationAfterCleanup() =>
+        VerifyGenerationUpgradeAsync(async ct =>
+        {
+            var isolated = new NpgsqlConnectionStringBuilder(connectionString!) { SearchPath = schemaName };
+            await using var connection = new NpgsqlConnection(isolated.ConnectionString);
+            await connection.OpenAsync(ct);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                DROP TABLE lakona_membership_generation;
+                COMMENT ON TABLE lakona_membership_cluster IS 'lakona-membership-schema:1';
+                """;
+            await command.ExecuteNonQueryAsync(ct);
+        }, ApplyMembershipSchemaAsync);
+
     [Theory]
     [InlineData("partial")]
     [InlineData("missing-index")]
+    [InlineData("missing-generation")]
     [InlineData("unknown-marker")]
     public async Task IncompatibleInstallationIsRejectedWithoutChangingStoredData(string fault)
     {
@@ -84,9 +100,12 @@ public sealed class PostgresMembershipTableTests : MembershipTableContractTests
             if (!partial)
             {
                 await table.AllocateGenerationAsync("Release1", ct);
-                command.CommandText = fault == "missing-index"
-                    ? "DROP INDEX ux_lakona_membership_live_node;"
-                    : "COMMENT ON TABLE lakona_membership_cluster IS 'unknown-format';";
+                command.CommandText = fault switch
+                {
+                    "missing-index" => "DROP INDEX ux_lakona_membership_live_node;",
+                    "missing-generation" => "DROP TABLE lakona_membership_generation;",
+                    _ => "COMMENT ON TABLE lakona_membership_cluster IS 'unknown-format';"
+                };
             }
             else
             {
@@ -166,21 +185,5 @@ public sealed class PostgresMembershipTableTests : MembershipTableContractTests
         await using var cleanup = NpgsqlDataSource.Create(connectionString);
         await using var command = cleanup.CreateCommand($"DROP SCHEMA \"{schemaName}\" CASCADE;");
         await command.ExecuteNonQueryAsync(CancellationToken.None);
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "CONTRIBUTING.md")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not find repository root from '{AppContext.BaseDirectory}'.");
     }
 }

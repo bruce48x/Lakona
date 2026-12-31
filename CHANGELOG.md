@@ -4,6 +4,12 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
+## 2027-01-01 — Cluster ownership across restarts
+
+**Key releases** include `Lakona.Game.Server 0.59.12`, `Lakona.Game.Clustering.Postgres 0.2.0`, `Lakona.Game.Clustering.MySql 0.2.0` and `Lakona.Game.Clustering.Redis 0.2.0`.
+
+- A displaced process stays fenced after all its diagnostic rows expire. Existing clusters require an [offline Membership storage upgrade](docs/cluster.md#moving-from-membership-schema-1-to-schema-2) before restarting.
+
 ## 2026-12-31 — Delivery, connection integrity and cluster ownership
 
 **Key releases** include `Lakona.Rpc.Transport.Tcp 0.11.52`, `Lakona.Game.Server 0.58.2`, `Lakona.Game.Web 0.3.2`, `Lakona.Tool 0.46.1` and `Lakona.Hub 0.21.2`.

@@ -171,6 +171,36 @@ public sealed class MembershipJoinRetryTests
         Assert.Equal(1, row.Generation);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task First_retry_after_a_newer_process_and_its_history_are_gone_is_terminal(bool lostReply)
+    {
+        var table = new FaultTable();
+        var (older, original) = CreateManager(table);
+        var interrupted = new IOException("Interrupted before confirmation.");
+        if (lostReply) table.AfterWrite = () => throw interrupted;
+        else table.BeforeRead = () => throw interrupted;
+        Assert.Same(interrupted, await Record.ExceptionAsync(() => older.JoinAsync(Token).AsTask()));
+        table.AfterWrite = null;
+        table.BeforeRead = null;
+        var (newer, _) = CreateManager(table.Inner);
+        await newer.JoinAsync(Token);
+        await newer.ActivateAsync(null, [], [], Token);
+        await newer.MarkStoppingAsync(Token);
+        await newer.MarkDeadAsync(Token);
+        Assert.Equal(lostReply ? 2 : 1, await table.Inner.CleanupDefunctAsync(DateTimeOffset.MaxValue, 10, Token));
+
+        var failure = await Assert.ThrowsAsync<ClusterMembershipFencedException>(() => older.JoinAsync(Token).AsTask());
+        Assert.Same(failure, await Record.ExceptionAsync(() => older.JoinAsync(Token).AsTask()));
+        Assert.Throws<InvalidOperationException>(() => original.Current);
+        Assert.Empty((await table.Inner.ReadOrCreateAsync(Token)).Entries);
+        Assert.Equal(1, table.Allocations);
+        var (fresh, _) = CreateManager(table.Inner);
+        await fresh.JoinAsync(Token);
+        Assert.Equal(3, Assert.Single((await table.Inner.ReadOrCreateAsync(Token)).Entries).Generation);
+    }
+
     [Fact]
     public async Task LateAllocationAfterCancellationCannotJoinOrAllocateAgain()
     {

@@ -8,8 +8,17 @@ public interface IMembershipTable
 
     ValueTask<MembershipTableSnapshot> ReadOrCreateAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// A successful join records the highest committed generation of this stable
+    /// node in this cluster incarnation, atomically with the row and view. Cleanup
+    /// of Dead rows must preserve that record. Ordinary CAS conflicts return false.
+    /// </summary>
+    /// <exception cref="ClusterMembershipFencedException">An otherwise eligible
+    /// insert would reuse or regress a previously committed generation.</exception>
     ValueTask<bool> TryInsertAsync(MembershipTableEntry entry, MembershipViewId expectedVersion, CancellationToken cancellationToken = default);
 
+    /// <summary>Replaces the exact live row and advances the same durable
+    /// per-node generation record as <see cref="TryInsertAsync"/> in one commit.</summary>
     ValueTask<bool> TryReplaceAsync(NodeReference previous, long expectedPreviousVersion, MembershipTableEntry replacement, MembershipViewId expectedVersion, CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -169,7 +169,16 @@ reconciled by reading the exact local row. Join completes only after confirming
 that row is still `Joining` with the allocated generation in the same cluster.
 A changed cluster, a local row that is Dead or otherwise invalid, a missing
 confirmed write, or a newer same-named incarnation fences the join. Fencing is
-terminal for that manager even if the evidence is subsequently cleaned up.
+terminal for that manager.
+
+A delayed process may never have seen the replacement. Each successful insert
+or replacement therefore also stores the highest committed generation for its
+stable `NodeId` in the same atomic operation as the member and view change.
+After all rows for that slot have been cleaned up, a join with an equal or
+lower generation is still fenced. A failed CAS or an unused allocation cannot
+raise that limit. Other node names are independent. Keep node names stable:
+the store retains one generation per distinct name for the lifetime of the
+cluster incarnation, regardless of the diagnostic retention period.
 
 ## Membership Table
 
@@ -187,13 +196,15 @@ dependency. Its deployment schema defines:
   exact BuildTag, and global version;
 - `lakona_membership_member` for member rows, descriptors, liveness time, and
   suspicion votes;
+- `lakona_membership_generation` for each stable node's highest committed
+  generation within the cluster incarnation;
 - a partial unique index preventing two live rows for one stable `NodeId`.
 
 The game-server process never creates or alters these objects. Before the first
 node starts, apply the package's single
 `database/postgresql/membership.sql` file with a deployment account. Stop all
 nodes using the schema before running it. The script installs into an empty
-Membership namespace or checks an existing installation in place. It runs in
+Membership namespace, upgrades schema 1 or checks schema 2 in place. It runs in
 one transaction under a PostgreSQL advisory lock.
 
 For example, after extracting the SQL from the
@@ -221,9 +232,12 @@ is:
 
 ```sql
 GRANT USAGE ON SCHEMA game_cluster TO lakona_runtime;
-GRANT SELECT, INSERT, UPDATE, DELETE
+GRANT SELECT, INSERT, UPDATE
     ON game_cluster.lakona_membership_cluster,
-       game_cluster.lakona_membership_member
+       game_cluster.lakona_membership_generation
+    TO lakona_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE
+    ON game_cluster.lakona_membership_member
     TO lakona_runtime;
 ```
 
@@ -243,12 +257,12 @@ incarnation.
 As with PostgreSQL, game servers do not create or alter MySQL tables. Stop the
 cluster and apply the package's single, repeatable
 `database/mysql/membership.sql` file with a deployment account that can create
-temporary tables. Use a dedicated connection and close it on error to release
-the deployment lock. MySQL commits table creation individually. The runtime
-account needs only `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on
-`lakona_membership_cluster` and `lakona_membership_member`; do not grant it DDL
-or database ownership. The Adapter verifies the schema marker and required
-columns before joining.
+temporary tables and alter the cluster table comment. Use a dedicated connection
+and close it on error to release the deployment lock. MySQL commits DDL
+individually. The runtime account needs `SELECT`, `INSERT` and `UPDATE` on all
+three Membership tables and `DELETE` on `lakona_membership_member` only.
+Keep DDL and database ownership with the deployment account. The Adapter
+verifies the schema marker and required columns before joining.
 
 Local development may apply the same SQL with a development database owner
 before starting game nodes. Business database schemas remain application-owned
@@ -257,8 +271,8 @@ never creates business tables.
 
 `Redis` is supplied by the optional `Lakona.Game.Clustering.Redis` package. It
 stores the complete Membership Table in one Redis hash and executes every CAS
-transition atomically with Lua. No schema deployment step or DDL permission is
-needed. The configured key must contain a Redis Cluster hash tag, such as the
+transition atomically with Lua. A new key starts at schema 2 automatically.
+The configured key must contain a Redis Cluster hash tag, such as the
 default `lakona:{membership}:table`, so every field remains in one slot.
 
 The Redis Membership Table owns its lazily created connection from the start
@@ -275,6 +289,26 @@ that key. Lakona deliberately does not set a TTL: deleting or evicting it while
 nodes are running creates a different cluster incarnation and fences the old
 nodes. Use a separate Redis deployment or an operationally isolated keyspace
 when application cache policy can evict data.
+
+#### Moving from Membership schema 1 to schema 2
+
+1. Stop **all** processes using this storage, including paused startup attempts.
+   Back up the complete schema or key. Older data can only reveal generations
+   for rows still present. A name whose history was already purged cannot be
+   reconstructed. Do not resume pre-upgrade processes or mix Adapter versions.
+2. For PostgreSQL or MySQL run the packaged `membership.sql` in the intended
+   schema or database and grant runtime access to the new generation table.
+   For Redis run the packaged script once against the exact existing key,
+   for example `redis-cli --eval database/redis/upgrade-membership-v1.lua 'lakona:{membership}:table'`.
+   A Redis result of 1 means upgraded and 0 means already current.
+3. These scripts preserve identity, BuildTag, allocation counter, view and
+   member rows. They record the highest retained generation per name. Reapplying
+   them after cleanup preserves the stored limits. On error keep nodes stopped
+   and inspect the original data and any partially committed MySQL DDL.
+4. Start fresh processes with the new server and matching Adapters. Older
+   Adapters cannot use schema 2. To roll back before restarting, restore the
+   complete pre-upgrade backup while all writers remain stopped. Once new
+   writes have started, fix forward to retain the new ownership decisions.
 
 The Membership Table has no logical cluster or service namespace. One database,
 relational schema, or Redis Membership key belongs to one Lakona environment
@@ -310,7 +344,7 @@ write and ends startup without retrying. Once a slot is free, restart the reject
 process. Its allocated generation is not reused or rolled back. The existing
 snapshot size check remains a defensive invariant. Upgrade all joining processes
 to receive this admission check; direct writes through `IMembershipTable` must
-preserve the same invariant. No storage schema or provider API change is required.
+preserve the same invariant.
 
 Structural updates preserve the stored `IAmAliveTime`; only the heartbeat
 operation advances it after insertion. `TryUpdateAsync` additionally compares
@@ -322,9 +356,11 @@ expiry, while suspicion still uses the probe votes rather than heartbeat freshne
 Generation-based replacement remains a separate operation and preserves the old
 incarnation's heartbeat while fencing it.
 
-Custom `IMembershipTable` providers must implement these update semantics too.
-No interface signatures or database schema change; upgrade the server and its
-Membership adapter together to receive the fix on every writer.
+Custom `IMembershipTable` providers must implement these update semantics
+and the durable generation check. Return `false` on ordinary CAS conflicts.
+Throw `ClusterMembershipFencedException` if an otherwise eligible insert
+would reuse or regress a committed generation. The method signatures are
+unchanged. Upgrade the server and all writers together.
 
 `Dead` rows are retained for a bounded diagnostic period and then removed in
 small batches. Cleanup does not advance the Membership view because those rows

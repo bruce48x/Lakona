@@ -177,7 +177,7 @@ public abstract partial class MembershipTableContractTests
     {
         var initial = await table.ReadOrCreateAsync(ct);
         var first = Joining(initial.Cluster, "server-1", "11111111-1111-1111-1111-111111111111");
-        var restarted = Joining(initial.Cluster, "server-1", "22222222-2222-2222-2222-222222222222");
+        var restarted = Joining(initial.Cluster, "server-1", "22222222-2222-2222-2222-222222222222", generation: 2);
 
         Assert.True(await table.TryInsertAsync(first, initial.Version, ct));
         var afterInsert = await table.ReadOrCreateAsync(ct);
@@ -189,6 +189,53 @@ public abstract partial class MembershipTableContractTests
             ct));
         var afterDeath = await table.ReadOrCreateAsync(ct);
         Assert.True(await table.TryInsertAsync(restarted, afterDeath.Version, ct));
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Committed_generation_survives_removal_of_all_dead_rows(bool replace) => RunAsync(async (table, ct) =>
+    {
+        var initial = await table.ReadOrCreateAsync(ct);
+        // Adjacent integers above the exact range of a Lua double must still compare correctly.
+        const long high = (1L << 53) + 1;
+        const string name = "node-ä";
+        var first = Joining(initial.Cluster, name, "11111111-1111-1111-1111-111111111111", generation: high - 2);
+        var latest = Joining(initial.Cluster, name, "22222222-2222-2222-2222-222222222222", generation: high);
+        if (replace)
+        {
+            Assert.True(await table.TryInsertAsync(first, initial.Version, ct));
+            var inserted = await table.ReadOrCreateAsync(ct);
+            Assert.True(await table.TryReplaceAsync(first.Reference, first.Version, latest, inserted.Version, ct));
+        }
+        else
+        {
+            Assert.True(await table.TryInsertAsync(latest, initial.Version, ct));
+        }
+
+        var current = await table.ReadOrCreateAsync(ct);
+        Assert.True(await table.TryUpdateAsync(latest.WithStatus(MembershipTableStatus.Dead),
+            latest.Version, current.Version, ct));
+        var committed = await table.ReadOrCreateAsync(ct);
+        Assert.Equal(replace ? 2 : 1, await table.CleanupDefunctAsync(latest.IAmAliveTime.AddDays(1), 10, ct));
+        var clean = await table.ReadOrCreateAsync(ct);
+        Assert.Empty(clean.Entries);
+        Assert.Equal(committed.Version, clean.Version);
+        var late = Joining(initial.Cluster, name, "33333333-3333-3333-3333-333333333333", generation: high - 1);
+        foreach (var attempt in new[] { late, latest })
+        {
+            await Assert.ThrowsAsync<ClusterMembershipFencedException>(() =>
+                table.TryInsertAsync(attempt, clean.Version, ct).AsTask());
+            var unchanged = await table.ReadOrCreateAsync(ct);
+            Assert.Equal(clean.Version, unchanged.Version);
+            Assert.Empty(unchanged.Entries);
+        }
+
+        var unrelated = Joining(initial.Cluster, "other", "44444444-4444-4444-4444-444444444444");
+        Assert.True(await table.TryInsertAsync(unrelated, clean.Version, ct));
+        var next = Joining(initial.Cluster, name, "55555555-5555-5555-5555-555555555555", generation: high + 1);
+        Assert.False(await table.TryInsertAsync(next, clean.Version, ct));
+        Assert.True(await table.TryInsertAsync(next, (await table.ReadOrCreateAsync(ct)).Version, ct));
     });
 
     [Fact]
@@ -545,6 +592,55 @@ public abstract partial class MembershipTableContractTests
         public ValueTask<int> CleanupDefunctAsync(DateTimeOffset before, int maximumRows, CancellationToken cancellationToken = default) =>
             inner.CleanupDefunctAsync(before, maximumRows, cancellationToken);
     }
+
+    private protected static string FindRepositoryRoot()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "CONTRIBUTING.md"))) return directory.FullName;
+        }
+
+        throw new DirectoryNotFoundException($"Could not find repository root from '{AppContext.BaseDirectory}'.");
+    }
+
+    private protected Task VerifyGenerationUpgradeAsync(Func<CancellationToken, Task> simulateV1, Func<Task> install) =>
+        RunAsync(async (table, ct) =>
+        {
+            const string name = "legacy-ä";
+            MembershipTableManager Manager() => new(new NodeId(name), NodeIncarnationId.New(),
+                new NodeEndpoint("tcp://127.0.0.1:21001"), new ClusterBuildTag(BuildTag),
+                table, new ClusterMembershipState());
+            await Manager().JoinAsync(ct);
+            var last = Manager();
+            await last.JoinAsync(ct);
+            await last.ActivateAsync(null, [], [], ct);
+            await last.MarkStoppingAsync(ct);
+            await last.MarkDeadAsync(ct);
+            var before = await table.ReadOrCreateAsync(ct);
+            Assert.Equal(2, before.Entries.Count);
+            Assert.All(before.Entries, e => Assert.Equal(MembershipTableStatus.Dead, e.Status));
+
+            // Retain the original v1 data and remove only the new v2 metadata in this isolated store.
+            await simulateV1(ct);
+            await install();
+            var upgraded = await table.ReadOrCreateAsync(ct);
+            Assert.Equal(before.Cluster, upgraded.Cluster);
+            Assert.Equal(before.BuildTag, upgraded.BuildTag);
+            Assert.Equal(before.Version, upgraded.Version);
+            Assert.Equal(before.Entries.Select(e => (e.Reference, e.Generation, e.Version, e.Status, e.IAmAliveTime)),
+                upgraded.Entries.Select(e => (e.Reference, e.Generation, e.Version, e.Status, e.IAmAliveTime)));
+
+            Assert.Equal(2, await table.CleanupDefunctAsync(before.Entries.Max(e => e.IAmAliveTime).AddDays(1), 10, ct));
+            await install();
+            var clean = await table.ReadOrCreateAsync(ct);
+            Assert.Empty(clean.Entries);
+            var stale = Joining(clean.Cluster, name, "11111111-1111-1111-1111-111111111111", generation: 2);
+            await Assert.ThrowsAsync<ClusterMembershipFencedException>(() =>
+                table.TryInsertAsync(stale, clean.Version, ct).AsTask());
+
+            await Manager().JoinAsync(ct);
+            Assert.Equal(3, Assert.Single((await table.ReadOrCreateAsync(ct)).Entries).Generation);
+        });
 
     private async Task RunAsync(Func<IMembershipTable, CancellationToken, Task> test)
     {

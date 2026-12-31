@@ -4,7 +4,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Lakona.Game.Clustering.Redis</PackageId>
-    <Version>0.1.157</Version>
+    <Version>0.2.0</Version>
     <Description>Redis-backed cluster membership for Lakona game servers.</Description>
     <PackageTags>lakona-game;cluster;membership;redis</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -19,6 +19,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Lakona.Game.Cluster.Tests" />
     <None Include="README.md" Pack="true" PackagePath="" />
+    <None Include="database\redis\upgrade-membership-v1.lua" Pack="true" PackagePath="database/redis" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\LakonaBrand.cs" Link="LakonaBrand.cs" />

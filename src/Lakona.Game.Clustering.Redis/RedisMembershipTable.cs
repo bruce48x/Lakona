@@ -7,7 +7,7 @@ namespace Lakona.Game.Cluster.Membership;
 
 internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
 {
-    private const string SchemaVersion = "1";
+    private const string SchemaVersion = "2";
     private const string PayloadPrefix = "p|";
     private const string StatusPrefix = "s|";
     private const string VersionPrefix = "v|";
@@ -20,10 +20,10 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         if not schema then
           if redis.call('HLEN', KEYS[1]) ~= 0 then return {0, ''} end
           redis.call('HSET', KEYS[1],
-            'schema', '1', 'cluster', ARGV[1], 'version', '0', 'next_generation', '1')
-          schema = '1'
+            'schema', '2', 'cluster', ARGV[1], 'version', '0', 'next_generation', '1')
+          schema = '2'
         end
-        if schema ~= '1' then return {0, schema} end
+        if schema ~= '2' then return {0, schema} end
         return {1, redis.call('HGET', KEYS[1], 'cluster')}
         """;
 
@@ -32,10 +32,10 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         if not schema then
           if redis.call('HLEN', KEYS[1]) ~= 0 then return {0, ''} end
           redis.call('HSET', KEYS[1],
-            'schema', '1', 'cluster', ARGV[1], 'version', '0', 'next_generation', '1')
-          schema = '1'
+            'schema', '2', 'cluster', ARGV[1], 'version', '0', 'next_generation', '1')
+          schema = '2'
         end
-        if schema ~= '1' then return {0, schema} end
+        if schema ~= '2' then return {0, schema} end
         local current = redis.call('HGET', KEYS[1], 'build_tag')
         if not current then
           local fields = redis.call('HKEYS', KEYS[1])
@@ -53,22 +53,35 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         return {1, redis.call('HGET', KEYS[1], 'cluster'), generation}
         """;
 
-    private const string InsertScript = """
-        if redis.call('HGET', KEYS[1], 'schema') ~= '1' then return 0 end
+    // Generations are positive Int64 decimal strings. Lua numbers lose precision
+    // for adjacent generations above 2^53, so compare length and ordinal digits.
+    private const string JoinGuardScript = """
+        local function next_history_field(live, proposed)
+          local field = 'h|' .. string.sub(live, 3)
+          local last = redis.call('HGET', KEYS[1], field)
+          if last and (#last > #proposed or (#last == #proposed and last >= proposed)) then return nil end
+          return field
+        end
+        """ + "\n";
+
+    private const string InsertScript = JoinGuardScript + """
+        if redis.call('HGET', KEYS[1], 'schema') ~= '2' then return 0 end
         if redis.call('HGET', KEYS[1], 'cluster') ~= ARGV[1] then return 0 end
         if redis.call('HGET', KEYS[1], 'version') ~= ARGV[2] then return 0 end
         if redis.call('HEXISTS', KEYS[1], ARGV[4]) == 1 then return 0 end
         if redis.call('HEXISTS', KEYS[1], 'p|' .. ARGV[3]) == 1 then return 0 end
+        local history = next_history_field(ARGV[4], ARGV[9])
+        if not history then return -1 end
         redis.call('HSET', KEYS[1],
           'p|' .. ARGV[3], ARGV[5], 's|' .. ARGV[3], ARGV[6],
           'v|' .. ARGV[3], ARGV[7], 'a|' .. ARGV[3], ARGV[8],
-          'g|' .. ARGV[3], ARGV[9], ARGV[4], ARGV[3])
+          'g|' .. ARGV[3], ARGV[9], ARGV[4], ARGV[3], history, ARGV[9])
         redis.call('HINCRBY', KEYS[1], 'version', 1)
         return 1
         """;
 
     private const string UpdateScript = """
-        if redis.call('HGET', KEYS[1], 'schema') ~= '1' then return 0 end
+        if redis.call('HGET', KEYS[1], 'schema') ~= '2' then return 0 end
         if redis.call('HGET', KEYS[1], 'cluster') ~= ARGV[1] then return 0 end
         if redis.call('HGET', KEYS[1], 'version') ~= ARGV[2] then return 0 end
         local oldstatus = redis.call('HGET', KEYS[1], 's|' .. ARGV[3])
@@ -91,8 +104,8 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         return 1
         """;
 
-    private const string ReplaceScript = """
-        if redis.call('HGET', KEYS[1], 'schema') ~= '1' then return 0 end
+    private const string ReplaceScript = JoinGuardScript + """
+        if redis.call('HGET', KEYS[1], 'schema') ~= '2' then return 0 end
         if redis.call('HGET', KEYS[1], 'cluster') ~= ARGV[1] then return 0 end
         if redis.call('HGET', KEYS[1], 'version') ~= ARGV[2] then return 0 end
         if redis.call('HGET', KEYS[1], 'v|' .. ARGV[3]) ~= ARGV[4] then return 0 end
@@ -106,18 +119,20 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         end
         if redis.call('HGET', KEYS[1], ARGV[5]) ~= ARGV[3] then return 0 end
         if redis.call('HEXISTS', KEYS[1], 'p|' .. ARGV[6]) == 1 then return 0 end
+        local history = next_history_field(ARGV[5], ARGV[11])
+        if not history then return -1 end
         redis.call('HSET', KEYS[1], 's|' .. ARGV[3], '3')
         redis.call('HINCRBY', KEYS[1], 'v|' .. ARGV[3], 1)
         redis.call('HSET', KEYS[1],
           'p|' .. ARGV[6], ARGV[7], 's|' .. ARGV[6], '0',
           'v|' .. ARGV[6], '1', 'a|' .. ARGV[6], ARGV[8],
-          'g|' .. ARGV[6], ARGV[11], ARGV[5], ARGV[6])
+          'g|' .. ARGV[6], ARGV[11], ARGV[5], ARGV[6], history, ARGV[11])
         redis.call('HINCRBY', KEYS[1], 'version', 1)
         return 1
         """;
 
     private const string HeartbeatScript = """
-        if redis.call('HGET', KEYS[1], 'schema') ~= '1' then return 0 end
+        if redis.call('HGET', KEYS[1], 'schema') ~= '2' then return 0 end
         if redis.call('HGET', KEYS[1], 'cluster') ~= ARGV[1] then return 0 end
         local status = redis.call('HGET', KEYS[1], 's|' .. ARGV[2])
         if not status or status == '3' then return 0 end
@@ -128,7 +143,7 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         """;
 
     private const string CleanupScript = """
-        if redis.call('HGET', KEYS[1], 'schema') ~= '1' then return -1 end
+        if redis.call('HGET', KEYS[1], 'schema') ~= '2' then return -1 end
         local fields = redis.call('HKEYS', KEYS[1])
         local removed = 0
         for _, field in ipairs(fields) do
@@ -251,7 +266,7 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(entry);
         if (entry.Version != 1 || entry.Status != MembershipTableStatus.Joining) return false;
         var id = MemberId(entry.Reference);
-        return await EvaluateBooleanAsync(InsertScript,
+        return await EvaluateJoinAsync(InsertScript, entry, expectedVersion,
             [Cluster(entry.Reference), Number(expectedVersion.Value), id, LiveField(entry.Reference.Node),
                 SerializePayload(entry), Number((int)entry.Status), Number(entry.Version),
                 Timestamp(entry.IAmAliveTime), Number(entry.Generation)], cancellationToken).ConfigureAwait(false);
@@ -291,7 +306,7 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
             return false;
         }
 
-        return await EvaluateBooleanAsync(ReplaceScript,
+        return await EvaluateJoinAsync(ReplaceScript, replacement, expectedVersion,
             [Cluster(previous), Number(expectedVersion.Value), MemberId(previous), Number(expectedPreviousVersion),
                 LiveField(previous.Node), MemberId(replacement.Reference), SerializePayload(replacement),
                 Timestamp(replacement.IAmAliveTime), Number(replacement.Version), Number((int)replacement.Status),
@@ -328,6 +343,23 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
             [Guid.NewGuid().ToString("N")],
             cancellationToken).ConfigureAwait(false));
         EnsureSchema(ResultInt(result[0]), result.Length > 1 ? ResultString(result[1]) : null);
+    }
+
+    private async ValueTask<bool> EvaluateJoinAsync(
+        string script,
+        MembershipTableEntry entry,
+        MembershipViewId expectedVersion,
+        RedisValue[] arguments,
+        CancellationToken cancellationToken)
+    {
+        if (expectedVersion.Value == long.MaxValue)
+            throw new InvalidOperationException("Membership table version is exhausted.");
+
+        var result = ResultInt(await EvaluateAsync(script, arguments, cancellationToken).ConfigureAwait(false));
+        if (result == -1)
+            throw new ClusterMembershipFencedException(
+                $"Node '{entry.Reference.Node.Value}' has already committed this or a newer generation.");
+        return result == 1;
     }
 
     private async ValueTask<bool> EvaluateBooleanAsync(
@@ -398,7 +430,7 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
     private static MembershipSchemaException SchemaException(string? actual) => new(
         "Lakona Redis Membership data has an incompatible schema marker" +
         (string.IsNullOrEmpty(actual) ? "." : $" '{actual}'.") +
-        " Stop every cluster node, delete the environment's Membership key, and start the cluster again.");
+        " Stop all nodes and inspect the key. For schema 1, use database/redis/upgrade-membership-v1.lua.");
 
     private static string SerializePayload(MembershipTableEntry entry) =>
         JsonSerializer.Serialize(new EntryPayload

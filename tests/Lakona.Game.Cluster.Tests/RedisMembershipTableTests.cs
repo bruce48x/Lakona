@@ -52,6 +52,54 @@ public sealed class RedisMembershipTableTests : MembershipTableContractTests
     }
 
     [Fact]
+    public Task UpgradePreservesGenerationAfterCleanup() =>
+        VerifyGenerationUpgradeAsync(async ct =>
+        {
+            var database = connection!.GetDatabase();
+            var history = Assert.Single(await database.HashKeysAsync(key!),
+                field => field.ToString().StartsWith("h|", StringComparison.Ordinal));
+            Assert.True(await database.HashDeleteAsync(key!, history));
+            await database.HashSetAsync(key!, "schema", 1);
+        }, UpgradeAsync);
+
+    [Theory]
+    [InlineData("missing-generation")]
+    [InlineData("partial-upgrade")]
+    [InlineData("unknown-marker")]
+    public async Task InvalidUpgradeDoesNotMarkTheKeyAsMigrated(string fault)
+    {
+        var table = await CreateTableAsync();
+        if (table is null) return;
+        try
+        {
+            await table.AllocateGenerationAsync("Release1", TestContext.Current.CancellationToken);
+            var database = connection!.GetDatabase();
+            await database.HashSetAsync(key!, "schema", fault == "unknown-marker" ? "99" : "1");
+            if (fault == "missing-generation")
+                await database.HashSetAsync(key!, $"p|c2xvdA:{Guid.NewGuid():N}", "{}");
+            if (fault == "partial-upgrade")
+                await database.HashSetAsync(key!, "h|c2xvdA", "17");
+            var before = await database.HashGetAllAsync(key!);
+
+            await Assert.ThrowsAsync<RedisServerException>(UpgradeAsync);
+            Assert.Equal(before.OrderBy(e => e.Name.ToString()),
+                (await database.HashGetAllAsync(key!)).OrderBy(e => e.Name.ToString()));
+        }
+        finally
+        {
+            await DisposeTableAsync(table);
+        }
+    }
+
+    private async Task UpgradeAsync()
+    {
+        var script = await File.ReadAllTextAsync(Path.Combine(FindRepositoryRoot(), "src",
+            "Lakona.Game.Clustering.Redis", "database", "redis", "upgrade-membership-v1.lua"),
+            TestContext.Current.CancellationToken);
+        await connection!.GetDatabase().ScriptEvaluateAsync(script, [key!]);
+    }
+
+    [Fact]
     public async Task IncompatibleSchemaMarkerFailsWithoutOverwritingData()
     {
         var table = await CreateTableAsync();

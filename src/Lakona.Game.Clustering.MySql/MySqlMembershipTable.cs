@@ -6,7 +6,7 @@ namespace Lakona.Game.Cluster.Membership;
 
 internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
 {
-    private const string SchemaMarker = "lakona-membership-schema:1";
+    private const string SchemaMarker = "lakona-membership-schema:2";
     private const string ValidateSchemaSql = """
         SELECT singleton, incarnation, build_tag, version, next_generation
         FROM lakona_membership_cluster
@@ -16,6 +16,9 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
                i_am_alive, payload
         FROM lakona_membership_member
         WHERE 1 = 0;
+
+        SELECT cluster_incarnation, node_id, generation
+        FROM lakona_membership_generation WHERE 1 = 0;
         """;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -184,6 +187,7 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
                 transaction);
             AddEntryParameters(command, entry);
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RecordGenerationAsync(connection, transaction, entry, cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }
@@ -296,6 +300,7 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
                 await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            await RecordGenerationAsync(connection, transaction, replacement, cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }
@@ -400,6 +405,36 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
         await using var create = new MySqlCommand(sql, connection, transaction);
         create.Parameters.AddWithValue("@incarnation", Guid.NewGuid().ToString("D"));
         await create.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    // The view, replacement and generation record commit in one transaction.
+    private static async ValueTask RecordGenerationAsync(
+        MySqlConnection connection,
+        MySqlTransaction transaction,
+        MembershipTableEntry entry,
+        CancellationToken cancellationToken)
+    {
+        // TryAdvanceVersionAsync already holds the singleton row lock. A read
+        // also avoids connector-dependent affected-row counts on a no-op upsert.
+        await using var command = new MySqlCommand(
+            """
+            SELECT generation FROM lakona_membership_generation
+            WHERE cluster_incarnation = @cluster AND node_id = @node FOR UPDATE;
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@cluster", entry.Reference.Cluster.Value.ToString("D"));
+        command.Parameters.AddWithValue("@node", entry.Reference.Node.Value);
+        var previous = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        if (previous is not null && Convert.ToInt64(previous) >= entry.Generation)
+            throw new ClusterMembershipFencedException(
+                $"Node '{entry.Reference.Node.Value}' has already committed this or a newer generation.");
+
+        command.CommandText = """
+            INSERT INTO lakona_membership_generation(cluster_incarnation, node_id, generation)
+            VALUES (@cluster, @node, @generation)
+            ON DUPLICATE KEY UPDATE generation = @generation;
+            """;
+        command.Parameters.AddWithValue("@generation", entry.Generation);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<bool> TryAdvanceVersionAsync(

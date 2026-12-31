@@ -71,8 +71,10 @@ internal sealed class InMemoryMembershipTable : IMembershipTable
                 return new ValueTask<bool>(false);
             }
 
+            var next = Next(current.Version);
+            current.RecordGeneration(entry);
             current.Entries.Add(entry.Reference, entry);
-            current.Version = Next(current.Version);
+            current.Version = next;
             return new ValueTask<bool>(true);
         }
     }
@@ -138,9 +140,11 @@ internal sealed class InMemoryMembershipTable : IMembershipTable
                 return new ValueTask<bool>(false);
             }
 
+            var next = Next(currentRows.Version);
+            currentRows.RecordGeneration(replacement);
             currentRows.Entries[previous] = currentEntry.WithStatus(MembershipTableStatus.Dead);
             currentRows.Entries.Add(replacement.Reference, replacement);
-            currentRows.Version = Next(currentRows.Version);
+            currentRows.Version = next;
             return new ValueTask<bool>(true);
         }
     }
@@ -223,6 +227,16 @@ internal sealed class InMemoryMembershipTable : IMembershipTable
         public MembershipViewId Version { get; set; } = new(0);
         public long NextGeneration { get; set; } = 1;
         public Dictionary<NodeReference, MembershipTableEntry> Entries { get; } = [];
+        private readonly Dictionary<NodeId, long> committed = [];
+
+        public void RecordGeneration(MembershipTableEntry entry)
+        {
+            var node = entry.Reference.Node;
+            if (committed.TryGetValue(node, out var previous) && entry.Generation <= previous)
+                throw new ClusterMembershipFencedException(
+                    $"Node '{node.Value}' has already committed this or a newer generation.");
+            committed[node] = entry.Generation;
+        }
     }
 
     private static ClusterMembershipFencedException BuildTagMismatch(

@@ -50,9 +50,25 @@ public sealed class MySqlMembershipTableTests : MembershipTableContractTests
         }
     }
 
+    [Fact]
+    public Task UpgradePreservesGenerationAfterCleanup() =>
+        VerifyGenerationUpgradeAsync(async ct =>
+        {
+            var isolated = new MySqlConnectionStringBuilder(adminConnectionString!) { Database = databaseName };
+            await using var connection = new MySqlConnection(isolated.ConnectionString);
+            await connection.OpenAsync(ct);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                DROP TABLE lakona_membership_generation;
+                ALTER TABLE lakona_membership_cluster COMMENT = 'lakona-membership-schema:1';
+                """;
+            await command.ExecuteNonQueryAsync(ct);
+        }, ApplyMembershipSchemaAsync);
+
     [Theory]
     [InlineData("partial")]
     [InlineData("missing-index")]
+    [InlineData("missing-generation")]
     [InlineData("unknown-marker")]
     public async Task IncompatibleInstallationIsRejectedWithoutChangingStoredData(string fault)
     {
@@ -69,9 +85,12 @@ public sealed class MySqlMembershipTableTests : MembershipTableContractTests
             if (!partial)
             {
                 await table.AllocateGenerationAsync("Release1", ct);
-                command.CommandText = fault == "missing-index"
-                    ? "DROP INDEX ux_lakona_membership_live_node ON lakona_membership_member;"
-                    : "ALTER TABLE lakona_membership_cluster COMMENT = 'unknown-format';";
+                command.CommandText = fault switch
+                {
+                    "missing-index" => "DROP INDEX ux_lakona_membership_live_node ON lakona_membership_member;",
+                    "missing-generation" => "DROP TABLE lakona_membership_generation;",
+                    _ => "ALTER TABLE lakona_membership_cluster COMMENT = 'unknown-format';"
+                };
             }
             else
             {
@@ -146,16 +165,5 @@ public sealed class MySqlMembershipTableTests : MembershipTableContractTests
         await connection.OpenAsync(CancellationToken.None);
         await using var command = new MySqlCommand($"DROP DATABASE `{databaseName}`;", connection);
         await command.ExecuteNonQueryAsync(CancellationToken.None);
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "CONTRIBUTING.md"))) return directory.FullName;
-            directory = directory.Parent;
-        }
-        throw new DirectoryNotFoundException($"Could not find repository root from '{AppContext.BaseDirectory}'.");
     }
 }

@@ -7,7 +7,7 @@ namespace Lakona.Game.Cluster.Membership;
 
 internal sealed class PostgresMembershipTable : IMembershipTable, IAsyncDisposable
 {
-    private const string SchemaMarker = "lakona-membership-schema:1";
+    private const string SchemaMarker = "lakona-membership-schema:2";
     private const string ValidateSchemaSql = """
         SELECT singleton, incarnation, build_tag, version, next_generation
         FROM lakona_membership_cluster
@@ -17,6 +17,9 @@ internal sealed class PostgresMembershipTable : IMembershipTable, IAsyncDisposab
                i_am_alive, payload
         FROM lakona_membership_member
         WHERE FALSE;
+
+        SELECT cluster_incarnation, node_id, generation
+        FROM lakona_membership_generation WHERE FALSE;
         """;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -183,6 +186,7 @@ internal sealed class PostgresMembershipTable : IMembershipTable, IAsyncDisposab
                 transaction);
             AddEntryParameters(command, entry);
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RecordGenerationAsync(connection, transaction, entry, cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }
@@ -304,6 +308,7 @@ internal sealed class PostgresMembershipTable : IMembershipTable, IAsyncDisposab
                 await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            await RecordGenerationAsync(connection, transaction, replacement, cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }
@@ -395,6 +400,29 @@ internal sealed class PostgresMembershipTable : IMembershipTable, IAsyncDisposab
         {
             schemaGate.Release();
         }
+    }
+
+    // The view, replacement and generation record commit in one transaction.
+    private static async ValueTask RecordGenerationAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        MembershipTableEntry entry,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            INSERT INTO lakona_membership_generation(cluster_incarnation, node_id, generation)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (cluster_incarnation, node_id) DO UPDATE
+            SET generation = EXCLUDED.generation
+            WHERE lakona_membership_generation.generation < EXCLUDED.generation;
+            """, connection, transaction);
+        command.Parameters.AddWithValue(entry.Reference.Cluster.Value);
+        command.Parameters.AddWithValue(entry.Reference.Node.Value);
+        command.Parameters.AddWithValue(entry.Generation);
+        if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+            throw new ClusterMembershipFencedException(
+                $"Node '{entry.Reference.Node.Value}' has already committed this or a newer generation.");
     }
 
     private static async ValueTask<bool> TryAdvanceVersionAsync(

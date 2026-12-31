@@ -17,9 +17,10 @@ VALUES (GET_LOCK(CONCAT('lakona-membership:', MD5(DATABASE())), 60), 1);
 -- statements individually, so a partial installation also requires inspection.
 INSERT INTO lakona_membership_install_check
 SELECT 1, COUNT(*) = 0 OR (
-    COUNT(*) = 2
-    AND COUNT(CASE WHEN table_name = 'lakona_membership_cluster'
-                    AND BINARY table_comment = 'lakona-membership-schema:1' THEN 1 END) = 1
+    ((COUNT(*) = 2 AND COUNT(CASE WHEN table_name = 'lakona_membership_cluster'
+        AND BINARY table_comment = 'lakona-membership-schema:1' THEN 1 END) = 1)
+     OR (COUNT(*) = 3 AND COUNT(CASE WHEN table_name = 'lakona_membership_cluster'
+        AND BINARY table_comment = 'lakona-membership-schema:2' THEN 1 END) = 1))
     AND EXISTS (
         SELECT 1 FROM information_schema.statistics
         WHERE table_schema = DATABASE() AND table_name = 'lakona_membership_member'
@@ -31,7 +32,7 @@ SELECT 1, COUNT(*) = 0 OR (
 )
 FROM information_schema.tables
 WHERE table_schema = DATABASE()
-  AND table_name IN ('lakona_membership_cluster', 'lakona_membership_member');
+  AND table_name IN ('lakona_membership_cluster', 'lakona_membership_member', 'lakona_membership_generation');
 
 CREATE TABLE IF NOT EXISTS lakona_membership_cluster (
     singleton TINYINT UNSIGNED NOT NULL,
@@ -45,7 +46,7 @@ CREATE TABLE IF NOT EXISTS lakona_membership_cluster (
     CONSTRAINT ck_lakona_membership_cluster_generation CHECK (next_generation > 0),
     CONSTRAINT ck_lakona_membership_cluster_build_tag CHECK (
         build_tag IS NULL OR build_tag REGEXP '^[A-Za-z0-9]{1,64}$')
-) ENGINE=InnoDB COMMENT='lakona-membership-schema:1';
+) ENGINE=InnoDB COMMENT='lakona-membership-schema:2';
 
 CREATE TABLE IF NOT EXISTS lakona_membership_member (
     node_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
@@ -72,6 +73,28 @@ SELECT node_id, node_incarnation, generation, status, entry_version,
        i_am_alive, payload, live_node_id
 FROM lakona_membership_member
 WHERE 1 = 0;
+
+-- Missing v2 evidence is an incompatible installation, never an empty history.
+CREATE TABLE IF NOT EXISTS lakona_membership_generation (
+    cluster_incarnation CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    node_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    generation BIGINT NOT NULL,
+    PRIMARY KEY (cluster_incarnation, node_id),
+    CONSTRAINT ck_lakona_membership_generation_positive CHECK (generation > 0)
+) ENGINE=InnoDB;
+
+SELECT cluster_incarnation, node_id, generation FROM lakona_membership_generation WHERE 1 = 0;
+INSERT INTO lakona_membership_generation(cluster_incarnation, node_id, generation)
+SELECT c.incarnation, m.node_id, MAX(m.generation)
+FROM lakona_membership_cluster c CROSS JOIN lakona_membership_member m
+WHERE EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = DATABASE() AND table_name = 'lakona_membership_cluster'
+      AND BINARY table_comment = 'lakona-membership-schema:1'
+)
+GROUP BY c.incarnation, m.node_id;
+
+ALTER TABLE lakona_membership_cluster COMMENT = 'lakona-membership-schema:2';
 
 DROP TEMPORARY TABLE lakona_membership_install_check;
 SELECT RELEASE_LOCK(CONCAT('lakona-membership:', MD5(DATABASE())));
