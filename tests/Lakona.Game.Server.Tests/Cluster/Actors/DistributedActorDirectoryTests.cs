@@ -14,6 +14,85 @@ namespace Lakona.Game.Server.Tests.Cluster.Actors;
 
 public sealed class DistributedActorDirectoryTests
 {
+    [Theory]
+    [InlineData("ack", false)]
+    [InlineData("partition", false)]
+    [InlineData("activation", false)]
+    [InlineData("ack", true)]
+    [InlineData("partition", true)]
+    [InlineData("activation", true)]
+    public async Task Snapshot_requests_return_a_negative_reply_when_the_source_stops(string operation, bool waiting)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var node = Reference("source", 1);
+        var snapshot = Snapshot(1, Active(node));
+        var membership = new MutableMembership(snapshot);
+        using var directory = Directory(node, membership, new DirectoryNetwork(), snapshot);
+        await directory.EnsureViewAsync(snapshot.View, ct);
+        // Real inbound RPC cancellation belongs to the connection. The test
+        // transport also cancels on directory stop, masking this shutdown race.
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        async Task<(bool Success, long View)> RequestAsync()
+        {
+            if (operation == "ack")
+            {
+                var ack = await directory.HandleAcknowledgeAsync(
+                    new ActorDirectorySnapshotAcknowledgeRequest
+                    {
+                        View = 2, SnapshotView = 1, ReceiverCluster = node.Cluster.Value,
+                        ReceiverNode = node.Node.Value, ReceiverIncarnation = node.Incarnation.Value
+                    }, connection.Token);
+                return (ack.Applied, ack.View);
+            }
+
+            var page = operation == "partition"
+                ? await directory.HandlePartitionSnapshotAsync(
+                    new ActorDirectoryPartitionSnapshotRequest
+                    {
+                        View = 2, SnapshotView = 1, Range = new ActorDirectoryRangeDto { Kind = 2 }
+                    }, connection.Token)
+                : await directory.HandleActivationSnapshotAsync(
+                    ActivationSnapshotRequest(Snapshot(2, Active(node)), Guid.NewGuid(), 0), connection.Token);
+            return (page.Available, page.View);
+        }
+
+        if (!waiting) await directory.StopAsync(ct);
+        var request = RequestAsync();
+        try
+        {
+            if (waiting)
+            {
+                await membership.ChangeWaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                await directory.StopAsync(ct);
+            }
+            Assert.Equal((false, snapshot.View.Value), await request.WaitAsync(TimeSpan.FromSeconds(3), ct));
+            Assert.False(connection.IsCancellationRequested);
+        }
+        finally
+        {
+            await connection.CancelAsync();
+            _ = await Record.ExceptionAsync(() => request);
+        }
+    }
+
+    [Fact]
+    public async Task Canceling_the_acknowledgement_caller_does_not_stop_the_source_or_report_a_reply()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var node = Reference("source", 1);
+        var snapshot = Snapshot(1, Active(node));
+        var membership = new MutableMembership(snapshot);
+        using var directory = Directory(node, membership, new DirectoryNetwork(), snapshot);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var request = directory.HandleAcknowledgeAsync(
+            new ActorDirectorySnapshotAcknowledgeRequest { View = 2 }, caller.Token).AsTask();
+        await membership.ChangeWaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await caller.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request.WaitAsync(TimeSpan.FromSeconds(5), ct));
+        Assert.False(directory.StoppingToken.IsCancellationRequested);
+        await directory.EnsureViewAsync(snapshot.View, ct);
+    }
+
     [Fact]
     public async Task Exiting_snapshot_source_interrupts_requests_waiting_for_a_newer_view()
     {

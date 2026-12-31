@@ -282,12 +282,13 @@ internal sealed class ActorDirectoryPartition
         }
     }
 
-    public void AcknowledgeSnapshot(
+    public bool AcknowledgeSnapshot(
         MembershipViewId snapshotView,
         ActorDirectoryPartitionId receiver)
     {
         lock (gate)
         {
+            if (owner.StoppingToken.IsCancellationRequested) return false;
             for (var index = retainedSnapshots.Count - 1; index >= 0; index--)
             {
                 var snapshot = retainedSnapshots[index];
@@ -299,6 +300,8 @@ internal sealed class ActorDirectoryPartition
                     snapshotReadiness.Remove(snapshot.View);
                 }
             }
+            // A repeated acknowledgement for an already pruned snapshot is a no-op.
+            return true;
         }
     }
 

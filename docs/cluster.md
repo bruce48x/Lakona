@@ -701,7 +701,11 @@ range whose owner changed before serving that range. A request using the old
 view is redirected to the new owner and cannot write behind the lock. For two
 consecutive views, the previous owner freezes the moved records and hands that
 snapshot directly to the new owner. The receiver applies the records before it
-acknowledges the snapshot.
+acknowledges the snapshot. The source directory can stop while its RPC
+connection is still open. It interrupts pending view and snapshot waits and
+replies `Available=false` to reads or `Applied=false` to acknowledgements.
+Caller cancellation still propagates. A missed acknowledgement cannot undo
+an already committed transfer. It can only delay pruning the source snapshot.
 
 A transport failure while reading that snapshot is retried while the transition
 is current and the exact previous owner remains `Active`. It is not interpreted

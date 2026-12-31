@@ -333,31 +333,58 @@ internal sealed class DistributedActorDirectory :
         return Reply(result);
     }
 
-    internal async ValueTask<ActorDirectorySnapshotReply> HandlePartitionSnapshotAsync(
-        ActorDirectoryPartitionSnapshotRequest request,
+    // The RPC connection may outlive the directory. Give every snapshot call
+    // a local stop signal as well, including waits for a future Membership view.
+    private async ValueTask<TReply> ServeSnapshotAsync<TReply>(
+        long view,
+        Func<CancellationToken, ValueTask<TReply>> serve,
+        Func<long, TReply> unavailable,
         CancellationToken cancellationToken)
     {
-        if (stoppingToken.IsCancellationRequested)
-            return new ActorDirectorySnapshotReply { Available = false, View = CurrentView.Value };
-        await EnsureViewAsync(new MembershipViewId(request.View), cancellationToken).ConfigureAwait(false);
-        if ((uint)request.PartitionIndex >= ActorDirectoryRing.DefaultPartitionsPerNode)
-            return new ActorDirectorySnapshotReply { Available = false, View = CurrentView.Value };
-        var all = await partitions![request.PartitionIndex].GetSnapshotAsync(
-                new MembershipViewId(request.View),
-                new MembershipViewId(request.SnapshotView),
-                Range(request.Range),
-                cancellationToken)
-            .ConfigureAwait(false);
-        return Page(all, request.Offset);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (stoppingToken.IsCancellationRequested) return unavailable(CurrentView.Value);
+
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stoppingToken);
+        try
+        {
+            await EnsureViewAsync(new MembershipViewId(view), request.Token).ConfigureAwait(false);
+            request.Token.ThrowIfCancellationRequested();
+            return await serve(request.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (stoppingToken.IsCancellationRequested
+            && error is OperationCanceledException or ActorDirectoryUnavailableException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return unavailable(CurrentView.Value);
+        }
     }
 
-    internal async ValueTask<ActorDirectorySnapshotReply> HandleActivationSnapshotAsync(
+    internal ValueTask<ActorDirectorySnapshotReply> HandlePartitionSnapshotAsync(
+        ActorDirectoryPartitionSnapshotRequest request,
+        CancellationToken cancellationToken) =>
+        ServeSnapshotAsync(request.View, async token =>
+        {
+            if ((uint)request.PartitionIndex >= ActorDirectoryRing.DefaultPartitionsPerNode)
+                return UnavailableSnapshot(CurrentView.Value);
+            var all = await partitions![request.PartitionIndex].GetSnapshotAsync(
+                    new MembershipViewId(request.View),
+                    new MembershipViewId(request.SnapshotView),
+                    Range(request.Range),
+                    token)
+                .ConfigureAwait(false);
+            return Page(all, request.Offset);
+        }, UnavailableSnapshot, cancellationToken);
+
+    internal ValueTask<ActorDirectorySnapshotReply> HandleActivationSnapshotAsync(
         ActorDirectoryActivationSnapshotRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        ServeSnapshotAsync(request.View, _ => ValueTask.FromResult(ReadActivationSnapshot(request)),
+            UnavailableSnapshot, cancellationToken);
+
+    private static ActorDirectorySnapshotReply UnavailableSnapshot(long view) => new() { Available = false, View = view };
+
+    private ActorDirectorySnapshotReply ReadActivationSnapshot(ActorDirectoryActivationSnapshotRequest request)
     {
-        if (stoppingToken.IsCancellationRequested)
-            return new ActorDirectorySnapshotReply { Available = false, View = CurrentView.Value };
-        await EnsureViewAsync(new MembershipViewId(request.View), cancellationToken).ConfigureAwait(false);
         var snapshot = membership.Current;
         if (snapshot.View.Value < request.View || localReference is null
             || !snapshot.Members.Any(member =>
@@ -371,6 +398,7 @@ internal sealed class DistributedActorDirectory :
         ActorDirectoryRecord[] records;
         lock (activationSnapshotGate)
         {
+            if (stoppingToken.IsCancellationRequested) return UnavailableSnapshot(snapshot.View.Value);
             if (request.Offset == 0)
             {
                 records = activationCatalog.CaptureRecoveryClaims()
@@ -397,14 +425,17 @@ internal sealed class DistributedActorDirectory :
         }
     }
 
-    internal async ValueTask<ActorDirectoryAcknowledgeReply> HandleAcknowledgeAsync(
+    internal ValueTask<ActorDirectoryAcknowledgeReply> HandleAcknowledgeAsync(
         ActorDirectorySnapshotAcknowledgeRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        ServeSnapshotAsync(request.View, _ => ValueTask.FromResult(ApplyAcknowledgement(request)),
+            static view => new ActorDirectoryAcknowledgeReply { Applied = false, View = view }, cancellationToken);
+
+    private ActorDirectoryAcknowledgeReply ApplyAcknowledgement(ActorDirectorySnapshotAcknowledgeRequest request)
     {
-        await EnsureViewAsync(new MembershipViewId(request.View), cancellationToken).ConfigureAwait(false);
         if ((uint)request.PartitionIndex >= ActorDirectoryRing.DefaultPartitionsPerNode)
             return new ActorDirectoryAcknowledgeReply { Applied = false, View = CurrentView.Value };
-        partitions![request.PartitionIndex].AcknowledgeSnapshot(
+        var applied = partitions![request.PartitionIndex].AcknowledgeSnapshot(
             new MembershipViewId(request.SnapshotView),
             new ActorDirectoryPartitionId(
                 new NodeReference(
@@ -412,7 +443,7 @@ internal sealed class DistributedActorDirectory :
                     new NodeId(request.ReceiverNode),
                     new NodeIncarnationId(request.ReceiverIncarnation)),
                 request.ReceiverPartitionIndex));
-        return new ActorDirectoryAcknowledgeReply { Applied = true, View = CurrentView.Value };
+        return new ActorDirectoryAcknowledgeReply { Applied = applied, View = CurrentView.Value };
     }
 
     internal static void Bind(RpcServiceRegistry registry, DistributedActorDirectory directory)
