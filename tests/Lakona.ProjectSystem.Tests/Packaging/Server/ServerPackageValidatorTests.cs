@@ -206,6 +206,25 @@ public sealed class ServerPackageValidatorTests
         }
     }
 
+    [Theory]
+    [InlineData("appsettings.json")]
+    [InlineData("appsettings.battle1.json")]
+    public async Task ValidateAsync_rejects_settings_that_ignore_the_verified_initial_version(string file)
+    {
+        var fixture = await CreateValidServerPackageAsync();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            await File.WriteAllTextAsync(Path.Combine(fixture.Root, file),
+                """{"Lakona:Hotfix:DebugWatcher":"On"}""", token);
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                new ServerPackageValidator().ValidateAsync(fixture.Root, fixture.Manifest, token));
+            Assert.Contains(file, failure.Message);
+            Assert.Contains("DebugWatcher", failure.Message);
+        }
+        finally { Directory.Delete(fixture.Root, recursive: true); }
+    }
+
     [Fact]
     public async Task ValidateAsync_accepts_valid_server_package_tree()
     {

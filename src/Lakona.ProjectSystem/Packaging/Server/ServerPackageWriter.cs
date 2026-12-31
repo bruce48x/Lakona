@@ -172,6 +172,7 @@ internal sealed class ServerPackageWriter : IServerPackageWriter
         try
         {
             CopyDirectory(publishedAppDirectory, stagedApp);
+            await ServerPackageSettings.PrepareAsync(stagedApp, cancellationToken).ConfigureAwait(false);
 
             var hotfixRoot = Path.Combine(stagedApp, "hotfix");
             if (Directory.Exists(hotfixRoot))

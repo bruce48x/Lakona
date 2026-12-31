@@ -170,6 +170,22 @@ public sealed class HotfixAdminTests
     }
 
     [Fact]
+    public void Deployment_rejects_a_late_development_override_before_loading_a_loose_dll()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "lakona-server.json"), "{}");
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                LakonaGameServerBootstrapper.CreateDefaultHotfixAssemblySourceForTesting(
+                    root.FullName, new HotfixAdminOptions { DebugWatcher = "on" }));
+            Assert.Contains("Lakona:Hotfix:DebugWatcher", error.Message);
+            Assert.Contains("current.txt", error.Message);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void Debug_watcher_on_uses_current_directory_source()
     {
         var source = LakonaGameServerBootstrapper.CreateDefaultHotfixAssemblySourceForTesting(

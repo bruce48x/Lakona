@@ -189,7 +189,17 @@ Hotfix manifest and stable manifest must have the same BuildTag.
 
 `current.txt` names an existing version directory, and `READY` is written only
 after validation completes. Full-package validation verifies the entry
-assembly, manifests, checksums, active Hotfix version, and BuildTag agreement.
+assembly, manifests, checksums, active Hotfix version, BuildTag agreement,
+and the packaged Hotfix configuration.
+
+`server pack` changes `Lakona:Hotfix:DebugWatcher` from `On` to `Off` in
+the staged copy of `appsettings.json`. The source project and the original
+publish output keep their development settings. Omitting the setting uses the
+runtime default `Off`. An environment file that enables the watcher, ambiguous
+keys, or invalid switch values prevent packaging. Remove the conflicting value
+or use `Off`. If an environment variable or command-line argument enables the
+watcher after deployment, the host detects `lakona-server.json` and fails before
+loading a loose DLL. Use the development build for file watching.
 
 ## Hotfix Installation and Activation
 

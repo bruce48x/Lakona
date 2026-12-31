@@ -21,6 +21,7 @@ internal sealed class ServerPackageValidator
 
         RejectBuildOutputDirectories(root);
         RejectReloadSignalFiles(root);
+        await ServerPackageSettings.ValidateAsync(root, cancellationToken).ConfigureAwait(false);
         RequireRootFile(root, manifest.EntryAssembly, "entry assembly");
         var serverManifestPath = Path.Combine(root, "lakona-server.json");
         RequireFile(serverManifestPath, "server package manifest");

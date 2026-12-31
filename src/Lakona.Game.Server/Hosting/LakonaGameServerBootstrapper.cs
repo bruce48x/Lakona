@@ -256,9 +256,15 @@ internal static class LakonaGameServerBootstrapper
         HotfixAdminOptions adminOptions)
     {
         var hotfixDirectory = Path.Combine(baseDirectory, "hotfix");
-        return IsDebugWatcherEnabled(adminOptions)
-            ? new CurrentDirectoryHotfixAssemblySource(hotfixDirectory, "Server.Hotfix.dll")
-            : new VersionPointerHotfixAssemblySource(hotfixDirectory, "current.txt", "Server.Hotfix.dll");
+        if (!IsDebugWatcherEnabled(adminOptions))
+            return new VersionPointerHotfixAssemblySource(hotfixDirectory, "current.txt", "Server.Hotfix.dll");
+
+        if (File.Exists(Path.Combine(baseDirectory, "lakona-server.json")))
+            throw new InvalidOperationException(
+                "Lakona:Hotfix:DebugWatcher=On is incompatible with a full server package. " +
+                "Remove the development override or set it to Off to load hotfix/current.txt.");
+
+        return new CurrentDirectoryHotfixAssemblySource(hotfixDirectory, "Server.Hotfix.dll");
     }
 
     private static HotfixAdminOptions CreateDefaultHotfixAdminOptions(

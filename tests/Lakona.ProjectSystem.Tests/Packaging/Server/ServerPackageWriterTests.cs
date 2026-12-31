@@ -184,6 +184,57 @@ public sealed class ServerPackageWriterTests
         }
     }
 
+    [Theory]
+    [InlineData("""{"Lakona":{"Hotfix":{"DebugWatcher":"On"}}}""")]
+    [InlineData("""{"laKona:HOTFIX":{"debugWatcher":"oN", "Keep":true,}, /* preserved */ "Label":"On"}""")]
+    [InlineData("""{"Lakona:Hotfix:DebugWatcher":"ON","Other":{"DebugWatcher":"On"}}""")]
+    public async Task Pack_selects_versioned_loading_only_in_the_staged_copy(string settings)
+    {
+        var root = CreateTempRoot();
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            var request = await CreateRequestAsync(root, Version, BuildTag);
+            var config = Path.Combine(request.PublishedAppDirectory, "appsettings.json");
+            await File.WriteAllTextAsync(config, settings, token);
+
+            var path = await new ServerPackageWriter().WritePackageFromPublishedAppAsync(request, token);
+            Assert.Equal(settings, await File.ReadAllTextAsync(config, token));
+            using var archive = ZipFile.OpenRead(path);
+            using var reader = new StreamReader(archive.GetEntry("appsettings.json")!.Open());
+            var expected = new System.Text.RegularExpressions.Regex("\"On\"", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                .Replace(settings, "\"Off\"", 1);
+            Assert.Equal(expected, await reader.ReadToEndAsync(token));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("appsettings.Battle.json", """{"Lakona":{"Hotfix":{"DebugWatcher":"On"}}}""")]
+    [InlineData("appsettings.json", """{"Lakona:Hotfix:DebugWatcher":true}""")]
+    [InlineData("appsettings.json", """{"Lakona:Hotfix:DebugWatcher":"auto"}""")]
+    [InlineData("appsettings.json", """{"Lakona:Hotfix:DebugWatcher":"Off","lakona":{"hotfix":{"debugwatcher":"On"}}}""")]
+    [InlineData("appsettings.json", """{"Lakona:Hotfix:DebugWatcher":["On"]}""")]
+    [InlineData("appsettings.json", """{"Lakona":""")]
+    public async Task Conflicting_packaged_settings_are_diagnosed_before_publication(string file, string settings)
+    {
+        var root = CreateTempRoot();
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            var request = await CreateRequestAsync(root, Version, BuildTag);
+            var config = Path.Combine(request.PublishedAppDirectory, file);
+            await File.WriteAllTextAsync(config, settings, token);
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                new ServerPackageWriter().WritePackageFromPublishedAppAsync(request, token));
+            Assert.Contains(file, failure.Message);
+            Assert.Contains("Lakona:Hotfix:DebugWatcher", failure.Message);
+            Assert.Equal(settings, await File.ReadAllTextAsync(config, token));
+            Assert.Empty(Directory.EnumerateFiles(request.OutputDirectory, "*.zip"));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public async Task WritePackageFromPublishedAppAsync_creates_rooted_zip_with_installed_hotfix()
     {

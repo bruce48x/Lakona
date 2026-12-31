@@ -284,8 +284,8 @@ admission limits. Enlarging replay history does not relieve backpressure.
 `Lakona:Hotfix:DebugWatcher` controls the local-development watcher that
 rebuilds and reloads the current Hotfix output through `reload.signal`. Its
 runtime default is `Off`; generated local projects explicitly set it to `On`.
-Production deployments should leave it off and use the installation and
-activation flow defined by
+Full server packages use `Off` in their staged configuration and reject an
+override that enables the watcher. Use the installation and activation flow in
 [Packaging and Deployment](./deployment.md#hotfix-installation-and-activation).
 
 ## Cluster

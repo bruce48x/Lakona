@@ -939,7 +939,9 @@ placement APIs and the method marked `[HotfixConfigureActors]`.
 
 Single-node local generation emits `Lakona:Hotfix:DebugWatcher=On` so rebuilds
 of `Server/Hotfix` use the current output directory and trigger reload through
-`reload.signal`.
+`reload.signal`. The [full package](../deployment.md#full-package-layout)
+selects versioned loading in its staging directory without changing this
+development setting in the project.
 
 Default local generation must not emit these keys:
 
