@@ -25,7 +25,7 @@ internal static class PlanValidator
         foreach (var file in plan.Files)
         {
             ValidatePath(file.RelativePath, diagnostics);
-            ValidateContent(file, diagnostics);
+            ValidateContent(plan.RootPath, file, diagnostics);
         }
 
         foreach (var directory in plan.Directories)
@@ -81,19 +81,27 @@ internal static class PlanValidator
         }
     }
 
-    private static void ValidateContent(GeneratedFile file, List<PlanDiagnostic> diagnostics)
+    private static void ValidateContent(string root, GeneratedFile file, List<PlanDiagnostic> diagnostics)
     {
-        if (file.Content.Contains(LegacyStarterName, StringComparison.Ordinal))
+        // The guide's title is user data. Keep checking the actual template.
+        var content = file.Content;
+        if (file.RelativePath == "README.md")
+        {
+            var heading = "# " + Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
+            var first = content.IndexOf('\n');
+            if (first >= 0 && content[..first].TrimEnd('\r') == heading) content = content[(first + 1)..];
+        }
+        if (content.Contains(LegacyStarterName, StringComparison.Ordinal))
         {
             diagnostics.Add(Error("LAKONA50005", $"Generated content contains legacy starter text: {file.RelativePath}", file.RelativePath));
         }
 
-        if (file.Content.Contains("\"Cluster\": { \"Enabled\"", StringComparison.Ordinal)
-            || file.Content.Contains("\"Hotfix\": { \"Enabled\"", StringComparison.Ordinal)
-            || file.Content.Contains("\"ReliablePush\": { \"Enabled\"", StringComparison.Ordinal)
-            || file.Content.Contains("Cluster.Enabled", StringComparison.Ordinal)
-            || file.Content.Contains("Hotfix.Enabled", StringComparison.Ordinal)
-            || file.Content.Contains("ReliablePush.Enabled", StringComparison.Ordinal))
+        if (content.Contains("\"Cluster\": { \"Enabled\"", StringComparison.Ordinal)
+            || content.Contains("\"Hotfix\": { \"Enabled\"", StringComparison.Ordinal)
+            || content.Contains("\"ReliablePush\": { \"Enabled\"", StringComparison.Ordinal)
+            || content.Contains("Cluster.Enabled", StringComparison.Ordinal)
+            || content.Contains("Hotfix.Enabled", StringComparison.Ordinal)
+            || content.Contains("ReliablePush.Enabled", StringComparison.Ordinal))
         {
             diagnostics.Add(Error("LAKONA50006", $"Generated content contains deprecated enabled config: {file.RelativePath}", file.RelativePath));
         }

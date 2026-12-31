@@ -407,6 +407,21 @@ public sealed class LakonaProjectCreatorTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData("Rpc" + "StarterDemo")]
+    [InlineData("Hotfix.Enabled")]
+    public async Task ProjectNameInReadmeIsNotTemplateConfiguration(string name)
+    {
+        var root = CreateTempRoot();
+        try
+        {
+            var result = await new LakonaProjectCreator(new GitUnavailableRunner()).CreateAsync(
+                new(name, root, LakonaClientEngine.Console), TestContext.Current.CancellationToken);
+            Assert.StartsWith("# " + name, File.ReadAllText(Path.Combine(result.RootPath, "README.md")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private sealed class GitFailure : IGitCommandRunner
     {
         public Task<GitCommandResult> RunAsync(string workingDirectory, string[] arguments, CancellationToken token) =>
