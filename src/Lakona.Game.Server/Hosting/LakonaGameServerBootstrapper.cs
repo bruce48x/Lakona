@@ -257,7 +257,7 @@ internal static class LakonaGameServerBootstrapper
     {
         var hotfixDirectory = Path.Combine(baseDirectory, "hotfix");
         if (!IsDebugWatcherEnabled(adminOptions))
-            return new VersionPointerHotfixAssemblySource(hotfixDirectory, "current.txt", "Server.Hotfix.dll");
+            return new VersionPointerHotfixAssemblySource(hotfixDirectory, adminOptions.BuildTag);
 
         if (File.Exists(Path.Combine(baseDirectory, "lakona-server.json")))
             throw new InvalidOperationException(

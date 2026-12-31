@@ -824,10 +824,10 @@ public sealed class LakonaGameServerTests
             var hotfixRoot = Path.Combine(root, "hotfix");
             var versionRoot = Path.Combine(hotfixRoot, "versions", "v2");
             Directory.CreateDirectory(versionRoot);
-            var assemblyPath = Path.Combine(versionRoot, "Server.Hotfix.dll");
+            var assemblyPath = Path.Combine(versionRoot, "Custom.Hotfix.dll");
             await File.WriteAllTextAsync(Path.Combine(hotfixRoot, "current.txt"), "v2", TestContext.Current.CancellationToken);
             await File.WriteAllTextAsync(assemblyPath, "dll", TestContext.Current.CancellationToken);
-            CompleteInstallation(versionRoot, "Server.Hotfix.dll", "test");
+            CompleteInstallation(versionRoot, "Custom.Hotfix.dll", "test");
 
             var services = new ServiceCollection().AddTestEndpointRuntimes();
             ConfigureDefaultHotfix(services, root, "Off");

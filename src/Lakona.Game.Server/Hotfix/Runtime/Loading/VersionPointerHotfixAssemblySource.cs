@@ -7,6 +7,15 @@ public sealed class VersionPointerHotfixAssemblySource : IHotfixAssemblySource
     private readonly string _rootDirectory;
     private readonly string _pointerFileName;
     private readonly string? _assemblyFileName;
+    private readonly string? _buildTag;
+
+    internal VersionPointerHotfixAssemblySource(string rootDirectory, string buildTag)
+    {
+        _rootDirectory = rootDirectory;
+        _pointerFileName = "current.txt";
+        _buildTag = buildTag;
+    }
+
     internal bool Uses(string directory) => _pointerFileName == "current.txt" &&
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)).Equals(
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(_rootDirectory)),
@@ -35,6 +44,8 @@ public sealed class VersionPointerHotfixAssemblySource : IHotfixAssemblySource
         var versionDirectory = PathValidation.GetContainedPath(versionsDirectory, version, "version");
         var store = new HotfixVersionStore(root);
         var manifest = await store.ReadVerifiedManifestAsync(version, cancellationToken).ConfigureAwait(false);
+        if (_buildTag != null && !StringComparer.Ordinal.Equals(_buildTag, manifest.BuildTag))
+            throw new InvalidOperationException($"Hotfix package BuildTag '{manifest.BuildTag}' does not match '{_buildTag}'.");
         if (_assemblyFileName != null && !StringComparer.Ordinal.Equals(_assemblyFileName, manifest.Assembly))
             throw new InvalidOperationException($"Hotfix manifest entry '{manifest.Assembly}' does not match '{_assemblyFileName}'.");
         var assemblyPath = PathValidation.GetContainedPath(versionDirectory, manifest.Assembly, nameof(manifest.Assembly));
