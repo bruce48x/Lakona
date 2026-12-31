@@ -1,6 +1,7 @@
 using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Guardrails;
 using Lakona.Game.Server.Hosting;
+using Lakona.Game.Server.Hotfix;
 
 namespace Lakona.Game.Server.Health;
 
@@ -12,6 +13,7 @@ public sealed class LakonaGameReadinessEvaluator
     private readonly LakonaGameRuntimeValidator _validator;
     private readonly LakonaServerReadinessState? _serverReadiness;
     private readonly DistributedWorkAdmissionGate? _admissionGate;
+    private readonly IHotfixManager? _hotfixManager;
 
     internal const string DistributedAdmissionClosedCode = "LAKONA10153";
 
@@ -36,7 +38,8 @@ public sealed class LakonaGameReadinessEvaluator
         LakonaHealthReadinessState readinessState,
         LakonaGameRuntimeValidator validator,
         LakonaServerReadinessState? serverReadiness,
-        DistributedWorkAdmissionGate? admissionGate = null)
+        DistributedWorkAdmissionGate? admissionGate = null,
+        IHotfixManager? hotfixManager = null)
     {
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _clusterOptions = clusterOptions ?? throw new ArgumentNullException(nameof(clusterOptions));
@@ -44,14 +47,15 @@ public sealed class LakonaGameReadinessEvaluator
         _validator = validator ?? throw new ArgumentNullException(nameof(validator));
         _serverReadiness = serverReadiness;
         _admissionGate = admissionGate;
+        _hotfixManager = hotfixManager;
     }
 
     public LakonaGameReadinessSnapshot Evaluate()
     {
-        var result = _validator.Validate(
-            _runtime,
-            _clusterOptions,
-            _readinessState.HotfixAssemblyPath);
+        // Current is the published snapshot, even during activation or from
+        // inside an older request's leased execution context.
+        var assemblyPath = _hotfixManager?.Current.SourcePath ?? _readinessState.HotfixAssemblyPath;
+        var result = _validator.Validate(_runtime, _clusterOptions, assemblyPath);
         var diagnostics = result.Diagnostics
             .Concat(_serverReadiness?.Diagnostics ?? [])
             .Concat(_admissionGate is not null && !_admissionGate.IsOpen

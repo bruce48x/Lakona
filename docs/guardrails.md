@@ -14,9 +14,18 @@ a value.
 
 `LakonaGameRuntimeValidator` reads `LakonaGameRuntimeOptions` directly. Its
 optional `ClusterOptions` supplies the effective node identity, and its optional
-Hotfix assembly path selects the actual startup artifact. Startup and readiness
-use the same built-in checks. Indexed error paths are constructed at the check
-site; no second configuration model is maintained.
+Hotfix assembly path selects the artifact to check. Startup and readiness use
+the same built-in checks. Indexed error paths are constructed at the check site.
+
+Startup verifies the artifact selected during component registration. Hosted
+readiness follows the currently published Hotfix assembly path, falling back
+to the startup path before first publication or when no source path is
+available. Validation, rejection and a pointer switch awaiting publication
+leave the serving generation in charge. A publication with warnings switches
+the check to the new file. If that file is missing, readiness returns HTTP 503
+with `LAKONA10071` until it is restored or another generation is published.
+This check alone does not fence distributed writes or verify restart and
+rollback packages. Removing an obsolete generation has no effect on readiness.
 
 In a host, startup and readiness validate each endpoint's serializer profile
 against the application's `RegisterEndpointSerializer` registrations. An

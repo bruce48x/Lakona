@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Lakona.Game.Cluster;
 using Lakona.Game.Server.Hosting;
+using Lakona.Game.Server.Hotfix;
 
 namespace Lakona.Game.Server.Health;
 
@@ -19,7 +20,8 @@ public static class LakonaHealthServiceCollectionExtensions
             provider.GetRequiredService<LakonaHealthReadinessState>(),
             provider.GetRequiredService<Guardrails.LakonaGameRuntimeValidator>(),
             provider.GetRequiredService<LakonaServerReadinessState>(),
-            provider.GetRequiredService<DistributedWorkAdmissionGate>()));
+            provider.GetRequiredService<DistributedWorkAdmissionGate>(),
+            provider.GetService<IHotfixManager>()));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ILakonaHealthHttpRoute, LakonaHealthHttpRoutes.LiveRoute>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ILakonaHealthHttpRoute, LakonaHealthHttpRoutes.ReadyRoute>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ILakonaHealthHttpRoute, LakonaHealthHttpRoutes.ClusterRoute>());
