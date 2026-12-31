@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Collections;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Lakona.Rpc.Core;
 using Microsoft.Extensions.Logging;
@@ -91,7 +92,10 @@ namespace Lakona.Rpc
                     String(Convert.ToString(item, System.Globalization.CultureInfo.InvariantCulture) ?? "");
                     return;
                 }
-                if (item is IDictionary dictionary)
+                // Only enumerate exact in-memory containers. Subclasses and interfaces can
+                // implement draining, blocking or otherwise stateful enumeration.
+                var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : null;
+                if (definition == typeof(Dictionary<,>) && item is IDictionary dictionary)
                 {
                     Add("{"); var count = 0;
                     foreach (DictionaryEntry entry in dictionary)
@@ -105,7 +109,7 @@ namespace Lakona.Rpc
                     }
                     Add("}"); return;
                 }
-                if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>) &&
+                if (definition == typeof(KeyValuePair<,>) &&
                     type.GetProperty("Key")!.GetValue(item) is string entryKey)
                 {
                     Add("{"); String(entryKey); Add(":");
@@ -115,6 +119,7 @@ namespace Lakona.Rpc
                 }
                 if (item is IEnumerable sequence)
                 {
+                    if (!type.IsArray && definition != typeof(List<>)) { String("[sequence omitted]"); return; }
                     Add("["); var count = 0;
                     foreach (var entry in sequence)
                     {
@@ -136,10 +141,30 @@ namespace Lakona.Rpc
                     if (!first) Add(","); first = false;
                     String(member.Name); Add(":");
                     if (excluded.Contains(member.Name)) { String("[redacted]"); continue; }
-                    Write(member is PropertyInfo p ? p.GetValue(item) : ((FieldInfo)member).GetValue(item), depth + 1);
+                    var field = member as FieldInfo ?? StorageFor((PropertyInfo)member);
+                    if (field is null) String("[property omitted]");
+                    else Write(field.GetValue(item), depth + 1);
                 }
                 Add("}");
             }
+        }
+
+        private static FieldInfo? StorageFor(PropertyInfo property)
+        {
+            // Never run application getters or infer private storage for a computed
+            // property. A missing compiler marker (including stripped metadata)
+            // means the property is unavailable for diagnostics.
+            var owner = property.DeclaringType!;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            if (property.GetMethod!.IsDefined(typeof(CompilerGeneratedAttribute), false))
+            {
+                var field = owner.GetField($"<{property.Name}>k__BackingField", flags);
+                if (field?.IsDefined(typeof(CompilerGeneratedAttribute), false) == true) return field;
+            }
+            if (owner.IsDefined(typeof(CompilerGeneratedAttribute), false) &&
+                owner.Name.StartsWith("<>f__AnonymousType", StringComparison.Ordinal))
+                return owner.GetField($"<{property.Name}>i__Field", flags);
+            return null;
         }
     }
 }

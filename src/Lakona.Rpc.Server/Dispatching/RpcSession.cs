@@ -276,30 +276,22 @@ namespace Lakona.Rpc.Server
             ReadOnlyMemory<byte> payload,
             RpcPushMetadata? metadata,
             CancellationToken cancellationToken = default) =>
-            await SendRawNotificationAsync<object>(serviceId, methodId, payload, metadata, cancellationToken, capture: false).ConfigureAwait(false);
+            await SendRawNotificationAsync(serviceId, methodId, payload, metadata, cancellationToken, NotificationWrites).ConfigureAwait(false);
 
-        internal async ValueTask SendRawNotificationAsync<TPayload>(int serviceId, int methodId, ReadOnlyMemory<byte> payload,
-            RpcPushMetadata? metadata, CancellationToken cancellationToken, bool capture = true,
-            RpcNotificationWrites? writes = null)
+        internal async ValueTask SendRawNotificationAsync(int serviceId, int methodId, ReadOnlyMemory<byte> payload,
+            RpcPushMetadata? metadata, CancellationToken cancellationToken, RpcNotificationWrites writes)
         {
             ThrowIfDisposed();
-            using var write = (writes ?? NotificationWrites).Enter(cancellationToken);
-            var snapshot = capture ? CaptureEncodedNotification<TPayload>(payload) : null;
+            using var write = writes.Enter(cancellationToken);
             using var writer = RpcEnvelopeCodec.BeginPushPayload(
                 serviceId,
                 methodId,
                 metadata);
             writer.Write(payload.Span);
             using var bytes = RpcEnvelopeCodec.CompletePayload(writer);
-            LogNotificationSent(serviceId, methodId, payload.Length, snapshot);
+            // Diagnostics must not run an extra deserializer against already encoded bytes.
+            LogNotificationSent(serviceId, methodId, payload.Length, snapshot: null);
             await SendFrameAsyncSerialized(bytes.Memory, write.Token).ConfigureAwait(false);
-        }
-
-        private string? CaptureEncodedNotification<T>(ReadOnlyMemory<byte> bytes)
-        {
-            if (PayloadLogger?.IsEnabled != true) return null;
-            try { return PayloadLogger.Capture(bytes.IsEmpty ? default : _serializer.Deserialize<T>(bytes)); }
-            catch { return "[payload unavailable]"; }
         }
 
         private void LogNotificationSent(int serviceId, int methodId, int payloadBytes, string? snapshot)

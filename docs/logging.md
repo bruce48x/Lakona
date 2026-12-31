@@ -300,13 +300,18 @@ Set `Lakona:Logging:Rpc:IncludePayload` to true to inspect client-facing DTOs
 under `Lakona.Game.Rpc`. For cluster DTOs, enable the independent
 ClusterRpc switch and set `Lakona.Game.Cluster.Rpc` to Trace. Set IncludePayload to false to keep only lifecycle logs.
 
-Snapshots include public instance properties and fields, omit `JsonIgnore`
-members, and replace case-insensitive `LoginToken`, `Password`, `Token`, `AccessToken`,
+Snapshots read public instance fields and the compiler storage of public C#
+auto-properties and anonymous properties. Computed getters and properties
+without recognizable storage appear as `[property omitted]`. Snapshots skip
+`JsonIgnore` members and replace case-insensitive `LoginToken`, `Password`, `Token`, `AccessToken`,
 `RefreshToken`, `ResumeTicket`, `Secret`, and `Payload` members or dictionary
 keys with `[redacted]`. Configured `RedactedMembers` add to that list. This is
 name-based exclusion, not automatic detection of sensitive values; applications
 must add their own credential and personal-data member names before enabling it.
-Binary arrays are represented by length. Snapshots cap nesting at four levels,
+Binary arrays are represented by length. Only arrays and exact `List<T>` and
+`Dictionary<TKey, TValue>` instances are traversed. Other enumerable values,
+including derived containers and single-use iterators, appear as
+`[sequence omitted]`. Snapshots cap nesting at four levels,
 collections at 32 items, and output at `MaxPayloadCharacters` (64–65536).
 Truncated output is diagnostic text, not necessarily valid JSON.
 
@@ -314,8 +319,8 @@ Filtering happens before DTO traversal. Formatting failures produce a fixed
 unavailable marker without exception details; payload logging failures cannot
 change the RPC result. Snapshotting completes synchronously before providers
 receive the event, so queued providers do not retain DTOs, pooled frames, or
-collectible Hotfix type metadata. DTO getters should be inexpensive and free of
-side effects; these bounds cannot interrupt a blocking getter or enumerator.
+collectible Hotfix type metadata. Diagnostics do not invoke custom DTO getters,
+consume iterators, or call the RPC codec a second time.
 
 Request snapshots follow successful typed deserialization on the server.
 Response snapshots capture the returned DTO, including exception-mapped results,
@@ -324,7 +329,9 @@ after sending the response. Correlate requests and completions by request ID and
 connection ID. Invalid payloads and rejected requests have
 no decoded DTO. Raw handlers, including the Cluster Actor wire protocol, retain
 length/metadata diagnostics rather than decoding unknown binary content.
-Typed notifications use the same snapshot policy.
+Typed notifications use the same snapshot policy. Sending already encoded
+notifications, including `SendRawAsync<TPayload>`, logs only metadata and
+length. The receiver can capture its normally decoded DTO.
 
 Standalone RPC logs call metadata at Trace by default. To include typed
 requests, responses and notifications, assign `new RpcPayloadLoggingOptions

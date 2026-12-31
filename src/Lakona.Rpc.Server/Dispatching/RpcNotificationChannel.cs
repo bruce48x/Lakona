@@ -41,8 +41,7 @@ public sealed class RpcNotificationChannel
         RpcPushMetadata? metadata,
         CancellationToken cancellationToken)
     {
-        return _session.SendRawNotificationAsync<TPayload>(serviceId, methodId, payload, metadata, cancellationToken,
-            writes: _writes);
+        return SendRawAsync(serviceId, methodId, payload, metadata, cancellationToken);
     }
 
     public ValueTask SendRawAsync(
@@ -52,13 +51,12 @@ public sealed class RpcNotificationChannel
         RpcPushMetadata? metadata = null,
         CancellationToken cancellationToken = default)
     {
-        return _session.SendRawNotificationAsync<object>(
+        return _session.SendRawNotificationAsync(
             serviceId,
             methodId,
             payload,
             metadata,
             cancellationToken,
-            capture: false,
             writes: _writes);
     }
 }

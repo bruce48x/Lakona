@@ -76,7 +76,9 @@ public sealed class GameRpcLoggingTests
             using var raw = await client.CallRawAsync(77, 2, writer => writer.Write(new byte[] { 1, 2 }), "RawService.Echo", deadline.Token);
             await received.Task.WaitAsync(deadline.Token);
             var notifications = provider.Entries.Where(e => e.Text.Contains("payload=") && e.Text.Contains("notify-alice")).ToArray();
-            Assert.Equal(include && !failingProvider ? 4 : 0, notifications.Length);
+            // The sender of an already encoded notification only has bytes. Only the receiving client decodes them.
+            Assert.Equal(include && !failingProvider ? 3 : 0, notifications.Length);
+            Assert.Equal(include && !failingProvider ? 1 : 0, notifications.Count(e => e.Category == "Lakona.Game.Rpc"));
             if (!failingProvider) Assert.Equal(4, provider.Entries.Count(e => e.Text.StartsWith("RPC notification ")));
             Assert.All(payloads.Concat(notifications), e => Assert.True(e.Category is "Lakona.Game.Rpc" or "Lakona.Game.Cluster.Rpc"));
             Assert.All(notifications, e => Assert.DoesNotContain("do-not-log", e.Text));
@@ -108,7 +110,7 @@ public sealed class GameRpcLoggingTests
     }
 
     [Fact]
-    public void Snapshot_is_bounded_redacts_nested_fields_and_contains_getter_failures()
+    public void Snapshot_is_bounded_redacts_nested_fields_and_does_not_invoke_custom_getters()
     {
         var options = new LakonaRpcLoggingOptions { IncludePayload = true, MaxPayloadCharacters = 128 };
         var snapshot = new Lakona.Rpc.PayloadSnapshot(options);
@@ -117,7 +119,18 @@ public sealed class GameRpcLoggingTests
         Assert.DoesNotContain("login-credential", snapshot.Format(new { LoginToken = "login-credential" }));
         Assert.Contains("redacted", redacted);
         Assert.True(snapshot.Format(new { Text = new string('x', 10000) }).Length <= 128);
-        Assert.Equal("[payload unavailable]", snapshot.Format(new Broken()));
+        Assert.Contains("[property omitted]", snapshot.Format(new Broken()));
+        var probe = new GetterProbe();
+        Assert.Contains("[property omitted]", snapshot.Format(probe));
+        Assert.False(probe.WasRead);
+        var derived = new CountedList { 999 };
+        Assert.Equal("\"[sequence omitted]\"", snapshot.Format(derived));
+        Assert.Equal(0, derived.Reads);
+        Assert.Contains("123", snapshot.Format(new List<int> { 123 }));
+        Assert.Contains("456", snapshot.Format(new[] { 456 }));
+        var larger = new Lakona.Rpc.PayloadSnapshot(new LakonaRpcLoggingOptions());
+        Assert.Contains("[item limit]", larger.Format(new int[33]));
+        Assert.Contains("[depth limit]", snapshot.Format(new { Child = new { Child = new { Child = new { Value = 1 } } } }));
     }
 
     [Theory]
@@ -133,6 +146,16 @@ public sealed class GameRpcLoggingTests
         logger?.Capture(probe);
         Assert.False(probe.WasRead);
         Assert.Empty(provider.Entries);
+    }
+
+    private sealed class CountedList : List<int>, System.Collections.IEnumerable
+    {
+        public int Reads;
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
+        {
+            Reads++;
+            return GetEnumerator();
+        }
     }
 
     private sealed class GetterProbe

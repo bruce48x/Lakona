@@ -11,7 +11,7 @@ using System.Text.Json;
 
 namespace Lakona.Rpc.Tests;
 
-public sealed class RpcRequestLoggingTests
+public sealed partial class RpcRequestLoggingTests
 {
     private static readonly RpcMethod<string, string> EchoMethod = new(1, 1);
     private static readonly RpcNotificationMethod<string> NotifyMethod = new(2, 2);
