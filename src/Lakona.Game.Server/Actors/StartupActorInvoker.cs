@@ -227,12 +227,10 @@ internal sealed class StartupActorInvoker(
 
         var node = affinityTarget.Node;
         var replicaId = StartupActorIdentity.CreateReplicaId(actorName, node);
-        var replicaActivation = await actorDirectory.AcquireAsync(
-            replicaId,
-            affinityTarget,
-            ActorActivationId.New(),
-            cancellationToken).ConfigureAwait(false);
-        if (replicaActivation.Record.OwnerReference != affinityTarget
+        // Only the replica lifecycle can acquire a claim. A stale descriptor
+        // during destroy/recreate must not leave a caller-created activation.
+        var replicaActivation = await actorDirectory.ResolveAsync(replicaId, cancellationToken).ConfigureAwait(false);
+        if (replicaActivation?.ActorId != replicaId || replicaActivation.OwnerReference != affinityTarget
             || !membership.Current.TryGetMember(affinityTarget, out var current)
             || !StartupActorIdentity.CanServe(current, actorName, policyHash))
         {
@@ -243,7 +241,7 @@ internal sealed class StartupActorInvoker(
             new StartupActorTarget(
                 replicaId,
                 node,
-                replicaActivation.Record),
+                replicaActivation),
             candidates.Count);
     }
 

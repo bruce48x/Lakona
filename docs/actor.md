@@ -584,7 +584,8 @@ Delivery waits for the exact replica to confirm retention. If its reply is
 lost, the next call can retry retention for that generation. A delayed reply
 cannot move the key back after failover. A withdrawn or incompatible
 descriptor pauses calls while the owner stays in Membership. After rollback
-the same owner can serve the key again.
+the same owner can serve the key again. Calls resolve the existing replica
+activation. Only replica creation may acquire a missing directory claim.
 
 Hotfix publication replaces Behavior on the existing replica without changing
 its affinity identity. An incompatible Behavior change requires explicit state

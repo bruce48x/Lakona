@@ -195,6 +195,54 @@ public sealed partial class StartupActorInvokerTests
         Assert.Equal([network.A], network.Deliveries);
     }
 
+    [Fact]
+    public async Task A_request_cannot_recreate_a_destroyed_replica_claim_from_a_stale_descriptor()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var member = Member("node-a", 1);
+        var identity = new LocalActorNodeIdentity(member.Reference.Node);
+        identity.Observe(member.Reference);
+        var directory = new TestActorDirectory();
+        await using var services = new ServiceCollection()
+            .AddSingleton(identity)
+            .AddLakonaGameServerActors()
+            .AddSingleton<IActorDirectory>(directory)
+            .BuildServiceProvider();
+        var catalog = services.GetRequiredService<ActorActivationCatalog>();
+        var id = StartupActorIdentity.CreateReplicaId("test", identity.NodeId);
+        await catalog.EnsureAsync<TestActor>(id, token);
+        var initial = Assert.IsType<ActorDirectoryRecord>(await directory.ResolveAsync(id, token));
+        var declaration = ActorStartupDeclaration.Create<TestActor, string>(context => context.Candidates.Single());
+        var membership = new ImmediateTestClusterMembership(new ClusterMembershipSnapshot(
+            member.Reference.Cluster, new MembershipViewId(1), [member]));
+        var hotfix = new HotfixRuntimeSnapshot(new NoopHotfixInvoker(), new EmptyServiceProvider(), [declaration], "build-1");
+        var affinity = new StartupActorAffinityDirectory(membership, new FixedClusterClientFactory(new RetainFailingRpcClient()), identity);
+        var invoker = new StartupActorInvoker(new StubHotfixAccessor(hotfix), new ClusterCapabilityIndex(membership),
+            identity, new RecordingRemoteInvoker(), new RemoteActorOptions(),
+            affinityDirectory: affinity, actorDirectory: directory, membership: membership);
+
+        var turns = 0;
+        Task<int> Call() => invoker.CallAsync<TestActor, string, Request, int>(
+            "tenant", "test", "Ping", 1, new Request("call"),
+            (actorId, _, ct) => catalog.AskAsync<TestActor, int>(actorId,
+                (_, _) => new ValueTask<int>(++turns), ct), token).AsTask();
+        Assert.Equal(1, await Call());
+        await catalog.DestroyAsync<TestActor>(id, token);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            Assert.Null(await directory.ResolveAsync(id, token));
+            var failure = await Record.ExceptionAsync(Call);
+            Assert.Null(await directory.ResolveAsync(id, token));
+            Assert.IsType<StartupActorUnavailableException>(failure);
+            Assert.Equal(1, turns);
+        }
+
+        await catalog.EnsureAsync<TestActor>(id, token);
+        var next = Assert.IsType<ActorDirectoryRecord>(await directory.ResolveAsync(id, token));
+        Assert.NotEqual(initial.ActivationId, next.ActivationId);
+        Assert.Equal(2, await Call());
+    }
+
     // Three real shard participants. Only the transport is replaced, so the
     // test can fail either side of the replica's retention commit.
     private sealed class AffinityNetwork : IClusterClientFactory
