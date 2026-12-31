@@ -15,36 +15,36 @@ internal static class RpcServerTelemetry
         LakonaRpcServerTelemetry.MeterName,
         typeof(RpcServerTelemetry).Assembly.GetName().Version?.ToString());
 
-    private static readonly Counter<long> RequestStarted = Meter.CreateCounter<long>(
+    private static readonly Counter<long>? RequestStarted = TryCreate(() => Meter.CreateCounter<long>(
         "lakona.rpc.server.request.started",
         unit: "{request}",
-        description: "RPC requests accepted for dispatch.");
+        description: "RPC requests accepted for dispatch."));
 
-    private static readonly Histogram<double> RequestDuration = Meter.CreateHistogram<double>(
+    private static readonly Histogram<double>? RequestDuration = TryCreate(() => Meter.CreateHistogram<double>(
         "lakona.rpc.server.request.duration",
         unit: "s",
-        description: "RPC request end-to-end duration through its terminal outcome.");
+        description: "RPC request end-to-end duration through its terminal outcome."));
 
-    private static readonly Histogram<double> RequestQueueDuration = Meter.CreateHistogram<double>(
+    private static readonly Histogram<double>? RequestQueueDuration = TryCreate(() => Meter.CreateHistogram<double>(
         "lakona.rpc.server.request.queue.duration",
         unit: "s",
-        description: "Time an RPC request waits for a Session concurrency slot.");
+        description: "Time an RPC request waits for a Session concurrency slot."));
 
-    private static readonly Counter<long> RequestOutcome = Meter.CreateCounter<long>(
+    private static readonly Counter<long>? RequestOutcome = TryCreate(() => Meter.CreateCounter<long>(
         "lakona.rpc.server.request.outcome",
         unit: "{request}",
-        description: "Terminal outcomes for RPC requests accepted by the Session.");
+        description: "Terminal outcomes for RPC requests accepted by the Session."));
 
     internal static void RecordRequestStarted(RpcMethodDescriptor? route)
     {
-        RequestStarted.Add(1, RouteTags(route));
+        Increment(RequestStarted, RouteTags(route));
     }
 
     internal static void RecordRequestQueueDuration(
         RpcMethodDescriptor? route,
         TimeSpan elapsed)
     {
-        RequestQueueDuration.Record(elapsed.TotalSeconds, RouteTags(route));
+        Observe(RequestQueueDuration, elapsed, RouteTags(route));
     }
 
     internal static void RecordRequestOutcome(
@@ -60,8 +60,28 @@ internal static class RpcServerTelemetry
             tags.Add("lakona.rpc.response.status_code", (int)value);
         }
 
-        RequestOutcome.Add(1, tags);
-        RequestDuration.Record(elapsed.TotalSeconds, tags);
+        Increment(RequestOutcome, tags);
+        Observe(RequestDuration, elapsed, tags);
+    }
+
+    // Both publication and recording can invoke third-party MeterListener code.
+    // Isolate each instrument without closures on the request path.
+    private static T? TryCreate<T>(Func<T> create) where T : Instrument
+    {
+        try { return create(); }
+        catch { return null; }
+    }
+
+    private static void Increment(Counter<long>? counter, in TagList tags)
+    {
+        try { counter?.Add(1, tags); }
+        catch { }
+    }
+
+    private static void Observe(Histogram<double>? histogram, TimeSpan elapsed, in TagList tags)
+    {
+        try { histogram?.Record(elapsed.TotalSeconds, tags); }
+        catch { }
     }
 
     private static TagList RouteTags(RpcMethodDescriptor? route)

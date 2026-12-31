@@ -132,6 +132,13 @@ bounded `lakona.rpc.request.outcome` values are `response`, `canceled`,
 present when a response status is known. Requests that enter the Session
 concurrency budget also emit `request.queue.duration`.
 
+Request frames and permits are returned before terminal measurements.
+Each metric is attempted independently. An exception in a synchronous
+listener can lose a sample for that listener or others, but cannot change
+the response, suppress the next metric, or consume a concurrency slot.
+Listeners must return promptly. A failure while publishing an instrument
+can disable that instrument for the lifetime of the process.
+
 Route classification is captured once at Session admission and reused for all
 four metrics, including overload, cancellation and disconnect outcomes. Registered
 routes retain numeric `lakona.rpc.service.id` and `lakona.rpc.method.id` tags.

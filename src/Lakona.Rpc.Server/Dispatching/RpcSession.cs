@@ -549,8 +549,9 @@ namespace Lakona.Rpc.Server
 
             if (!_run.Requests.Writer.TryWrite((req, startedAt, metricRoute)))
             {
-                req.Dispose();
-                _requestBudget.Release();
+                ReleaseRequest(req, enteredConcurrencyGate: false);
+                RpcServerTelemetry.RecordRequestOutcome(metricRoute, RpcServerTelemetry.ConnectionClosedOutcome,
+                    status: null, Stopwatch.GetElapsedTime(startedAt));
             }
             return default;
         }
@@ -599,16 +600,24 @@ namespace Lakona.Rpc.Server
             finally
             {
                 entered.TrySetResult(true);
-                RpcServerTelemetry.RecordRequestOutcome(
-                    metricRoute,
-                    outcome,
-                    status,
-                    Stopwatch.GetElapsedTime(startedAt));
-                req.Dispose();
-                if (enteredConcurrencyGate)
-                    _requestConcurrencyGate.Release();
+                var elapsed = Stopwatch.GetElapsedTime(startedAt);
+                // Terminal listeners execute synchronously and can fail or block.
+                // They must never own the payload or either request permit.
+                ReleaseRequest(req, enteredConcurrencyGate);
+                RpcServerTelemetry.RecordRequestOutcome(metricRoute, outcome, status, elapsed);
+            }
+        }
 
-                _requestBudget.Release();
+        private void ReleaseRequest(RpcRequestFrame request, bool enteredConcurrencyGate)
+        {
+            try { request.Dispose(); }
+            finally
+            {
+                try
+                {
+                    if (enteredConcurrencyGate) _requestConcurrencyGate.Release();
+                }
+                finally { _requestBudget.Release(); }
             }
         }
 

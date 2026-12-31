@@ -64,11 +64,52 @@ public sealed class RpcRouteTelemetryTests : IDisposable
     }
 
     [Theory]
+    [InlineData("started")]
+    [InlineData("queue.duration")]
+    [InlineData("outcome")]
+    [InlineData("duration")]
+    public async Task Throwing_listener_preserves_frames_slots_and_terminal_events(string fault)
+    {
+        // One slot and no spare queue capacity. The next request needs both permits back.
+        await using var fixture = new Fixture(new RpcServerLimits
+        {
+            MaxConcurrentRequestsPerSession = 1, MaxQueuedRequestsPerSession = 0
+        });
+        TransportFrame? payload = null;
+        fixture.Registry.Register(10, 20, (_, request, _) =>
+        {
+            payload = request.Payload;
+            return Reply(request, RpcStatus.NotFound);
+        });
+        var released = new ConcurrentQueue<bool>();
+        using var metrics = new Metrics(fault, () =>
+        {
+            try { _ = payload!.Memory; released.Enqueue(false); }
+            catch (ObjectDisposedException) { released.Enqueue(true); }
+        });
+        await fixture.StartAsync();
+        for (uint id = 1; id <= 2; id++)
+        {
+            await fixture.SendAsync(id, 10, 20, new byte[] { 42 });
+            using var response = await fixture.ReceiveAsync();
+            Assert.Equal(id, response.RequestId);
+            Assert.Equal(RpcStatus.NotFound, response.Status);
+            await metrics.WaitAsync("duration", (int)id);
+            Assert.True(released.TryDequeue(out var disposed) && disposed, "The request still owns its payload during terminal measurements.");
+        }
+        Assert.True(metrics.Faulted);
+        foreach (var name in new[] { "started", "queue.duration", "outcome", "duration" })
+            Assert.Equal(2, metrics.Count(name));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Overloaded_request_keeps_its_admission_category(bool known)
+    [InlineData(false, "outcome")]
+    [InlineData(true, "duration")]
+    public async Task Overloaded_request_keeps_its_admission_category(bool known, string? fault = null)
     {
-        using var metrics = new Metrics();
+        using var metrics = new Metrics(fault);
         var release = Signal();
         var entered = Signal();
         await using var fixture = new Fixture(new RpcServerLimits
@@ -94,6 +135,7 @@ public sealed class RpcRouteTelemetryTests : IDisposable
             Assert.Equal(3u, response.RequestId);
             Assert.Equal(RpcStatus.Overloaded, response.Status);
             await metrics.WaitAsync("duration", 1);
+            Assert.Equal(fault is not null, metrics.Faulted);
             var terminal = metrics.Items.Where(item => item.Name.EndsWith("outcome") || item.Name.EndsWith("duration") && !item.Name.Contains("queue")).ToArray();
             Assert.Equal(2, terminal.Length);
             Assert.All(terminal, item =>
@@ -264,8 +306,15 @@ public sealed class RpcRouteTelemetryTests : IDisposable
         private readonly MeterListener listener = new();
         private readonly Channel<bool> changed = Channel.CreateUnbounded<bool>();
         public ConcurrentQueue<Measurement> Items { get; } = new();
-        public Metrics()
+        private readonly string? _fault;
+        private readonly Action? _onOutcome;
+        private int _faulted;
+        public bool Faulted => Volatile.Read(ref _faulted) != 0;
+
+        public Metrics(string? fault = null, Action? onOutcome = null)
         {
+            _fault = fault;
+            _onOutcome = onOutcome;
             listener.InstrumentPublished = (instrument, current) =>
             {
                 if (instrument.Meter.Name == LakonaRpcServerTelemetry.MeterName) current.EnableMeasurementEvents(instrument);
@@ -276,8 +325,12 @@ public sealed class RpcRouteTelemetryTests : IDisposable
         }
         private void Record(Instrument instrument, ReadOnlySpan<KeyValuePair<string, object?>> tags)
         {
+            if (instrument.Name == "lakona.rpc.server.request.outcome") _onOutcome?.Invoke();
+            var fail = instrument.Name == "lakona.rpc.server.request." + _fault &&
+                Interlocked.Exchange(ref _faulted, 1) == 0;
             Items.Enqueue(new(instrument.Name, tags.ToArray()));
             changed.Writer.TryWrite(true);
+            if (fail) throw new InvalidOperationException("Test listener failure");
         }
         public int Count(string suffix) => Items.Count(item => item.Name == "lakona.rpc.server.request." + suffix);
         public Measurement Outcome() => Assert.Single(Items, item => item.Name.EndsWith(".outcome"));
@@ -309,11 +362,14 @@ public sealed class RpcRouteTelemetryTests : IDisposable
             await Client.ConnectAsync(Deadline.Token);
             await Server.StartAsync();
         }
-        public async Task SendAsync(uint request, int service, int method) =>
-            await Client.SendFrameAsync(RpcEnvelopeCodec.EncodeRequest(new RpcRequestEnvelope
+        public async Task SendAsync(uint request, int service, int method, ReadOnlyMemory<byte> payload = default)
+        {
+            using var frame = RpcEnvelopeCodec.EncodeRequest(new RpcRequestEnvelope
             {
-                RequestId = request, ServiceId = service, MethodId = method, Payload = ReadOnlyMemory<byte>.Empty
-            }), Deadline.Token);
+                RequestId = request, ServiceId = service, MethodId = method, Payload = payload
+            });
+            await Client.SendFrameAsync(frame, Deadline.Token);
+        }
         public async Task<RpcResponseFrame> ReceiveAsync()
         {
             using var frame = await Client.ReceiveFrameAsync(Deadline.Token);
