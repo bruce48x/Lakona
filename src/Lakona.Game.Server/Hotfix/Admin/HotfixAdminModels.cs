@@ -13,9 +13,14 @@ public sealed record HotfixStatusResponse(
     string? LastFailureMessage,
     string BuildTag)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public HotfixAdminOperation? ActiveOperation { get; init; }
     public HotfixAdminDiagnostic? LastOperationFailure { get; init; }
     public IReadOnlyList<string> LastOperationWarnings { get; init; } = [];
 }
+
+/// <summary>Progress of an operation on this controller. Sequence restarts with the process.</summary>
+public sealed record HotfixAdminOperation(long Sequence, string Kind, string Phase, string? TargetVersion);
 
 public sealed record HotfixActivateRequest(
     string Version,

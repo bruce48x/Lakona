@@ -7,15 +7,13 @@ using System.Text.Json;
 
 namespace Lakona.Game.Server.HotfixAdmin;
 
-public sealed class HotfixAdminController
+public sealed partial class HotfixAdminController
 {
     private readonly SemaphoreSlim _operationLock = new(1, 1);
     private readonly HotfixAdminOptions _options;
     private readonly HotfixVersionStore _store;
     private readonly IHotfixManager _manager;
     private readonly ILogger<HotfixAdminController> _logger;
-    private HotfixAdminDiagnostic? _lastOperationFailure;
-    private IReadOnlyList<string> _lastOperationWarnings = [];
 
     public HotfixAdminController(
         HotfixAdminOptions options,
@@ -29,79 +27,35 @@ public sealed class HotfixAdminController
         _logger = logger ?? NullLogger<HotfixAdminController>.Instance;
     }
 
-    public async Task<HotfixStatusResponse> GetStatusAsync(CancellationToken cancellationToken = default)
-    {
-        var current = await _store.ReadPointerAsync("current.txt", cancellationToken).ConfigureAwait(false);
-        var previous = await _store.ReadPointerAsync("previous.txt", cancellationToken).ConfigureAwait(false);
-        var snapshot = _manager.Current;
-        return new HotfixStatusResponse(
-            _options.DebugWatcher,
-            current,
-            previous,
-            snapshot.Version,
-            snapshot.DispatchTableVersion,
-            snapshot.Methods.Count,
-            snapshot.LastReloadStatus?.ToString(),
-            snapshot.LastFailureMessage,
-            _options.BuildTag)
-        {
-            LastOperationFailure = Volatile.Read(ref _lastOperationFailure),
-            LastOperationWarnings = Volatile.Read(ref _lastOperationWarnings)
-        };
-    }
-
     public async Task<HotfixStatusResponse> ActivateAsync(HotfixActivateRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        return await RunOperationAsync("activate", request.Version, () =>
         {
             RequireVersionSource(request.Version);
-            return await ActivateCoreAsync(request.Version, request.ExpectedCurrentVersion, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
+            return ActivateCoreAsync(request.Version, request.ExpectedCurrentVersion, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<HotfixStatusResponse> RollbackAsync(CancellationToken cancellationToken = default)
-    {
-        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+    public Task<HotfixStatusResponse> RollbackAsync(CancellationToken cancellationToken = default) =>
+        RunOperationAsync("rollback", null, async () =>
         {
             RequireVersionSource(null);
             var previous = await _store.ReadPointerAsync("previous.txt", cancellationToken).ConfigureAwait(false)
                 ?? throw Failure("HOTFIX_NO_PREVIOUS_VERSION", "request", null,
                     "No previous hotfix version is available.", "Install and activate a known-good version explicitly.");
             return await ActivateCoreAsync(previous, null, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
-    }
+        }, cancellationToken);
 
-    public async Task<HotfixStatusResponse> ReloadAsync(CancellationToken cancellationToken = default)
-    {
-        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+    public Task<HotfixStatusResponse> ReloadAsync(CancellationToken cancellationToken = default) =>
+        RunOperationAsync("reload", null, async () =>
         {
+            SetPhase("reload");
             var result = await _manager.ReloadAsync(cancellationToken).ConfigureAwait(false);
             if (!result.Succeeded)
-            {
                 throw ResultFailure(result, "reload", result.RequestedVersion);
-            }
-
-            Volatile.Write(ref _lastOperationWarnings, result.Diagnostics);
-            Volatile.Write(ref _lastOperationFailure, null);
-            return await GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
-    }
+            return result.Diagnostics;
+        }, cancellationToken);
 
     private void RequireVersionSource(string? candidate)
     {
@@ -111,11 +65,12 @@ public sealed class HotfixAdminController
                 "Reload the development directory or start a version-backed host before activation or rollback.");
     }
 
-    private async Task<HotfixStatusResponse> ActivateCoreAsync(
+    private async Task<IReadOnlyList<string>?> ActivateCoreAsync(
         string version,
         string? expectedCurrentVersion,
         CancellationToken cancellationToken)
     {
+        SetPhase("package", version);
         var oldCurrent = await _store.ReadPointerAsync("current.txt", cancellationToken).ConfigureAwait(false);
         var oldPrevious = await _store.ReadPointerAsync("previous.txt", cancellationToken).ConfigureAwait(false);
         if (expectedCurrentVersion is not null && !StringComparer.Ordinal.Equals(oldCurrent, expectedCurrentVersion))
@@ -148,10 +103,10 @@ public sealed class HotfixAdminController
             // A retry confirms the published version without consuming its rollback target.
             // Keep package/precondition checks above; explicit reload remains a separate operation.
             cancellationToken.ThrowIfCancellationRequested();
-            Volatile.Write(ref _lastOperationFailure, null);
-            return await GetStatusAsync(cancellationToken).ConfigureAwait(false);
+            return null;
         }
 
+        SetPhase("validation");
         var validationSource = new CurrentDirectoryHotfixAssemblySource(
             _store.VersionDirectory(version),
             manifest.Assembly);
@@ -162,36 +117,26 @@ public sealed class HotfixAdminController
         }
 
         var generation = _manager.Current.DispatchTableVersion;
+        SetPhase("reload");
+        if (changesVersion)
+            await SwitchPointersAsync(version, oldCurrent, oldPrevious, cancellationToken).ConfigureAwait(false);
         try
         {
-            if (changesVersion)
-            {
-                await _store.WritePointerAsync("previous.txt", oldCurrent, cancellationToken).ConfigureAwait(false);
-                await _store.WritePointerAsync("current.txt", version, cancellationToken).ConfigureAwait(false);
-            }
-
             var result = await _manager.ReloadAsync(cancellationToken).ConfigureAwait(false);
             if (!result.Succeeded)
             {
                 throw ResultFailure(result, "reload", version);
             }
-            Volatile.Write(ref _lastOperationWarnings,
-                Array.AsReadOnly(validation.Diagnostics.Concat(result.Diagnostics).Distinct(StringComparer.Ordinal).ToArray()));
+            return Array.AsReadOnly(validation.Diagnostics.Concat(result.Diagnostics).Distinct(StringComparer.Ordinal).ToArray());
         }
-        catch
+        catch (Exception failure)
         {
             var observed = _manager.Current;
             var published = observed.DispatchTableVersion != generation && observed.Version == version;
             if (changesVersion && !published)
-            {
-                await _store.WritePointerAsync("current.txt", oldCurrent, CancellationToken.None).ConfigureAwait(false);
-                await _store.WritePointerAsync("previous.txt", oldPrevious, CancellationToken.None).ConfigureAwait(false);
-            }
+                await RestorePointersAsync(oldCurrent, oldPrevious, failure).ConfigureAwait(false);
             throw;
         }
-
-        Volatile.Write(ref _lastOperationFailure, null);
-        return await GetStatusAsync(cancellationToken).ConfigureAwait(false);
     }
 
     internal HotfixAdminException InvalidRequest() => Failure("HOTFIX_INVALID_REQUEST", "request", null,
@@ -212,8 +157,7 @@ public sealed class HotfixAdminController
         var diagnostic = new HotfixAdminDiagnostic(code, stage, candidate, message, remediation,
             Guid.NewGuid().ToString("N"), current.Version, current.DispatchTableVersion,
             Array.AsReadOnly(diagnostics?.ToArray() ?? []));
-        Volatile.Write(ref _lastOperationFailure, diagnostic);
-        Volatile.Write(ref _lastOperationWarnings, Array.Empty<string>());
+        RecordFailure(diagnostic);
         _logger.LogWarning("Hotfix operation failed: {Code}, stage {Stage}, candidate {CandidateVersion}, correlation {CorrelationId}: {Message}",
             code, stage, candidate, diagnostic.CorrelationId, message);
         return new HotfixAdminException(diagnostic);

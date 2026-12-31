@@ -138,6 +138,13 @@ public sealed class HotfixActivationRetryTests
             // Observe the actual mutation boundary rather than relying on scheduling delays.
             var expectedCurrent = stage == "validation" ? current : operation == "rollback" ? "v1" : "v2";
             var expectedPrevious = stage == "validation" || operation == "repair" ? previous : current;
+            var status = await fixture.Admin.GetStatusAsync(Token).WaitAsync(TimeSpan.FromSeconds(5), Token);
+            var active = Assert.IsType<HotfixAdminOperation>(status.ActiveOperation);
+            Assert.Equal(operation == "rollback" ? "rollback" : "activate", active.Kind);
+            Assert.Equal(stage, active.Phase);
+            Assert.Equal(operation == "rollback" ? "v1" : "v2", active.TargetVersion);
+            Assert.Equal(expectedCurrent, status.CurrentPointerVersion);
+            Assert.Equal(expectedPrevious, status.PreviousPointerVersion);
             Assert.Equal(expectedCurrent, await fixture.Store.ReadPointerAsync("current.txt", Token));
             Assert.Equal(expectedPrevious, await fixture.Store.ReadPointerAsync("previous.txt", Token));
             if (cancel)
@@ -171,6 +178,92 @@ public sealed class HotfixActivationRetryTests
             await fixture.Admin.RollbackAsync(Token);
             await fixture.AssertStateAsync("v1", "v2", "v1");
         }
+    }
+
+    [Theory]
+    [InlineData("success")]
+    [InlineData("warning")]
+    [InlineData("cancel")]
+    [InlineData("reject")]
+    public async Task StatusTracksActivationWithoutWaitingForItsPublication(string outcome)
+    {
+        var participant = new BlockingPublicationParticipant();
+        await using var fixture = await Fixture.CreateAsync(participant);
+        var initial = fixture.Runtime.Current;
+        var route = new HotfixAdminStatusRoute(fixture.Admin);
+        var deadline = TimeSpan.FromSeconds(5);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        if (outcome == "warning")
+            fixture.Runtime.Reloaded += (_, _) => throw new InvalidOperationException("Observer failed.");
+
+        var entered = participant.BlockNextActivation();
+        var pending = fixture.Admin.ActivateAsync(new("v2", "v1", null), cancel.Token);
+        try
+        {
+            await entered.WaitAsync(deadline, Token);
+            using var json = await ReadStatusAsync();
+            var live = json.RootElement;
+            var operation = live.GetProperty("activeOperation");
+            Assert.Equal("activate", operation.GetProperty("kind").GetString());
+            Assert.Equal("reload", operation.GetProperty("phase").GetString());
+            Assert.Equal("v2", operation.GetProperty("targetVersion").GetString());
+            Assert.True(operation.GetProperty("sequence").GetInt64() > 0);
+            Assert.Equal("v2", live.GetProperty("currentPointerVersion").GetString());
+            Assert.Equal("v1", live.GetProperty("previousPointerVersion").GetString());
+            Assert.Equal("v1", live.GetProperty("loadedVersion").GetString());
+            Assert.Equal(initial.DispatchTableVersion, live.GetProperty("dispatchTableVersion").GetInt64());
+            Assert.Same(initial, fixture.Runtime.Current);
+            Assert.False(pending.IsCompleted);
+        }
+        finally
+        {
+            if (outcome == "cancel") cancel.Cancel();
+            if (outcome == "reject") participant.RejectActivation();
+            else participant.ReleaseActivation();
+        }
+
+        if (outcome == "cancel") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        else if (outcome == "reject") await Assert.ThrowsAsync<HotfixAdminException>(() => pending);
+        else Assert.Null((await pending).ActiveOperation);
+        using var stable = await ReadStatusAsync();
+        Assert.False(stable.RootElement.TryGetProperty("activeOperation", out _));
+        var completed = await fixture.Admin.GetStatusAsync(Token);
+        Assert.Equal(outcome switch
+        {
+            "reject" => "Failed",
+            "warning" => "SucceededWithWarnings",
+            _ => "Succeeded"
+        }, completed.LastReloadStatus);
+        Assert.Equal(outcome == "reject", completed.LastOperationFailure is not null);
+        Assert.Equal(outcome == "warning", completed.LastOperationWarnings.Count > 0);
+        if (outcome is "cancel" or "reject") await fixture.AssertStateAsync("v1", null, "v1");
+        else await fixture.AssertStateAsync("v2", "v1", "v2");
+
+        async Task<JsonDocument> ReadStatusAsync()
+        {
+            var response = await route.HandleAsync(new("GET", route.Path, Stream.Null, true), Token)
+                .AsTask().WaitAsync(deadline, Token);
+            Assert.Equal(200, response.StatusCode);
+            return JsonDocument.Parse(response.Body);
+        }
+    }
+
+    [Fact]
+    public async Task FailureReplacingCurrentPointerRestoresThePreviousFileAndEndsProgress()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.Store.WritePointerAsync("previous.txt", "v0", Token);
+        var path = Path.Combine(fixture.Root, "current.txt");
+        File.Move(path, path + ".saved");
+        Directory.CreateDirectory(path);
+
+        var failure = await Record.ExceptionAsync(() => fixture.Admin.ActivateAsync(new("v2", null, null), Token));
+        Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+        var status = await fixture.Admin.GetStatusAsync(Token);
+        Assert.Null(status.ActiveOperation);
+        Assert.Equal("v0", status.PreviousPointerVersion);
+        Assert.Equal("v1", status.LoadedVersion);
+        Assert.Equal(0, fixture.Manager.Reloads);
     }
 
     [Fact]
@@ -244,6 +337,7 @@ public sealed class HotfixActivationRetryTests
         await using var fixture = await Fixture.CreateAsync();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        long sequence = 0;
         fixture.Manager.BeforeReload = async token => { entered.TrySetResult(); await resume.Task.WaitAsync(token); };
         var first = fixture.Admin.ActivateAsync(new("v2", null, null), Token);
         Task<HotfixStatusResponse>? second = null;
@@ -252,6 +346,9 @@ public sealed class HotfixActivationRetryTests
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
             second = fixture.Admin.ActivateAsync(new("v2", null, null), Token);
             Assert.False(second.IsCompleted);
+            var live = await fixture.Admin.GetStatusAsync(Token).WaitAsync(TimeSpan.FromSeconds(5), Token);
+            sequence = Assert.IsType<HotfixAdminOperation>(live.ActiveOperation).Sequence;
+            Assert.Equal("activate", live.ActiveOperation.Kind);
         }
         finally
         {
@@ -262,6 +359,14 @@ public sealed class HotfixActivationRetryTests
         Assert.Equal(1, fixture.Manager.Reloads);
         await fixture.AssertStateAsync("v2", "v1", "v2");
         var generation = fixture.Runtime.Current.DispatchTableVersion;
+        fixture.Manager.BeforeReload = async token =>
+        {
+            var status = await fixture.Admin.GetStatusAsync(token).WaitAsync(TimeSpan.FromSeconds(5), token);
+            var operation = Assert.IsType<HotfixAdminOperation>(status.ActiveOperation);
+            Assert.Equal("reload", operation.Kind);
+            Assert.Equal("reload", operation.Phase);
+            Assert.True(operation.Sequence > sequence);
+        };
         await fixture.Admin.ReloadAsync(Token);
         Assert.True(fixture.Runtime.Current.DispatchTableVersion > generation);
         await fixture.AssertStateAsync("v2", "v1", "v2");
@@ -275,17 +380,17 @@ public sealed class HotfixActivationRetryTests
         public ControlledManager Manager { get; }
         public HotfixAdminController Admin { get; }
 
-        private Fixture()
+        private Fixture(IHotfixRuntimePublicationParticipant[] participants)
         {
             Store = new(Root);
-            Runtime = new(new VersionPointerHotfixAssemblySource(Root, "current.txt", "Server.Hotfix.dll"));
+            Runtime = new(new VersionPointerHotfixAssemblySource(Root, "current.txt", "Server.Hotfix.dll"), participants: participants);
             Manager = new(Runtime);
             Admin = new(new HotfixAdminOptions { HotfixRoot = Root, BuildTag = "test" }, Store, Manager);
         }
 
-        public static async Task<Fixture> CreateAsync()
+        public static async Task<Fixture> CreateAsync(params IHotfixRuntimePublicationParticipant[] participants)
         {
-            var fixture = new Fixture();
+            var fixture = new Fixture(participants);
             try
             {
                 await fixture.WriteVersionAsync("v1");
@@ -324,6 +429,7 @@ public sealed class HotfixActivationRetryTests
         public async Task AssertStateAsync(string current, string? previous, string loaded)
         {
             var status = await Admin.GetStatusAsync(Token);
+            Assert.Null(status.ActiveOperation);
             Assert.Equal(current, status.CurrentPointerVersion);
             Assert.Equal(previous, status.PreviousPointerVersion);
             Assert.Equal(loaded, status.LoadedVersion);

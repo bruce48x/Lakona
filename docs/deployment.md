@@ -282,7 +282,20 @@ full package. Unrecognized responses from older servers retain their original
 body. Unexpected route exceptions still use the generic local-admin error and
 server-side logging; cancellation continues to propagate.
 
-`loadedVersion` and `dispatchTableVersion` describe the published generation at
+`GET /_lakona/hotfix/status` adds `activeOperation` only during an admin
+operation. Its controller-local `sequence` increases for each admitted request.
+`kind` is `activate`, `rollback` or `reload`. The `phase` identifies request
+checks, package checks, validation, reload or pointer restoration
+(`request`, `package`, `validation`, `reload`, `restore`). `targetVersion` is
+present when known. A reload can show the target pointer alongside an older
+loaded generation until publication. Poll again after the operation ends.
+Status samples both pointers together with respect to this controller's writes.
+Long-running validation and publication leave status available. External file
+edits and independent processes do not participate in this synchronization.
+
+`lastReloadStatus` records the most recent reload result. A rejection leaves the
+serving generation intact. Standalone validation and clean cancellation preserve
+that result. `loadedVersion` and `dispatchTableVersion` describe the published generation at
 the time of the diagnostic, separately from the rejected candidate. They do not
 assert application health. Status retains `lastOperationFailure` for the latest
 expected admin failure in this process, including validation failures that do
