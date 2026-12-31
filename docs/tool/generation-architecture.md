@@ -144,13 +144,23 @@ before the output writer can create its staging directory.
 2. Before rendering, use the selected .NET SDK to resolve direct Unity
    dependencies for `netstandard2.1` in a temporary SDK project. Read the
    resolved package set from `project.assets.json` for `packages.config`
-   and stage the matching archives in a private bootstrap feed. The
-   generated client keeps its configured public source.
+   and retain the selected archive bytes. Stage them in a private feed.
+   The generated client keeps its configured public source.
 3. After planning, run NuGetForUnity in a temporary source-free editor
-   project. Check identities, versions, and required runtime assemblies
-   before copying the verified `Assets/Packages` tree into project staging.
-   Generated repositories track that tree so the first editor open after
-   cloning can compile without another restore.
+   project. Disable `InstallFromCache` there so the local NuGetForUnity
+   cache cannot override the feed. Check package identities and versions
+   and verify imported assets against the selected archives.
+4. Copy the verified `Assets/Packages` tree into staging. Generated
+   repositories track that tree so the first editor open after cloning
+   can compile without another restore.
+
+The [asset verifier](../../src/Lakona.ProjectSystem/Generation/Execution/UnityPackageAssets.cs)
+allows flattened runtime libraries. It checks Lakona DLLs against the
+`netstandard2.1` copies in the archives. RPC and MemoryPack analyzers
+must retain their import paths, the `RoslynAnalyzer` label, and disabled
+player plugin settings. For WebSocket, also verify the Unity bridge
+sources, assembly definition, and `LakonaWebSocket.jslib`, including
+enabled imports for WebGL and WeixinMiniGame.
 
 An unavailable editor, startup failure, timeout, or incomplete restore
 prevents publication. Timeout or cancellation terminates the launched
@@ -160,7 +170,8 @@ project. If exit cannot be confirmed, report the PID and retained path.
 The five Unity clients in this repository use the same SDK resolver, package
 catalog, manifest renderer, archive staging and verification. Their
 [maintenance script](../../scripts/unity/restore-samples.ps1) builds local
-packages and invokes NuGetForUnity.Cli before opening the editor. Only these
+packages and resolves candidate packages in an isolated cache before
+running NuGetForUnity.Cli. Open the editor after this step. Only these
 samples ignore the restored cache. Their dependency manifests remain tracked.
 
 ### Project Publication
