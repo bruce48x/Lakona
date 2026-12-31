@@ -118,6 +118,54 @@ public sealed class ClusterClientFactoryTests
         Assert.Equal(1, transportFactory.Transport!.DisposeCount);
     }
 
+    [Theory]
+    [InlineData("negotiate", false)]
+    [InlineData("negotiate", true)]
+    [InlineData("construct", false)]
+    [InlineData("construct", true)]
+    [InlineData("start", false)]
+    [InlineData("start", true)]
+    public async Task Failed_connection_releases_its_current_owner_once_and_preserves_the_failure(
+        string stage, bool failCleanup)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var failure = new IOException(stage);
+        var cleanup = failCleanup ? new IOException("dispose") : null;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transports = new RecordingTransportFactory
+        {
+            Configure = transport =>
+            {
+                transport.DisposeRelease = release;
+                transport.DisposeError = cleanup;
+                if (stage == "negotiate") transport.NegotiationError = failure;
+                if (stage == "start") transport.StartError = failure;
+            }
+        };
+        var logger = new RecordingLoggerFactory { Error = stage == "construct" ? failure : null };
+        await using var factory = new ClusterClientFactory(CreateChannel(transports), loggerFactory: logger);
+        var target = CreateTarget("tcp://127.0.0.1:20010", "bbbbbbbb-0000-0000-0000-000000000001");
+        var call = factory.GetClientAsync(target, ct).AsTask();
+        var connection = Assert.Single(transports.Transports);
+        Task close;
+        try
+        {
+            await connection.Disposing.Task.WaitAsync(Deadline, ct);
+            Assert.False(call.IsCompleted);
+            close = factory.DisposeAsync().AsTask();
+            Assert.False(close.IsCompleted);
+        }
+        finally { release.TrySetResult(); }
+
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => call.WaitAsync(Deadline, ct)));
+        Assert.Same(cleanup, failure.Data[ClusterConnectionCleanup.FailureKey]);
+        await close.WaitAsync(Deadline, ct);
+        Assert.Equal(1, connection.DisposeCount);
+        Assert.False(connection.IsConnected);
+        Assert.Equal(stage != "negotiate", connection.Negotiated);
+        Assert.Equal(stage == "start", connection.StartAttempted);
+    }
+
     [Fact]
     public async Task GetClientAsync_propagates_the_server_logger_factory_to_outbound_rpc_clients()
     {
@@ -567,6 +615,7 @@ public sealed class ClusterClientFactoryTests
         public List<ClusterEndpoint> Calls { get; } = new();
 
         public List<IdleTransport> Transports { get; } = new();
+        public Action<IdleTransport>? Configure { get; init; }
 
         public ValueTask<ITransport> ConnectAsync(
             ClusterEndpoint endpoint,
@@ -575,6 +624,7 @@ public sealed class ClusterClientFactoryTests
             cancellationToken.ThrowIfCancellationRequested();
             Calls.Add(endpoint);
             var transport = new IdleTransport();
+            Configure?.Invoke(transport);
             Transports.Add(transport);
             return new ValueTask<ITransport>(transport);
         }
@@ -653,6 +703,11 @@ public sealed class ClusterClientFactoryTests
         private bool _negotiated;
         private readonly Channel<TransportFrame> _responses = Channel.CreateUnbounded<TransportFrame>();
 
+        public bool Negotiated => _negotiated;
+        public bool StartAttempted { get; private set; }
+        public Exception? NegotiationError { get; set; }
+        public Exception? StartError { get; set; }
+        public Exception? DisposeError { get; set; }
         public bool RespondToRequests { get; set; }
         public int RequestCount;
         public int DisposeCount;
@@ -666,6 +721,11 @@ public sealed class ClusterClientFactoryTests
         public ValueTask ConnectAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (Negotiated)
+            {
+                StartAttempted = true;
+                if (StartError is not null) throw StartError;
+            }
             IsConnected = true;
             return default;
         }
@@ -699,6 +759,7 @@ public sealed class ClusterClientFactoryTests
             var request = Interlocked.Exchange(ref _negotiationRequest, null);
             if (request is not null)
             {
+                if (NegotiationError is not null) throw NegotiationError;
                 var response = request.ToArray();
                 response[5] = 2;
                 _negotiated = true;
@@ -720,6 +781,7 @@ public sealed class ClusterClientFactoryTests
             IsConnected = false;
             _responses.Writer.TryComplete();
             Disposed.TrySetResult();
+            if (DisposeError is not null) throw DisposeError;
         }
 
         public void Disconnect()
@@ -762,6 +824,7 @@ public sealed class ClusterClientFactoryTests
 
     private sealed class RecordingLoggerFactory : ILoggerFactory
     {
+        public Exception? Error { get; init; }
         public List<string> Categories { get; } = new();
 
         public void AddProvider(ILoggerProvider provider)
@@ -770,6 +833,7 @@ public sealed class ClusterClientFactoryTests
 
         public ILogger CreateLogger(string categoryName)
         {
+            if (Error is not null) throw Error;
             Categories.Add(categoryName);
             return Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
         }

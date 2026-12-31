@@ -626,6 +626,12 @@ copies or `ClusterMessage` payload wrapping. Allocation changes to this path nee
 a focused benchmark and architecture assessment; shared buffer ownership follows
 [RPC frame ownership](rpc/architecture.md#frame-ownership).
 
+The outbound channel owns a connection during negotiation. The factory owns
+the negotiated transport until the RPC client constructor returns. From then
+on only the runtime disposes the transport, even if startup fails. Connection
+failure retains its original exception. A concurrent cleanup error is attached
+as `Lakona.ClusterConnectionCleanupFailure` when the exception allows it.
+
 The outbound client factory observes RPC connection state changes and evicts
 `Stopped` or `Disposed` runtimes from its connection cache. Because state
 notifications are asynchronous, it also checks the runtime state before

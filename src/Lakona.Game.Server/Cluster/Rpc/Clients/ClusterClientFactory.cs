@@ -122,19 +122,21 @@ namespace Lakona.Game.Cluster.Rpc
             ClientKey key,
             ClientEntry entry)
         {
-            RpcClientRuntime? runtime = null;
+            IAsyncDisposable? owner = null;
             try
             {
                 using var timeout = CreateConnectTimeout(_shutdown.Token);
                 var effectiveToken = timeout?.Token ?? _shutdown.Token;
                 var transport = await _channel.ConnectAsync(endpoint, effectiveToken).ConfigureAwait(false);
-                runtime = new RpcClientRuntime(new RpcClientOptions(transport, _serializer)
+                owner = transport;
+                var runtime = new RpcClientRuntime(new RpcClientOptions(transport, _serializer)
                 {
                     KeepAlive = _options.KeepAlive,
                     LoggerFactory = _loggerFactory,
                     PayloadLogging = _payloadLogging
                 });
-                var connectedRuntime = runtime;
+                // Constructor success transfers ownership, including failures during StartAsync.
+                owner = runtime;
                 runtime.ConnectionStateChanged += change =>
                 {
                     if (change.CurrentState is RpcClientConnectionState.Stopped or RpcClientConnectionState.Disposed)
@@ -145,26 +147,18 @@ namespace Lakona.Game.Cluster.Rpc
                 runtime.Disconnected += reason =>
                 {
                     RemoveCached(key, entry);
-                    _ = DisposeRuntimeAsync(entry, connectedRuntime);
+                    _ = DisposeRuntimeAsync(entry, runtime);
                 };
-                await runtime.StartAsync(CancellationToken.None).ConfigureAwait(false);
+                await runtime.StartAsync(effectiveToken).ConfigureAwait(false);
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
                 return runtime;
             }
-            catch
+            catch (Exception error)
             {
-                try
-                {
-                    if (runtime is not null)
-                    {
-                        await runtime.DisposeAsync().ConfigureAwait(false);
-                    }
-                }
-                finally
-                {
-                    ReleaseOwnership(entry);
-                }
+                if (owner is not null)
+                    await ClusterConnectionCleanup.AfterFailureAsync(owner, error).ConfigureAwait(false);
+                ReleaseOwnership(entry);
                 throw;
             }
         }
@@ -256,8 +250,16 @@ namespace Lakona.Game.Cluster.Rpc
             }
 
             var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(_options.ConnectTimeout.Value);
-            return timeout;
+            try
+            {
+                timeout.CancelAfter(_options.ConnectTimeout.Value);
+                return timeout;
+            }
+            catch
+            {
+                timeout.Dispose();
+                throw;
+            }
         }
 
         private sealed class ClientEntry

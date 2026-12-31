@@ -58,9 +58,9 @@ internal sealed class ClusterRpcChannel
                 cancellationToken).ConfigureAwait(false);
             return connection;
         }
-        catch
+        catch (Exception error)
         {
-            await connection.DisposeAsync().ConfigureAwait(false);
+            await ClusterConnectionCleanup.AfterFailureAsync(connection, error).ConfigureAwait(false);
             throw;
         }
     }
