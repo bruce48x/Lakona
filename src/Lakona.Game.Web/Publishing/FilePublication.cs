@@ -24,6 +24,8 @@ internal sealed record FileChange(string Path, byte[]? Original, byte[] Updated)
 
 internal static class FilePublication
 {
+    private const string Committed = "COMMITTED";
+    private const string RolledBack = "ROLLED BACK";
     private const string Recovery = "recover.txt";
 
     internal static string NewStage(string root) => Path.Combine(root, $".client-add-{Guid.NewGuid():N}");
@@ -34,6 +36,7 @@ internal static class FilePublication
         {
             var journal = Path.Combine(directory, Recovery);
             if (!File.Exists(journal)) continue;
+            if (File.ReadLines(journal).LastOrDefault() is Committed or RolledBack) continue;
             throw new IOException($"An interrupted update needs review. Check {journal} before continuing.");
         }
     }
@@ -55,6 +58,7 @@ internal static class FilePublication
         var installed = new Stack<(FileChange File, string Staged)>();
         try
         {
+            File.WriteAllText(journal, $"PREPARED\nDestination: {destination ?? "(files only)"}\n");
             for (var i = 0; i < changes.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -75,6 +79,7 @@ internal static class FilePublication
             token.ThrowIfCancellationRequested();
             if (handoff != null)
             {
+                File.AppendAllText(journal, $"Publishing -> {destination}\n");
                 handoff();
             }
         }
@@ -88,11 +93,11 @@ internal static class FilePublication
             }
             if (errors.Count != 1)
                 throw new IOException($"Review recovery files in {stage}", new AggregateException(errors));
-            File.Delete(journal);
+            Finish(journal, RolledBack);
             throw;
         }
-        File.Delete(journal);
-        return null;
+        // No fallible housekeeping can turn a completed handoff into a retry.
+        return Finish(journal, Committed);
     }
 
     private static void RollBack(FileChange item, string staged)
@@ -107,6 +112,20 @@ internal static class FilePublication
             throw new IOException($"Concurrent edit retained at {item.Path}.");
         }
         if (item.Original != null) File.Move(staged + ".bak", item.Path);
+    }
+
+    private static string? Finish(string journal, string status)
+    {
+        try
+        {
+            File.AppendAllText(journal, status + "\n");
+            File.Delete(journal);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"{status}. Review the completed operation and clean up {journal}. {ex.Message}";
+        }
     }
 
     internal static string? Cleanup(string stage)

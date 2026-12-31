@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Lakona.Game.Web;
 using System.Text.RegularExpressions;
 using Lakona.ProjectSystem.Generation.Domain;
 using Lakona.ProjectSystem.Generation.Execution;
@@ -152,7 +153,7 @@ public sealed class LakonaClientAdder
                 UnityPackages = inputs.Packages };
         }
         var root = plan.Project.RootPath;
-        var stage = Path.Combine(root, $".client-add-{Guid.NewGuid():N}");
+        var stage = FilePublication.NewStage(root);
         var builder = new GenerationPlanBuilder(stage);
         AdditionalClientRenderer.Render(spec, builder, plan.Endpoint, plan.Request.Arena);
         var generation = builder.Build();
@@ -168,12 +169,12 @@ public sealed class LakonaClientAdder
                     Path.Combine(stage, "Client"), spec.DotNetExecutablePath, cancellationToken).ConfigureAwait(false);
             }
             EnsureFree(plan);
-            plan.Files.Publish(stage, cancellationToken, plan.ClientPath);
+            if (plan.Files.Publish(stage, cancellationToken, plan.ClientPath) is { } notice)
+                plan.Warn(notice);
         }
         finally
         {
-            if (Directory.Exists(stage) && !File.Exists(Path.Combine(stage, "recover.txt")))
-                Directory.Delete(stage, recursive: true);
+            if (FilePublication.Cleanup(stage) is { } notice) plan.Warn(notice);
         }
     }
 }

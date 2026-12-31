@@ -47,6 +47,31 @@ public sealed class ClientFileTransactionTests : IDisposable
         Assert.Throws<IOException>(() => FilePublication.CheckRecovery(root));
     }
 
+    [Fact]
+    public void CommittedDirectoryIsNotReportedAsFailedWhenTheJournalIsLocked()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var stage = Stage();
+        var journal = Path.Combine(stage, "recover.txt");
+        var client = Path.Combine(root, "Client");
+        var source = Directory.CreateDirectory(Path.Combine(stage, "Client")).FullName;
+        FileStream? hold = null;
+        try
+        {
+            var warning = FilePublication.Publish(root, stage, [], () => { }, Token, client, () =>
+            {
+                hold = File.Open(journal, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                Directory.Move(source, client);
+            });
+            Assert.Contains(journal, warning);
+            Assert.True(Directory.Exists(client));
+            Assert.Contains(client, File.ReadAllText(journal));
+            Assert.Equal("COMMITTED", File.ReadLines(journal).Last());
+            FilePublication.CheckRecovery(root);
+        }
+        finally { hold?.Dispose(); }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

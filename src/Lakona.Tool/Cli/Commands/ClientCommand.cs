@@ -84,7 +84,9 @@ internal sealed class ClientCommand(ToolText text, ICliTerminal terminal)
             terminal.WriteLine(plan.ToString());
             if (!dryRun)
             {
+                var previousNotice = plan.Notice;
                 await adder.AddAsync(plan, cancellationToken).ConfigureAwait(false);
+                if (plan.Notice != null && plan.Notice != previousNotice) terminal.WriteErrorLine(plan.Notice);
                 terminal.WriteLine($"OK  {plan.ClientPath}");
             }
             return 0;

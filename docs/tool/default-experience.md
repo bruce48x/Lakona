@@ -49,6 +49,10 @@ Use `--template arena` only with the unmodified starter contracts and
 local starter address. Both templates share the existing contracts.
 Game logic and UI changes need to be ported separately.
 
+After an interruption, inspect `.client-add-*/recover.txt` and its backups before
+retrying. A `COMMITTED` entry means the output is already in place.
+Verify the result and clean up its temporary directory.
+
 ### Select a listener
 
 The preview reads `Lakona:Endpoints` from App's `appsettings.json`.
