@@ -1,3 +1,4 @@
+using Lakona.Game.Cluster.Actors;
 using Lakona.Rpc.Core;
 using MemoryPack;
 
@@ -40,7 +41,7 @@ internal sealed partial class ActorDirectoryRequest
 [MemoryPackable(GenerateType.VersionTolerant)]
 internal sealed partial class ActorDirectoryReply
 {
-    [MemoryPackOrder(0)] public int Status { get; set; }
+    [MemoryPackOrder(0)] public int Status { get; set; } = (int)ActorDirectoryOperationStatus.Unavailable;
     [MemoryPackOrder(1)] public long View { get; set; }
     [MemoryPackOrder(2)] public ActorDirectoryRecordDto? Record { get; set; }
 }

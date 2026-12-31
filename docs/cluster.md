@@ -710,6 +710,13 @@ values in one committed Membership view. Every Active node contributes 30
 virtual partitions. An Actor id therefore has one directory partition owner;
 it does not have a per-Actor database row or a fixed three-node replica set.
 
+Only an applied lookup with no record confirms absence. An unavailable,
+stale or inconsistent reply cannot complete a destroy request. A redirect
+carries no record and triggers bounded routing retries. Successful acquisition
+returns the exact proposal, while a conflict returns the incumbent claim.
+Successful release returns no record. A release conflict must identify a
+different claim. Activation IDs must be nonempty.
+
 When Membership advances, each node installs the new ring and locks every hash
 range whose owner changed before serving that range. A request using the old
 view is redirected to the new owner and cannot write behind the lock. For two

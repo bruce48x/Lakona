@@ -85,6 +85,8 @@ internal sealed class DistributedActorDirectory :
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(proposedOwner);
+        if (proposedActivation.Value == Guid.Empty)
+            throw new ArgumentException("An activation ID is required.", nameof(proposedActivation));
         var result = await ExecuteAsync(
                 ActorDirectoryProtocol.Acquire,
                 actorId,
@@ -116,6 +118,8 @@ internal sealed class DistributedActorDirectory :
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(expectedOwner);
+        if (expectedActivation.Value == Guid.Empty)
+            throw new ArgumentException("An activation ID is required.", nameof(expectedActivation));
         var result = await ExecuteAsync(
                 ActorDirectoryProtocol.Release,
                 actorId,
@@ -344,7 +348,7 @@ internal sealed class DistributedActorDirectory :
         {
             result = await partition.AcquireAsync(
                     actorId,
-                    Host(request),
+                    ActorDirectoryWire.DecodeClaimOwner(request),
                     new ActorActivationId(request.Activation),
                     new MembershipViewId(request.View),
                     cancellationToken)
@@ -354,7 +358,7 @@ internal sealed class DistributedActorDirectory :
         {
             result = await partition.ReleaseAsync(
                     actorId,
-                    Host(request),
+                    ActorDirectoryWire.DecodeClaimOwner(request),
                     new ActorActivationId(request.Activation),
                     new MembershipViewId(request.View),
                     cancellationToken)
@@ -630,12 +634,13 @@ internal sealed class DistributedActorDirectory :
                 reply = await client.CallAsync(method, request, cancellationToken).ConfigureAwait(false);
             }
 
-            var result = Result(reply);
+            var result = ActorDirectoryWire.DecodeReply(
+                method.MethodId, reply, ring.Membership, actorId, claimOwner, activation);
             if (result.Status != ActorDirectoryOperationStatus.RefreshRequired) return result;
             if (membershipRefresher is not null)
                 await membershipRefresher.RefreshAsync(cancellationToken).ConfigureAwait(false);
-            if (reply.View > ring.View.Value)
-                await EnsureViewAsync(new MembershipViewId(reply.View), cancellationToken).ConfigureAwait(false);
+            if (result.View.CompareTo(ring.View) > 0)
+                await EnsureViewAsync(result.View, cancellationToken).ConfigureAwait(false);
         }
 
         throw new ActorDirectoryUnavailableException(
@@ -700,7 +705,7 @@ internal sealed class DistributedActorDirectory :
                     "Actor Directory snapshot returned an incomplete page sequence.");
             foreach (var dto in reply.Records)
             {
-                var record = Record(dto);
+                var record = ActorDirectoryWire.DecodeRecord(dto);
                 if (!actorIds.Add(record.ActorId))
                     throw new ActorDirectoryUnavailableException(
                         $"Actor Directory snapshot repeated Actor '{record.ActorId.Value}'.");
@@ -838,7 +843,7 @@ internal sealed class DistributedActorDirectory :
                         throw new ActorDirectoryUnavailableException(
                             $"Actor activation catalog on '{member.Reference}' returned an incomplete "
                             + "page sequence.");
-                    records.AddRange(reply.Records.Select(Record));
+                    records.AddRange(reply.Records.Select(ActorDirectoryWire.DecodeRecord));
                     if (!reply.HasMore) return records;
                 }
             }
@@ -943,13 +948,6 @@ internal sealed class DistributedActorDirectory :
         Record = result.Record is null ? null : Dto(result.Record)
     };
 
-    private static ActorDirectoryOperationResult Result(ActorDirectoryReply reply) => new(
-        Enum.IsDefined(typeof(ActorDirectoryOperationStatus), reply.Status)
-            ? (ActorDirectoryOperationStatus)reply.Status
-            : ActorDirectoryOperationStatus.Unavailable,
-        new MembershipViewId(reply.View),
-        reply.Record is null ? null : Record(reply.Record));
-
     private static ActorDirectoryRecordDto Dto(ActorDirectoryRecord record) => new()
     {
         ActorId = record.ActorId.Value,
@@ -958,20 +956,6 @@ internal sealed class DistributedActorDirectory :
         HostIncarnation = record.OwnerReference.Incarnation.Value,
         Activation = record.ActivationId.Value
     };
-
-    private static ActorDirectoryRecord Record(ActorDirectoryRecordDto value) => new(
-        ActorId.From(value.ActorId),
-        new NodeReference(
-            new ClusterIncarnationId(value.HostCluster),
-            new NodeId(value.HostNode),
-            new NodeIncarnationId(value.HostIncarnation)),
-        new ActorActivationId(value.Activation),
-        DateTimeOffset.UtcNow);
-
-    private static NodeReference Host(ActorDirectoryRequest request) => new(
-        new ClusterIncarnationId(request.HostCluster),
-        new NodeId(request.HostNode),
-        new NodeIncarnationId(request.HostIncarnation));
 
     private static ActorDirectoryRangeDto Dto(ActorDirectoryRange range) => new()
     {

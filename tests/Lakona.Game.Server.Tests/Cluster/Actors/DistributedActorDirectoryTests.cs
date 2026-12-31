@@ -2344,6 +2344,8 @@ public sealed partial class DistributedActorDirectoryTests
 
         public ConcurrentQueue<int> MethodIds { get; } = [];
 
+        public Action<ActorDirectoryReply>? EditReply { get; set; }
+
         public bool FailAcknowledge { get; init; }
 
         public int PartitionSnapshotFailuresRemaining;
@@ -2592,6 +2594,7 @@ public sealed partial class DistributedActorDirectoryTests
                     activationSnapshotRequest,
                     (ActorDirectorySnapshotReply)reply);
             }
+            if (reply is ActorDirectoryReply operation) network.EditReply?.Invoke(operation);
             return (TResult)reply;
         }
 
