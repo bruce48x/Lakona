@@ -63,6 +63,10 @@ whole-registry snapshot. Population gauges may lag state changes by the reuse
 window plus scan time; a collection crossing expiry can observe two snapshots.
 Use lifecycle state, not cached metrics, for admission or resume decisions.
 
+Actor mailbox metrics and trace listeners are diagnostic only. Listener
+exceptions cannot reject accepted work, replace the business outcome, stop
+the mailbox or keep its admission token. A failed listener can lose samples.
+
 The Actor meter emits `lakona.game.actor.activation.active`,
 `lakona.game.actor.activation.metadata`, and
 `lakona.game.actor.activation.released`. Actor Directory removes released

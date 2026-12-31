@@ -229,16 +229,18 @@ to finish even if its parent returns or throws early.
 
 For local and remote Actor calls and posts, the caller owns the distributed-work
 admission token until the mailbox accepts the message. Rejection or an exception before acceptance
-releases that token on the calling path. After acceptance, the execution
-callback releases it in `finally`, whether the Behavior succeeds or fails.
+releases that token on the calling path. The accepting mailbox owns the token
+until the turn finishes, including any inline child work. If the mailbox
+itself terminates, it releases the tokens of unexecuted entries, fails pending
+calls and reports undelivered posts as dead letters.
 Returning from `PostAsync`, or canceling or timing out a call's result wait,
 does not release an accepted message's token: shutdown must still wait for
 queued and executing work to finish. Cancellation between the initial check
 and mailbox admission follows the same pre-acceptance cleanup.
 The generated local call path uses the framework Actor runtime's internal
-mailbox acceptance notification. A custom `IActorRuntime` cannot replace that
-runtime when a distributed-work admission gate is supplied; it is rejected
-before dispatch rather than reporting an unverified drain.
+mailbox acceptance tracking. A custom `IActorRuntime` is rejected for calls
+when a distributed-work admission gate is supplied. A custom post adapter
+must invoke each accepted callback once so it can return the token.
 
 Local acceptance-only posts start a new wait-dependency chain when their turn
 runs. A sender that has finished its turn can therefore receive a call back

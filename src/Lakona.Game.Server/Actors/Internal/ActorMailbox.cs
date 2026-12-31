@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Lakona.Game.Server.Observability;
 using System.Threading.Channels;
 
 namespace Lakona.Game.Server.Actors.Internal;
@@ -135,7 +136,7 @@ internal sealed class ActorMailbox
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        LakonaActorDiagnostics.CallStartedCounter.Add(1);
+        DiagnosticSink.Write(static () => LakonaActorDiagnostics.CallStartedCounter.Add(1));
 
         long startedAt = Stopwatch.GetTimestamp();
         TaskCompletionSource<object?> response = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -442,7 +443,7 @@ internal sealed class ActorMailbox
             if (!published) _availableSlots.Release();
         }
 
-        entry.Work.OnAccepted?.Invoke();
+        entry.Work.Admission?.Accept();
         RecordAccepted(entry);
         return true;
     }
@@ -450,7 +451,7 @@ internal sealed class ActorMailbox
     private void RecordAccepted(ActorMailboxEntry entry)
     {
         Interlocked.Increment(ref _enqueuedCount);
-        LakonaActorDiagnostics.MessageAcceptedCounter.Add(1, CreateKindTag(entry));
+        DiagnosticSink.Write(entry, static item => LakonaActorDiagnostics.MessageAcceptedCounter.Add(1, CreateKindTag(item)));
     }
 
     private async Task ProcessAsync()
@@ -466,6 +467,11 @@ internal sealed class ActorMailbox
                     {
                         await DispatchAsync(entry).ConfigureAwait(false);
                     }
+                    catch (Exception failure)
+                    {
+                        FailAccepted(entry, failure);
+                        throw;
+                    }
                     finally
                     {
                         Interlocked.Increment(ref _processedCount);
@@ -476,15 +482,27 @@ internal sealed class ActorMailbox
         }
         catch (Exception exception)
         {
+            BeginStopping();
             _channel.Writer.TryComplete(exception);
-            while (_channel.Reader.TryRead(out _))
+            while (_channel.Reader.TryRead(out var entry))
             {
                 DecrementQueued();
+                FailAccepted(entry, exception);
                 _availableSlots.Release();
             }
 
             throw;
         }
+    }
+
+    private void FailAccepted(ActorMailboxEntry entry, Exception failure)
+    {
+        // A terminal reader failure must settle each accepted item, including
+        // posts with no response and callers that have already stopped waiting.
+        try { entry.Work.Admission?.Complete(); }
+        catch (Exception cleanup) { failure = new AggregateException(failure, cleanup); }
+        if (entry.Response is { } response) response.TrySetException(failure);
+        else _diagnostics.PublishDeadLetter(_actorId, entry.Work, "Actor mailbox terminated.");
     }
 
     private async ValueTask DispatchAsync(ActorMailboxEntry entry)
@@ -494,56 +512,37 @@ internal sealed class ActorMailbox
         ActorCallContext currentCallContext = new(_actorId, callChain);
         long startedAt = _slowMessageThreshold is null ? 0 : Stopwatch.GetTimestamp();
 
-        using Activity? activity = StartDispatchActivity(entry);
-        activity?.SetTag("lakona.game.actor.type", _actorType.FullName ?? _actorType.Name);
-        activity?.SetTag("lakona.game.actor.message.type", entry.Work.MessageType);
-        activity?.SetTag("lakona.game.actor.message.kind", entry.Response is null ? "send" : "call");
-
+        using var trace = ActorDispatchTrace.Start(entry, _actorType);
         Exception? error = null;
         object? result = null;
-
         try
         {
             _setCurrentCallContext(currentCallContext);
             result = await _dispatch(entry.Work).ConfigureAwait(false);
-            activity?.SetStatus(ActivityStatusCode.Ok);
         }
         catch (Exception exception)
         {
             error = exception;
-            activity?.SetStatus(ActivityStatusCode.Error);
-            activity?.SetTag("exception.type", exception.GetType().FullName);
         }
         finally
         {
             currentCallContext.Deactivate();
             _setCurrentCallContext(previousCallContext);
-            LakonaActorDiagnostics.MessageProcessedCounter.Add(1, CreateKindTag(entry));
+        }
 
-            if (_slowMessageThreshold is { } threshold)
-            {
-                TimeSpan elapsed = Stopwatch.GetElapsedTime(startedAt);
-                if (elapsed >= threshold)
-                {
-                    activity?.AddEvent(new ActivityEvent(
-                        "Lakona.Game.Actor.SlowMessage",
-                        tags: new ActivityTagsCollection
-                        {
-                            ["lakona.game.actor.slow_message.elapsed_ms"] = elapsed.TotalMilliseconds
-                        }));
-                    activity?.SetTag("lakona.game.actor.slow_message", true);
-                    activity?.SetTag("lakona.game.actor.slow_message.elapsed_ms", elapsed.TotalMilliseconds);
-                    _diagnostics.PublishSlowMessage(_actorId, entry.Work, elapsed);
-                }
-            }
+        entry.Work.Admission?.Complete();
+        if (error is null) entry.Response?.TrySetResult(result);
+        else entry.Response?.TrySetException(error);
 
-            if (error is null)
+        trace.Finish(error);
+        DiagnosticSink.Write(entry, static item => LakonaActorDiagnostics.MessageProcessedCounter.Add(1, CreateKindTag(item)));
+        if (_slowMessageThreshold is { } threshold)
+        {
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(startedAt);
+            if (elapsed >= threshold)
             {
-                entry.Response?.TrySetResult(result);
-            }
-            else
-            {
-                entry.Response?.TrySetException(error);
+                trace.Slow(elapsed);
+                _diagnostics.PublishSlowMessage(_actorId, entry.Work, elapsed);
             }
         }
     }
@@ -557,9 +556,8 @@ internal sealed class ActorMailbox
     private void Reject(ActorWorkItem work, string metricReason, string reason)
     {
         Interlocked.Increment(ref _rejectedCount);
-        LakonaActorDiagnostics.MessageRejectedCounter.Add(1, new KeyValuePair<string, object?>(
-            "reason",
-            metricReason));
+        DiagnosticSink.Write(metricReason, static value => LakonaActorDiagnostics.MessageRejectedCounter.Add(
+            1, new KeyValuePair<string, object?>("reason", value)));
         _diagnostics.PublishDeadLetter(_actorId, work, reason);
     }
 
@@ -592,20 +590,5 @@ internal sealed class ActorMailbox
     private static KeyValuePair<string, object?> CreateKindTag(ActorMailboxEntry entry)
     {
         return new KeyValuePair<string, object?>("kind", entry.Response is null ? "send" : "call");
-    }
-
-    private static Activity? StartDispatchActivity(ActorMailboxEntry entry)
-    {
-        if (entry.ParentActivityContext.TraceId != default)
-        {
-            return LakonaActorDiagnostics.ActivitySource.StartActivity(
-                "Lakona.Actor.Actor.Dispatch",
-                ActivityKind.Internal,
-                entry.ParentActivityContext);
-        }
-
-        return LakonaActorDiagnostics.ActivitySource.StartActivity(
-            "Lakona.Actor.Actor.Dispatch",
-            ActivityKind.Internal);
     }
 }

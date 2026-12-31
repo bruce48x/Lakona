@@ -248,8 +248,8 @@ internal sealed class HotfixActorClusterHandler
                     descriptor.ActorType,
                     actorId,
                     wireRequest.TargetProof.ActivationId,
-                    CreateTellCallback(accessor, header.MethodId, request, admission),
-                    cancellationToken, admission.Accept, lifetime.Deadline);
+                    CreateTellCallback(accessor, header.MethodId, request),
+                    cancellationToken, admission, lifetime.Deadline);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || lifetime.IsExpired)
             {
@@ -281,24 +281,20 @@ internal sealed class HotfixActorClusterHandler
                         wireRequest.TargetProof.ActivationId,
                         async (actor, ct) =>
                         {
-                            try
-                            {
-                                // Acquire inside the turn: the caller can stop waiting
-                                // while accepted work is still queued or running.
-                                using var executionLease = accessor.AcquireCurrent();
-                                using var dispatchScope = executionLease.EnterDispatchScope();
-                                return await executionLease.Snapshot.DispatchTable!.InvokeActorAsync(
-                                        header.MethodId,
-                                        actor,
-                                        request,
-                                        descriptor.ResultType,
-                                        ct)
-                                    .ConfigureAwait(false);
-                            }
-                            finally { admission.Complete(); }
+                            // Acquire inside the turn: the caller can stop waiting
+                            // while accepted work is still queued or running.
+                            using var executionLease = accessor.AcquireCurrent();
+                            using var dispatchScope = executionLease.EnterDispatchScope();
+                            return await executionLease.Snapshot.DispatchTable!.InvokeActorAsync(
+                                    header.MethodId,
+                                    actor,
+                                    request,
+                                    descriptor.ResultType,
+                                    ct)
+                                .ConfigureAwait(false);
                         },
                         cancellationToken,
-                        admission.Accept, lifetime.Deadline)
+                        admission, lifetime.Deadline)
                     .ConfigureAwait(false);
             }
             catch (ActorCallException exception)
@@ -430,21 +426,16 @@ internal sealed class HotfixActorClusterHandler
     private static Func<IActor, CancellationToken, ValueTask> CreateTellCallback(
         IHotfixRuntimeAccessor accessor,
         ulong methodId,
-        object? request,
-        ActorWorkAdmission admission)
+        object? request)
     {
         // Keep the queued closure separate from admission-time descriptors and leases.
         // Only the executing turn owns a generation, just as for local posts and calls.
         return async (actor, ct) =>
         {
-            try
-            {
-                using var lease = accessor.AcquireCurrent();
-                using var dispatchScope = lease.EnterDispatchScope();
-                await lease.Snapshot.DispatchTable!.InvokeActorAsync(
-                    methodId, actor, request, typeof(void), ct).ConfigureAwait(false);
-            }
-            finally { admission.Complete(); }
+            using var lease = accessor.AcquireCurrent();
+            using var dispatchScope = lease.EnterDispatchScope();
+            await lease.Snapshot.DispatchTable!.InvokeActorAsync(
+                methodId, actor, request, typeof(void), ct).ConfigureAwait(false);
         };
     }
 }

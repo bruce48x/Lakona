@@ -1,5 +1,7 @@
 namespace Lakona.Game.Server.Actors;
 
+// Acceptance transfers admission to the actual turn. Complete it on execution
+// or terminal mailbox failure, independently of the caller's wait.
 internal interface IActorActivationDispatcher
 {
     ActorTellResult TryTellExact(
@@ -8,7 +10,7 @@ internal interface IActorActivationDispatcher
         ActorActivationId activationId,
         Func<IActor, CancellationToken, ValueTask> message,
         CancellationToken cancellationToken = default,
-        Action? onAccepted = null,
+        ActorWorkAdmission? admission = null,
         ActorAdmissionDeadline deadline = default);
 
     ValueTask<object?> AskExactAsync(
@@ -17,6 +19,6 @@ internal interface IActorActivationDispatcher
         ActorActivationId activationId,
         Func<IActor, CancellationToken, ValueTask<object?>> message,
         CancellationToken cancellationToken = default,
-        Action? onAccepted = null,
+        ActorWorkAdmission? admission = null,
         ActorAdmissionDeadline deadline = default);
 }

@@ -32,11 +32,9 @@ public static class HotfixActorMailboxDispatch
         var admission = Enter(admissionGate);
         try
         {
-            await catalog.TellAsync<TActor>(actorId, async (actor, ct) =>
-            {
-                try { await HotfixDispatch.InvokeActorAsync(runtimeAccessor, methodId, actor, request, ct).ConfigureAwait(false); }
-                finally { admission.Complete(); }
-            }, cancellationToken, admission.Accept).ConfigureAwait(false);
+            await catalog.TellAsync<TActor>(actorId,
+                (actor, ct) => HotfixDispatch.InvokeActorAsync(runtimeAccessor, methodId, actor, request, ct),
+                cancellationToken, admission).ConfigureAwait(false);
         }
         finally { admission.CompleteIfRejected(); }
     }
@@ -51,42 +49,30 @@ public static class HotfixActorMailboxDispatch
         CancellationToken cancellationToken)
         where TActor : class, IActor
     {
-        DistributedWorkAdmission admission = default;
-        if (admissionGate is not null && !admissionGate.TryEnter(out admission))
-        {
-            return ActorTellResult.ActorUnavailable;
-        }
+        if (admissionGate is null)
+            return runtime.TryTell<TActor>(actorId, Invoke, cancellationToken);
+        if (!admissionGate.TryEnter(out var token)) return ActorTellResult.ActorUnavailable;
 
-        var accepted = false;
+        var admission = new ActorWorkAdmission(admissionGate, token);
         try
         {
-            var result = runtime.TryTell<TActor>(
-                actorId,
-                async (actor, executionToken) =>
-                {
-                    try
-                    {
-                        await HotfixDispatch.InvokeActorAsync(
-                            runtimeAccessor,
-                            methodId,
-                            actor,
-                            request,
-                            executionToken).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        if (admission.IsAdmitted) admissionGate!.Exit(admission);
-                    }
-                },
-                cancellationToken);
-            accepted = result == ActorTellResult.Accepted;
+            if (runtime is ActorActivationCatalog catalog)
+                return catalog.TryTell<TActor>(actorId, Invoke, cancellationToken, admission);
+
+            // Custom runtimes expose acceptance only through TryTell's return
+            // value. They continue to own invoking the callback after acceptance.
+            var result = runtime.TryTell<TActor>(actorId, async (actor, ct) =>
+            {
+                try { await Invoke(actor, ct).ConfigureAwait(false); }
+                finally { admission.Complete(); }
+            }, cancellationToken);
+            if (result == ActorTellResult.Accepted) admission.Accept();
             return result;
         }
-        finally
-        {
-            // Until the mailbox accepts ownership, every exit belongs to the caller.
-            if (!accepted && admission.IsAdmitted) admissionGate!.Exit(admission);
-        }
+        finally { admission.CompleteIfRejected(); }
+
+        ValueTask Invoke(TActor actor, CancellationToken ct) =>
+            HotfixDispatch.InvokeActorAsync(runtimeAccessor, methodId, actor, request, ct);
     }
 
     public static async ValueTask<TResult> AskAsync<TActor, TRequest, TResult>(
@@ -109,11 +95,9 @@ public static class HotfixActorMailboxDispatch
         var admission = Enter(admissionGate);
         try
         {
-            return await catalog.AskAsync<TActor, TResult>(actorId, async (actor, ct) =>
-            {
-                try { return await HotfixDispatch.InvokeActorAsync<TResult>(runtimeAccessor, methodId, actor, request, ct).ConfigureAwait(false); }
-                finally { admission.Complete(); }
-            }, cancellationToken, admission.Accept).ConfigureAwait(false);
+            return await catalog.AskAsync<TActor, TResult>(actorId,
+                (actor, ct) => HotfixDispatch.InvokeActorAsync<TResult>(runtimeAccessor, methodId, actor, request, ct),
+                cancellationToken, admission).ConfigureAwait(false);
         }
         finally { admission.CompleteIfRejected(); }
     }

@@ -1301,12 +1301,16 @@ public sealed partial class HotfixActorClusterHandlerTests
             ActorActivationId activationId,
             Func<IActor, CancellationToken, ValueTask> message,
             CancellationToken cancellationToken = default,
-            Action? onAccepted = null,
+            ActorWorkAdmission? admission = null,
             ActorAdmissionDeadline deadline = default)
         {
             deadline.ThrowIfExpired(cancellationToken);
-            var result = TryTell(actorType, actorId, message, CancellationToken.None);
-            if (result == ActorTellResult.Accepted) onAccepted?.Invoke();
+            var result = TryTell(actorType, actorId, async (actor, ct) =>
+            {
+                try { await message(actor, ct); }
+                finally { admission?.Complete(); }
+            }, CancellationToken.None);
+            if (result == ActorTellResult.Accepted) admission?.Accept();
             return result;
         }
 
@@ -1316,11 +1320,15 @@ public sealed partial class HotfixActorClusterHandlerTests
             ActorActivationId activationId,
             Func<IActor, CancellationToken, ValueTask<object?>> message,
             CancellationToken cancellationToken = default,
-            Action? onAccepted = null,
+            ActorWorkAdmission? admission = null,
             ActorAdmissionDeadline deadline = default)
         {
             deadline.ThrowIfExpired(cancellationToken);
-            return AskAsync(actorType, actorId, message, cancellationToken, onAccepted);
+            return AskAsync(actorType, actorId, async (actor, ct) =>
+            {
+                try { return await message(actor, ct); }
+                finally { admission?.Complete(); }
+            }, cancellationToken, admission);
         }
 
         public Type? LastActorType { get; private set; }
@@ -1403,10 +1411,10 @@ public sealed partial class HotfixActorClusterHandlerTests
             ActorId id,
             Func<IActor, CancellationToken, ValueTask<object?>> message,
             CancellationToken cancellationToken = default,
-            Action? onAccepted = null)
+            ActorWorkAdmission? admission = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            onAccepted?.Invoke();
+            admission?.Accept();
             return await RunAskAsync(actorType, id, message, CancellationToken.None)
                 .AsTask().WaitAsync(cancellationToken);
         }

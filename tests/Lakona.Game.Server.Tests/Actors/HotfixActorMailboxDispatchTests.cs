@@ -7,7 +7,8 @@ using Xunit;
 
 namespace Lakona.Game.Server.Tests.Actors;
 
-public sealed class HotfixActorMailboxDispatchTests
+[Collection(ActorPopulationMetricsCollectionNames.Diagnostics)]
+public sealed partial class HotfixActorMailboxDispatchTests
 {
     private static readonly ActorId Id = new("admission/post");
 
@@ -216,12 +217,14 @@ public sealed class HotfixActorMailboxDispatchTests
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Fail, Completed;
+        public int Calls;
     }
 
     public sealed class CallBehavior
     {
         public async ValueTask<int> AskAsync(TestActor actor, CallControl control)
         {
+            Interlocked.Increment(ref control.Calls);
             control.Entered.TrySetResult();
             await control.Release.Task;
             control.Completed = true;
@@ -239,13 +242,15 @@ public sealed class HotfixActorMailboxDispatchTests
         private readonly HotfixActorMethodDescriptor descriptor;
         private readonly Accessor accessor;
         public ActorActivationCatalog Catalog { get; }
-        public CallFixture(bool tell, TimeSpan timeout, int capacity = 4096)
+        public CallFixture(bool tell, TimeSpan timeout, int capacity = 4096,
+            Action<ActorRuntimeOptions>? configure = null)
         {
             this.tell = tell;
             services = new ServiceCollection().AddLakonaGameServerActors(options =>
             {
                 options.CallTimeout = timeout;
                 options.MailboxCapacity = capacity;
+                configure?.Invoke(options);
             }).BuildServiceProvider();
             Catalog = services.GetRequiredService<ActorActivationCatalog>();
             var method = tell ? nameof(CallBehavior.TellAsync) : nameof(CallBehavior.AskAsync);
@@ -260,6 +265,9 @@ public sealed class HotfixActorMailboxDispatchTests
         public Task Call(CallControl control, IDistributedWorkAdmissionGate gate, CancellationToken ct) => tell
             ? HotfixActorMailboxDispatch.TellAsync<TestActor, CallControl>(Catalog, Id, accessor, descriptor.MethodId, control, gate, ct).AsTask()
             : HotfixActorMailboxDispatch.AskAsync<TestActor, CallControl, int>(Catalog, Id, accessor, descriptor.MethodId, control, gate, ct).AsTask();
+        public ActorTellResult Post(CallControl control, IDistributedWorkAdmissionGate gate, CancellationToken ct) =>
+            HotfixActorMailboxDispatch.TryTell<TestActor, CallControl>(
+                Catalog, Id, accessor, descriptor.MethodId, control, gate, ct);
         public async ValueTask DisposeAsync()
         {
             await services.DisposeAsync();

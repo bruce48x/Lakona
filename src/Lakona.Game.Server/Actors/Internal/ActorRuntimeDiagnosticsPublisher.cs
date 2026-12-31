@@ -1,3 +1,5 @@
+using Lakona.Game.Server.Observability;
+
 namespace Lakona.Game.Server.Actors.Internal;
 
 internal sealed class ActorRuntimeDiagnosticsPublisher
@@ -10,14 +12,13 @@ internal sealed class ActorRuntimeDiagnosticsPublisher
 
     internal void PublishDeadLetter(ActorId target, ActorWorkItem work, string reason)
     {
-        LakonaActorDiagnostics.DeadLetterCounter.Add(1, new KeyValuePair<string, object?>(
-            "reason",
-            GetDeadLetterMetricReason(reason)));
+        DiagnosticSink.Write(reason, static value => LakonaActorDiagnostics.DeadLetterCounter.Add(
+            1, new KeyValuePair<string, object?>("reason", GetDeadLetterMetricReason(value))));
 
         ActorDeadLetterDiagnostic diagnostic = new(target, work.MessageType, reason);
         if (_options.DeadLetterHandler is { } handler)
         {
-            TryInvoke(() => handler(diagnostic));
+            DiagnosticSink.Write((handler, diagnostic), static value => value.handler(value.diagnostic));
         }
     }
 
@@ -26,7 +27,7 @@ internal sealed class ActorRuntimeDiagnosticsPublisher
         ActorSlowMessageDiagnostic diagnostic = new(actorId, work.MessageType, elapsed);
         if (_options.SlowMessageHandler is { } handler)
         {
-            TryInvoke(() => handler(diagnostic));
+            DiagnosticSink.Write((handler, diagnostic), static value => value.handler(value.diagnostic));
         }
     }
 
@@ -41,9 +42,8 @@ internal sealed class ActorRuntimeDiagnosticsPublisher
         IReadOnlyList<ActorId> callChain,
         string message)
     {
-        LakonaActorDiagnostics.CallTimeoutCounter.Add(1, new KeyValuePair<string, object?>(
-            "reason",
-            reason.ToString()));
+        DiagnosticSink.Write(reason, static value => LakonaActorDiagnostics.CallTimeoutCounter.Add(
+            1, new KeyValuePair<string, object?>("reason", value.ToString())));
 
         ActorId[] chainSnapshot = callChain.ToArray();
         TimeSpan timeout = reason == ActorCallTimeoutReason.QueueTimeout
@@ -59,7 +59,7 @@ internal sealed class ActorRuntimeDiagnosticsPublisher
 
         if (_options.CallTimeoutHandler is { } handler)
         {
-            TryInvoke(() => handler(diagnostic));
+            DiagnosticSink.Write((handler, diagnostic), static value => value.handler(value.diagnostic));
         }
 
         string chain = chainSnapshot.Length == 0
@@ -69,18 +69,6 @@ internal sealed class ActorRuntimeDiagnosticsPublisher
             $"{message} Target={target.Value}; Caller={caller?.Value ?? "<external>"}; " +
             $"Reason={reason}; QueueTimeout={queueTimeout}; ResponseTimeout={responseTimeout}; " +
             $"Elapsed={elapsed}; Chain={chain}.");
-    }
-
-    private static void TryInvoke(Action callback)
-    {
-        try
-        {
-            callback();
-        }
-        catch
-        {
-            // Diagnostics cannot affect actor dispatch.
-        }
     }
 
     private static string GetDeadLetterMetricReason(string reason)

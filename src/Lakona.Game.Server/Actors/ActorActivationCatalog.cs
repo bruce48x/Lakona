@@ -241,13 +241,13 @@ internal sealed partial class ActorActivationCatalog :
         Func<TActor, CancellationToken, ValueTask> message,
         CancellationToken cancellationToken = default)
         where TActor : class, IActor
-        => TellAsync(id, message, cancellationToken, onAccepted: null);
+        => TellAsync(id, message, cancellationToken, admission: null);
 
     internal async ValueTask TellAsync<TActor>(
         ActorId id,
         Func<TActor, CancellationToken, ValueTask> message,
         CancellationToken cancellationToken,
-        Action? onAccepted)
+        ActorWorkAdmission? admission)
         where TActor : class, IActor
     {
         ArgumentNullException.ThrowIfNull(message);
@@ -261,13 +261,21 @@ internal sealed partial class ActorActivationCatalog :
                 return null;
             },
             message,
-            cancellationToken, onAccepted).ConfigureAwait(false);
+            cancellationToken, admission).ConfigureAwait(false);
     }
 
     public ActorTellResult TryTell<TActor>(
         ActorId id,
         Func<TActor, CancellationToken, ValueTask> message,
         CancellationToken cancellationToken = default)
+        where TActor : class, IActor =>
+        TryTell(id, message, cancellationToken, admission: null);
+
+    internal ActorTellResult TryTell<TActor>(
+        ActorId id,
+        Func<TActor, CancellationToken, ValueTask> message,
+        CancellationToken cancellationToken,
+        ActorWorkAdmission? admission)
         where TActor : class, IActor
     {
         ArgumentNullException.ThrowIfNull(message);
@@ -285,7 +293,7 @@ internal sealed partial class ActorActivationCatalog :
                 return null;
             },
             message,
-            cancellationToken);
+            cancellationToken, admission);
     }
 
     public ValueTask<TResult> AskAsync<TActor, TResult>(
@@ -293,13 +301,13 @@ internal sealed partial class ActorActivationCatalog :
         Func<TActor, CancellationToken, ValueTask<TResult>> message,
         CancellationToken cancellationToken = default)
         where TActor : class, IActor
-        => AskAsync(id, message, cancellationToken, onAccepted: null);
+        => AskAsync(id, message, cancellationToken, admission: null);
 
     internal async ValueTask<TResult> AskAsync<TActor, TResult>(
         ActorId id,
         Func<TActor, CancellationToken, ValueTask<TResult>> message,
         CancellationToken cancellationToken,
-        Action? onAccepted)
+        ActorWorkAdmission? admission)
         where TActor : class, IActor
     {
         ArgumentNullException.ThrowIfNull(message);
@@ -312,7 +320,7 @@ internal sealed partial class ActorActivationCatalog :
                 return await callback((TActor)actor, ct).ConfigureAwait(false);
             },
             message,
-            cancellationToken, onAccepted).ConfigureAwait(false);
+            cancellationToken, admission).ConfigureAwait(false);
 
         return result is TResult typedResult
             ? typedResult
@@ -347,7 +355,7 @@ internal sealed partial class ActorActivationCatalog :
         ActorActivationId activationId,
         Func<IActor, CancellationToken, ValueTask<object?>> message,
         CancellationToken cancellationToken,
-        Action? onAccepted,
+        ActorWorkAdmission? admission,
         ActorAdmissionDeadline deadline)
     {
         ArgumentNullException.ThrowIfNull(actorType);
@@ -365,7 +373,7 @@ internal sealed partial class ActorActivationCatalog :
                 return await callback(actor, ct).ConfigureAwait(false);
             },
             message,
-            cancellationToken, onAccepted, deadline).ConfigureAwait(false);
+            cancellationToken, admission, deadline).ConfigureAwait(false);
     }
 
     ActorTellResult IActorActivationDispatcher.TryTellExact(
@@ -374,7 +382,7 @@ internal sealed partial class ActorActivationCatalog :
         ActorActivationId activationId,
         Func<IActor, CancellationToken, ValueTask> message,
         CancellationToken cancellationToken,
-        Action? onAccepted,
+        ActorWorkAdmission? admission,
         ActorAdmissionDeadline deadline)
     {
         ArgumentNullException.ThrowIfNull(actorType);
@@ -391,7 +399,7 @@ internal sealed partial class ActorActivationCatalog :
                 return null;
             },
             message,
-            cancellationToken, onAccepted, deadline);
+            cancellationToken, admission, deadline);
     }
 
     public async ValueTask TellAsync(
@@ -895,7 +903,7 @@ internal sealed partial class ActorActivationCatalog :
             Func<IActor, object, CancellationToken, ValueTask<object?>> callback,
             object state,
             CancellationToken cancellationToken,
-            Action? onAccepted = null,
+            ActorWorkAdmission? admission = null,
             ActorAdmissionDeadline deadline = default)
         {
             // The catalog rejects a missing target before entering the cell.
@@ -906,17 +914,22 @@ internal sealed partial class ActorActivationCatalog :
                     ReferenceEquals(turn.Cell, this))
                 {
                     deadline.ThrowIfExpired(cancellationToken);
-                    await using var child = turn.EnterChild();
+                    var child = turn.EnterChild();
+                    admission?.Accept();
                     CurrentTurn.Value = child;
                     try
                     {
-                        onAccepted?.Invoke();
                         return await callback(Actor, state, CancellationToken.None).ConfigureAwait(false);
                     }
-                    finally { CurrentTurn.Value = turn; }
+                    finally
+                    {
+                        CurrentTurn.Value = turn;
+                        try { await child.DisposeAsync().ConfigureAwait(false); }
+                        finally { admission?.Complete(); }
+                    }
                 }
 
-                ActorWorkItem work = new(callback, state, CancellationToken.None, onAccepted);
+                ActorWorkItem work = new(callback, state, CancellationToken.None, admission);
                 return await _mailbox.CallAsync(
                     work,
                     _runtimeOptions.CallTimeout,
@@ -1018,11 +1031,11 @@ internal sealed partial class ActorActivationCatalog :
             Func<IActor, object, CancellationToken, ValueTask<object?>> callback,
             object state,
             CancellationToken cancellationToken,
-            Action? onAccepted = null,
+            ActorWorkAdmission? admission = null,
             ActorAdmissionDeadline deadline = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ActorWorkItem work = new(callback, state, CancellationToken.None, onAccepted);
+            ActorWorkItem work = new(callback, state, CancellationToken.None, admission);
             return _mailbox.TryPost(work, cancellationToken, deadline);
         }
 

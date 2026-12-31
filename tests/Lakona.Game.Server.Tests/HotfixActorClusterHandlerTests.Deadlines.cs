@@ -129,7 +129,7 @@ public sealed partial class HotfixActorClusterHandlerTests
         var deadline = new ActorAdmissionDeadline(clock, ttl);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var expiredAccepted = false;
+        var expiredAdmission = new ActorWorkAdmission(null, default);
         var executed = new List<string>();
         var mailbox = new ActorMailbox(ActorId.From("capacity"), typeof(TestActor), 1, null,
             async work =>
@@ -143,11 +143,11 @@ public sealed partial class HotfixActorClusterHandlerTests
                 return null;
             }, static () => null, static _ => { }, new ActorRuntimeDiagnosticsPublisher(new ActorRuntimeOptions()), ct);
         mailbox.OpenAdmission();
-        static ActorWorkItem Work(string id, Action? accepted = null) =>
+        static ActorWorkItem Work(string id, ActorWorkAdmission? accepted = null) =>
             new(static (_, _, _) => default, id, CancellationToken.None, accepted);
         try
         {
-            var expired = Work("expired", () => expiredAccepted = true);
+            var expired = Work("expired", expiredAdmission);
             if (tell)
             {
                 clock.AdvanceWithoutFiring(ttl);
@@ -164,7 +164,7 @@ public sealed partial class HotfixActorClusterHandlerTests
                 release.TrySetResult();
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
             }
-            Assert.False(expiredAccepted);
+            Assert.False(expiredAdmission.WasAccepted);
             Assert.Equal(ActorTellResult.Accepted, mailbox.TryPost(Work("next"), ct));
         }
         finally

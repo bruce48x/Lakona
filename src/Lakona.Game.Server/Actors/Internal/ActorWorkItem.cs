@@ -6,7 +6,7 @@ internal sealed record ActorWorkItem(
     Func<IActor, object, CancellationToken, ValueTask<object?>> Callback,
     object State,
     CancellationToken CancellationToken,
-    Action? OnAccepted = null)
+    ActorWorkAdmission? Admission = null)
 {
     internal Lakona.Rpc.Server.RpcResponsePublicationScope? Publications { get; } =
         Lakona.Rpc.Server.RpcResponsePublicationScope.Capture();

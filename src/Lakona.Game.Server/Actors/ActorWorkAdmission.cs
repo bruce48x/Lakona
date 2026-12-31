@@ -2,8 +2,8 @@ using Lakona.Game.Server.Hosting;
 
 namespace Lakona.Game.Server.Actors;
 
-// The submitting call owns rejection; the accepted callback owns completion.
-// Callback completion may race with the submission returning (including inline calls).
+// The submitting call owns rejection; the accepting mailbox owns completion.
+// Mailbox completion may race with the submission returning (including inline calls).
 internal sealed class ActorWorkAdmission(IDistributedWorkAdmissionGate? gate, DistributedWorkAdmission token)
 {
     private int accepted;
