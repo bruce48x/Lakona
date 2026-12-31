@@ -246,7 +246,7 @@ public sealed class HotfixManager
                 if (cleanupFailures.Count != 0)
                     throw new InvalidOperationException("Hotfix candidate validation cleanup failed; inspect cleanup diagnostics and fix Dispose/DisposeAsync before retrying.");
                 var status = dependencyWarnings.Count == 0 ? HotfixReloadStatus.Succeeded : HotfixReloadStatus.SucceededWithWarnings;
-                return new HotfixReloadResult(status, WithReloadStatus(snapshot, status), resolved.Version, resolved.AssemblyPath, dependencyWarnings);
+                return new HotfixReloadResult(status, snapshot.WithReloadStatus(status), resolved.Version, resolved.AssemblyPath, dependencyWarnings);
             }
 
             var runtimeSnapshot = new HotfixRuntimeSnapshot(
@@ -285,37 +285,30 @@ public sealed class HotfixManager
         {
             await CleanupCandidateAsync().ConfigureAwait(false);
 
-            var previous = Current;
-            var snapshot = new HotfixSnapshot(
-                previous.Version,
-                previous.SourcePath,
-                previous.LoadedAtUtc,
-                previous.DispatchTableVersion,
-                previous.Methods,
-                HotfixReloadStatus.Failed,
-                ex.Message,
-                ex.GetType().FullName,
-                previous.ActorHosts);
-            if (publish)
-            {
-                var publication = Volatile.Read(ref _publication);
-                Volatile.Write(
-                    ref _publication,
-                    new HotfixPublicationState(
-                        snapshot,
-                        publication.Runtime,
-                        publication.DispatchTable));
-            }
-
-            return new HotfixReloadResult(
-                HotfixReloadStatus.Failed,
-                snapshot,
+            return RejectCandidate(
+                ex,
                 resolved?.Version,
                 resolved?.AssemblyPath,
                 [ex.Message, .. dependencyWarnings, .. cleanupFailures.Select(static failure => failure.Message)],
-                ex.Message,
-                ex.GetType().FullName);
+                recordAttempt: publish);
         }
+    }
+
+    private HotfixReloadResult RejectCandidate(
+        Exception failure,
+        string? requestedVersion,
+        string? requestedPath,
+        IReadOnlyList<string> diagnostics,
+        bool recordAttempt)
+    {
+        // Keep the exact serving generation and lease owner. Validation builds a
+        // result for its caller only, while reload also publishes attempt metadata.
+        var publication = Volatile.Read(ref _publication);
+        var snapshot = publication.Snapshot.WithReloadStatus(HotfixReloadStatus.Failed, failure);
+        if (recordAttempt)
+            Volatile.Write(ref _publication, publication.WithSnapshot(snapshot));
+        return new HotfixReloadResult(HotfixReloadStatus.Failed, snapshot, requestedVersion, requestedPath,
+            diagnostics, snapshot.LastFailureMessage, snapshot.LastFailureExceptionType);
     }
 
     private HotfixReloadResult NotifyReloaded(HotfixReloadResult result)
@@ -342,9 +335,9 @@ public sealed class HotfixManager
         if (warnings is null)
             return result;
 
-        var snapshot = WithReloadStatus(result.Current, HotfixReloadStatus.SucceededWithWarnings);
+        var snapshot = result.Current.WithReloadStatus(HotfixReloadStatus.SucceededWithWarnings);
         var publication = Volatile.Read(ref _publication);
-        Volatile.Write(ref _publication, new HotfixPublicationState(snapshot, publication.Runtime, publication.DispatchTable));
+        Volatile.Write(ref _publication, publication.WithSnapshot(snapshot));
         return new HotfixReloadResult(
             HotfixReloadStatus.SucceededWithWarnings,
             snapshot,
@@ -463,9 +456,8 @@ public sealed class HotfixManager
             var failure = cleanupExceptions.Length == 0
                 ? ex
                 : new AggregateException("Hotfix publication and cleanup failed.", [ex, .. cleanupExceptions]);
-            return new HotfixReloadResult(
-                HotfixReloadStatus.Failed,
-                previousPublication.Snapshot,
+            return RejectCandidate(
+                failure,
                 requestedVersion ?? snapshot.Version,
                 requestedPath ?? snapshot.SourcePath,
                 [
@@ -474,8 +466,7 @@ public sealed class HotfixManager
                     .. disposalFailures.Select(static item => item.Diagnostic),
                     .. resourceFailures.Select(static item => item.Message)
                 ],
-                failure.Message,
-                failure.GetType().FullName);
+                recordAttempt: true);
         }
 
         var cleanupFailures = new List<PublicationCleanupFailure>();
@@ -515,16 +506,11 @@ public sealed class HotfixManager
             : HotfixReloadStatus.SucceededWithWarnings;
         var currentSnapshot = status == HotfixReloadStatus.Succeeded
             ? snapshot
-            : WithReloadStatus(snapshot, status);
+            : snapshot.WithReloadStatus(status);
         if (status == HotfixReloadStatus.SucceededWithWarnings)
         {
             var publication = Volatile.Read(ref _publication);
-            Volatile.Write(
-                ref _publication,
-                new HotfixPublicationState(
-                    currentSnapshot,
-                    publication.Runtime,
-                    publication.DispatchTable));
+            Volatile.Write(ref _publication, publication.WithSnapshot(currentSnapshot));
         }
 
         return new HotfixReloadResult(
@@ -684,20 +670,6 @@ public sealed class HotfixManager
 
         return failures;
     }
-
-    private static HotfixSnapshot WithReloadStatus(
-        HotfixSnapshot snapshot,
-        HotfixReloadStatus status) =>
-        new(
-            snapshot.Version,
-            snapshot.SourcePath,
-            snapshot.LoadedAtUtc,
-            snapshot.DispatchTableVersion,
-            snapshot.Methods,
-            status,
-            snapshot.LastFailureMessage,
-            snapshot.LastFailureExceptionType,
-            snapshot.ActorHosts);
 
     private sealed record PublicationCleanupFailure(
         string Phase,

@@ -28,6 +28,9 @@ internal sealed class HotfixPublicationState
 
     public HotfixDispatchTable DispatchTable { get; }
 
+    internal HotfixPublicationState WithSnapshot(HotfixSnapshot snapshot) =>
+        new(snapshot, Runtime, DispatchTable);
+
     private sealed class EmptyServiceProvider : IServiceProvider
     {
         public static EmptyServiceProvider Instance { get; } = new();

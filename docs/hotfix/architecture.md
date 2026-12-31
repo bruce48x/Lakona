@@ -62,6 +62,14 @@ publication contract and standard Startup Actors need no migration.
 
 ### Publication completion and cleanup
 
+The manager snapshot describes the generation serving new calls. Its version,
+dispatch table, load time, method list and Actor hosts stay in place on failure.
+`LastReloadStatus` tracks the latest reload outcome, including rejection during
+loading, validation within reload, preparation or activation. A failure updates
+`LastFailureMessage` and `LastFailureExceptionType`. A successful publication
+clears both. Standalone validation and a clean cancellation leave this record
+unchanged. The local admin operation result is tracked separately.
+
 After a candidate becomes current, participant commit and disposal are
 post-publication cleanup and cannot safely roll back the visible generation.
 If that cleanup fails, the reload result and current snapshot report

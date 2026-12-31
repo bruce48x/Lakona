@@ -334,13 +334,19 @@ public sealed class HotfixManagerTests
         bool failValidation = false)
         : IHotfixRuntimePublicationParticipant
     {
+        public bool FailValidation { get; set; } = failValidation;
+        public bool FailPrepare { get; set; }
+        public bool FailActivation { get; set; } = failActivation;
+        public bool CancelActivation { get; set; } = cancelActivation;
+        public bool FailCommit { get; set; } = failCommit;
+
         public ValueTask ValidateAsync(
             HotfixRuntimeSnapshot previous,
             HotfixRuntimeSnapshot candidate,
             CancellationToken cancellationToken = default)
         {
             events.Add("validate");
-            if (failValidation) throw new InvalidOperationException("candidate rejected");
+            if (FailValidation) throw new InvalidOperationException("candidate rejected");
             return default;
         }
 
@@ -350,8 +356,9 @@ public sealed class HotfixManagerTests
             CancellationToken cancellationToken = default)
         {
             events.Add("prepare");
+            if (FailPrepare) throw new InvalidOperationException("preparation failed");
             return ValueTask.FromResult<IHotfixRuntimePublicationTransaction>(
-                new Transaction(events, failActivation, failCommit, failDispose, cancelActivation));
+                new Transaction(events, FailActivation, FailCommit, failDispose, CancelActivation));
         }
 
         private sealed class Transaction(
@@ -628,6 +635,74 @@ public sealed class HotfixManagerTests
             entry.Level == LogLevel.Error &&
             entry.Message.Contains("Hotfix reload failed", StringComparison.Ordinal) &&
             entry.Message.Contains(source.Path, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Reload_reports_each_rejection_without_replacing_the_serving_generation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var compiled = new CompiledHotfixFixture(ct);
+        var stable = Assembly.LoadFrom(compiled.StableAssemblyPath);
+        var participant = new RecordingPublicationParticipant([], failCommit: true);
+        var source = new SwitchableAssemblySource(compiled.ManagerTestHotfixAssemblyPath);
+        await using var manager = new HotfixManager(source, [stable.GetName().Name!], participants: [participant]);
+        var notifications = 0;
+        manager.Reloaded += (_, _) => notifications++;
+        var first = await manager.ReloadAsync(ct);
+        Assert.Equal(HotfixReloadStatus.SucceededWithWarnings, first.Status);
+        var accessor = (IHotfixRuntimeAccessor)manager;
+        var serving = accessor.Current;
+        var dispatch = HotfixDispatch.Current;
+        participant.FailCommit = false;
+        participant.FailValidation = true;
+        Assert.False((await manager.ValidateAsync(ct)).Succeeded);
+        Assert.Same(first.Current, manager.Current);
+        await AssertRejectionAsync("candidate rejected");
+
+        participant.FailValidation = false;
+        participant.FailPrepare = true;
+        await AssertRejectionAsync("preparation failed");
+        participant.FailPrepare = false;
+        participant.FailActivation = true;
+        await AssertRejectionAsync("activation failed");
+
+        var lastAttempt = manager.Current;
+        participant.FailActivation = false;
+        participant.CancelActivation = true;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await manager.ReloadAsync(ct));
+        participant.CancelActivation = false;
+        Assert.True((await manager.ValidateAsync(ct)).Succeeded);
+        Assert.Same(lastAttempt, manager.Current);
+        Assert.Equal(1, notifications);
+
+        var retry = await manager.ReloadAsync(ct);
+        Assert.Equal(HotfixReloadStatus.Succeeded, retry.Status);
+        Assert.Same(retry.Current, manager.Current);
+        Assert.Null(manager.Current.LastFailureMessage);
+        Assert.Null(manager.Current.LastFailureExceptionType);
+        Assert.NotSame(serving, accessor.Current);
+        Assert.True(manager.Current.DispatchTableVersion > first.Current.DispatchTableVersion);
+        Assert.Equal(2, notifications);
+
+        async Task AssertRejectionAsync(string reason)
+        {
+            var result = await manager.ReloadAsync(ct);
+            Assert.Equal(HotfixReloadStatus.Failed, result.Status);
+            Assert.Same(manager.Current, result.Current);
+            Assert.Equal(result.Status, result.Current.LastReloadStatus);
+            Assert.Equal(reason, result.ErrorMessage);
+            Assert.Equal(reason, result.Current.LastFailureMessage);
+            Assert.Equal(typeof(InvalidOperationException).FullName, result.Current.LastFailureExceptionType);
+            Assert.Equal(first.Current.Version, result.Current.Version);
+            Assert.Equal(first.Current.LoadedAtUtc, result.Current.LoadedAtUtc);
+            Assert.Equal(first.Current.DispatchTableVersion, result.Current.DispatchTableVersion);
+            Assert.Same(first.Current.Methods, result.Current.Methods);
+            Assert.Same(first.Current.ActorHosts, result.Current.ActorHosts);
+            Assert.Same(serving, accessor.Current);
+            Assert.Same(dispatch, HotfixDispatch.Current);
+            using var lease = accessor.AcquireCurrent();
+            Assert.Same(serving, lease.Snapshot);
+        }
     }
 
     [Fact]

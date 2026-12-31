@@ -36,11 +36,20 @@ public sealed record HotfixSnapshot
 
     public IReadOnlyList<HotfixActorHostDescriptor> ActorHosts { get; }
 
-    public HotfixReloadStatus? LastReloadStatus { get; }
+    /// <summary>Last reload outcome. Validation and clean cancellation preserve it.</summary>
+    public HotfixReloadStatus? LastReloadStatus { get; private init; }
 
-    public string? LastFailureMessage { get; }
+    public string? LastFailureMessage { get; private init; }
 
-    public string? LastFailureExceptionType { get; }
+    public string? LastFailureExceptionType { get; private init; }
+
+    internal HotfixSnapshot WithReloadStatus(HotfixReloadStatus status, Exception? failure = null) =>
+        this with
+        {
+            LastReloadStatus = status,
+            LastFailureMessage = failure?.Message,
+            LastFailureExceptionType = failure?.GetType().FullName
+        };
 }
 
 public sealed record HotfixActorHostDescriptor(
