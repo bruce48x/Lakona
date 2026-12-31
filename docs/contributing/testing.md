@@ -42,6 +42,26 @@ repeat it only after new changes, failures, or a concrete unresolved risk, and
 identify that reason. Report what was checked and any blocked or unverified
 outcomes; do not count a skipped check as a pass.
 
+## Workflow selection
+
+Pushes to main and pull requests share a single
+[anchored list of paths](https://docs.github.com/en/actions/concepts/workflows-and-actions/reusing-workflow-configurations#yaml-anchors-and-aliases)
+in each affected workflow. The [trigger tests](../../tests/Lakona.RepositoryGuards.Tests/WorkflowTriggerTests.cs)
+read both event lists, match a temporary Git tree and check the release decision
+independently. Keep filters to the positive path glob syntax shared by Actions
+and Git, or update the test matcher when introducing new syntax.
+
+| Change | Checks | Automatic publication |
+| --- | --- | --- |
+| Git hooks, version guards, package or release scripts under scripts/nuget | Repository | None |
+| Shared build inputs under build, root Directory.Build files or global.json | Repository and source-generated samples | Only recognized release inputs |
+| Shared test runners | Repository and source-generated samples | None |
+| Documentation rules or checker | Repository and Docs | None |
+| Maintained documentation | Docs | None |
+
+The release guard selects packages and Hub separately from the event filters.
+A matching path can require verification without changing a release identity.
+
 ## Coverage By Contract
 
 Ordering tests should use explicit phase signals and gates rather than racing

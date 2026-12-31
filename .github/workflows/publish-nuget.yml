@@ -16,7 +16,7 @@ on:
   push:
     branches:
       - main
-    paths:
+    paths: &repository-paths
       - ".github/workflows/publish-nuget.yml"
       - ".github/workflows/publish-hub.yml"
       - ".githooks/**"
@@ -32,23 +32,14 @@ on:
       - "skills/**"
       - "src/**"
       - "tests/**"
+      - "[bB][uU][iI][lL][dD]/**"
+      - "scripts/check-release-version-guards.ps1"
+      - "scripts/Lakona.VersionGuard/**"
+      - "scripts/nuget/**"
+      - "scripts/rpc/check-docs-consistency.ps1"
+      - "scripts/rpc/docs-consistency-rules.ps1"
   pull_request:
-    paths:
-      - ".github/workflows/publish-nuget.yml"
-      - ".github/workflows/publish-hub.yml"
-      - ".githooks/**"
-      - "scripts/run-e2e.ps1"
-      - "scripts/game/ci/server_package.py"
-      - "Directory.Build.props"
-      - "Directory.Build.targets"
-      - "global.json"
-      - "scripts/git/**"
-      - "scripts/hub/**"
-      - "scripts/test.ps1"
-      - "scripts/testing/**"
-      - "skills/**"
-      - "src/**"
-      - "tests/**"
+    paths: *repository-paths
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true

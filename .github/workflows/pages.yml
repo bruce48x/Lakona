@@ -5,21 +5,16 @@ on:
   push:
     branches:
       - main
-    paths:
+    paths: &documentation-paths
       - ".github/workflows/pages.yml"
       - "blog/**"
       - "docs/**"
       - "README.md"
       - "CONTRIBUTING.md"
       - "scripts/rpc/check-docs-consistency.ps1"
+      - "scripts/rpc/docs-consistency-rules.ps1"
   pull_request:
-    paths:
-      - ".github/workflows/pages.yml"
-      - "blog/**"
-      - "docs/**"
-      - "README.md"
-      - "CONTRIBUTING.md"
-      - "scripts/rpc/check-docs-consistency.ps1"
+    paths: *documentation-paths
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
