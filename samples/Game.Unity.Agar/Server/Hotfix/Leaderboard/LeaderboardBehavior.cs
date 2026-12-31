@@ -1,5 +1,6 @@
 using Server.App.Routing;
 using Server.App.Leaderboard;
+using Server.App.Rooms;
 using Server.App.Users;
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Hotfix;
@@ -100,6 +101,24 @@ public sealed partial class LeaderboardBehavior
         await _leaderboards
             .SetCurrentPeriodAsync(currentPeriod, CancellationToken.None)
             .ConfigureAwait(false);
+    }
+
+    public async ValueTask PublishMatchAsync(LeaderboardActor self, RoomMatchCompletion match)
+    {
+        foreach (var entry in match.Results)
+        {
+            if (Shared.Gameplay.VictoryPointAwards.GetPointsForRank(entry.Rank) <= 0)
+                continue;
+
+            var user = await _userStore.LoadAsync(entry.UserId).ConfigureAwait(false);
+            if (user is not null)
+                await RecordVictoryPointsAsync(self, new LeaderboardVictoryPointsRequest
+                {
+                    PlayerId = user.UserId,
+                    VictoryPoints = user.VictoryPoints,
+                    WinCount = user.WinCount
+                }).ConfigureAwait(false);
+        }
     }
 
     public async ValueTask RecordVictoryPointsAsync(LeaderboardActor self, LeaderboardVictoryPointsRequest request)

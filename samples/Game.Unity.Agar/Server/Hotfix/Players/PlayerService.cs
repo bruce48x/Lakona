@@ -77,7 +77,7 @@ public sealed class PlayerService
             return;
 
         var result = await _actors
-            .Startup<MatchmakingActor>(new MatchmakingQueueId("default"))
+            .Startup<MatchmakingActor>(new MatchmakingQueueId(AgarHotfixIds.MatchmakingQueueId))
             .CallAsync(
                 static behavior => behavior.EnqueueAsync,
                 new MatchmakingEnqueueRequest
@@ -132,7 +132,7 @@ public sealed class PlayerService
             return;
 
         await actors
-            .Startup<MatchmakingActor>(new MatchmakingQueueId("default"))
+            .Startup<MatchmakingActor>(new MatchmakingQueueId(AgarHotfixIds.MatchmakingQueueId))
             .CallAsync(
                 static behavior => behavior.CancelAsync,
                 new MatchmakingCancelRequest

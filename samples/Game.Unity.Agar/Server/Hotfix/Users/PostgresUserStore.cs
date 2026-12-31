@@ -11,7 +11,7 @@ namespace Server.Hotfix.Users;
 
 [HotfixComponent]
 [NodeRole("data")]
-public sealed class PostgresUserStore(NpgsqlDataSource dataSource)
+public sealed partial class PostgresUserStore(NpgsqlDataSource dataSource)
 {
     [ComponentConfigureServices]
     public static void ConfigureServices(IServiceCollection services, IConfiguration configuration)
@@ -39,6 +39,23 @@ public sealed class PostgresUserStore(NpgsqlDataSource dataSource)
             user_id varchar(128) NOT NULL REFERENCES agar_users(user_id) ON DELETE CASCADE,
             settlement_id text NOT NULL,
             PRIMARY KEY (user_id, settlement_id)
+        );
+        CREATE INDEX IF NOT EXISTS agar_legacy_settlement_rooms
+            ON agar_user_settlements ((substring(settlement_id from '^settlement-(.+)-[0-9]+:(win|points)$')))
+            WHERE settlement_id LIKE 'settlement-%';
+        CREATE TABLE IF NOT EXISTS agar_match_settlements (
+            match_id text PRIMARY KEY,
+            room_id text NOT NULL,
+            winner_id text NOT NULL,
+            finished_at_utc timestamptz NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agar_match_standings (
+            match_id text NOT NULL REFERENCES agar_match_settlements(match_id),
+            user_id varchar(128) NOT NULL,
+            placement int NOT NULL CHECK (placement > 0),
+            awarded_points int NOT NULL CHECK (awarded_points >= 0),
+            PRIMARY KEY (match_id, user_id),
+            UNIQUE (match_id, placement)
         );
         """;
 

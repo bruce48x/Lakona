@@ -1,5 +1,4 @@
 using Server.App.Routing;
-using Server.App.Leaderboard;
 using Server.App.Rooms;
 using Server.App.Sessions;
 using Server.App.Users;
@@ -11,7 +10,6 @@ using Lakona.Game.Server.Hotfix.Timers;
 using Server.Hotfix;
 using Shared.Gameplay;
 using Shared.Interfaces;
-using Server.Hotfix.Leaderboard;
 using Server.Hotfix.Users;
 
 namespace Server.Hotfix.Rooms;
@@ -279,77 +277,6 @@ public sealed partial class RoomBehavior
         return new ValueTask<RoomSettlementResult>(BuildSuccess(self, "Realtime state updated.", clearedAtUtc));
     }
 
-    public async ValueTask<RoomSettlementResult> CompleteAsync(RoomActor self, RoomMatchCompletion request)
-    {
-        var roomId = NormalizeRoomId(request.RoomId);
-        var finishedAtUtc = NormalizeUtc(request.FinishedAtUtc);
-
-        if (!self.RecordExists)
-        {
-            return BuildFailure(self, "Room has not been created.", finishedAtUtc);
-        }
-
-        if (string.IsNullOrWhiteSpace(request.SettlementId))
-        {
-            return BuildFailure(self, "Settlement id is required for idempotent completion.", finishedAtUtc);
-        }
-
-        if (!string.IsNullOrWhiteSpace(self.State.SettlementId) &&
-            string.Equals(self.State.SettlementId, request.SettlementId, StringComparison.Ordinal))
-        {
-            return new RoomSettlementResult
-            {
-                RoomId = roomId,
-                SettlementId = request.SettlementId,
-                Succeeded = true,
-                AlreadyApplied = true,
-                WinnerUserId = self.State.WinnerUserId,
-                Message = "Settlement already applied.",
-                UpdatedAtUtc = self.State.LastUpdatedAtUtc,
-                Snapshot = BuildSnapshot(self)
-            };
-        }
-
-        self.State.Status = RoomStatus.Finished;
-        self.State.FinishedAtUtc = finishedAtUtc;
-        self.State.WinnerUserId = request.WinnerUserId;
-        self.State.SettlementId = request.SettlementId;
-        self.State.Message = request.Reason;
-        self.State.LastUpdatedAtUtc = finishedAtUtc;
-
-        foreach (var result in request.Results)
-        {
-            var player = FindPlayer(self, result.UserId);
-            if (player is null)
-            {
-                continue;
-            }
-            player.Rank = result.Rank;
-            player.IsReady = false;
-            player.IsConnected = false;
-            player.LastSeenAtUtc = finishedAtUtc;
-            if (result.IsWinner)
-            {
-                self.State.WinnerUserId = result.UserId;
-            }
-        }
-
-        self.State.Revision += 1;
-        DestroyFrameRelayTimer(self);
-
-        return new RoomSettlementResult
-        {
-            RoomId = roomId,
-            SettlementId = request.SettlementId,
-            Succeeded = true,
-            AlreadyApplied = false,
-            WinnerUserId = self.State.WinnerUserId,
-            Message = "Settlement applied.",
-            UpdatedAtUtc = finishedAtUtc,
-            Snapshot = BuildSnapshot(self)
-        };
-    }
-
     public ValueTask<RoomSnapshot> GetSnapshotAsync(RoomActor self, RoomSnapshotRequest request)
     {
         return new ValueTask<RoomSnapshot>(BuildSnapshot(self));
@@ -394,31 +321,6 @@ public sealed partial class RoomBehavior
         player.PendingCheatMass |= request.Input.AddCheatMass;
         self.State.LastUpdatedAtUtc = request.SubmittedAtUtc == default ? DateTime.UtcNow : request.SubmittedAtUtc;
         return default;
-    }
-
-    public async ValueTask SubmitMatchResultAsync(RoomActor self, RoomMatchResultSubmitRequest request)
-    {
-        if (!self.RecordExists || self.State.Status != RoomStatus.InProgress)
-        {
-            return;
-        }
-
-        var player = FindPlayer(self, request.UserId);
-        if (player is null ||
-            string.IsNullOrWhiteSpace(player.RealtimeSessionId) ||
-            !string.Equals(player.RealtimeSessionId, request.RealtimeSessionId, StringComparison.Ordinal) ||
-            !string.Equals(request.Result.RoomId, self.State.RoomId, StringComparison.Ordinal) ||
-            !string.Equals(request.Result.MatchId, self.State.MatchId, StringComparison.Ordinal) ||
-            request.Result.Frame < FrameSyncProtocol.RoundFrameCount ||
-            request.Result.Frame > self.State.LastPublishedFrame)
-        {
-            return;
-        }
-
-        await CommitSettlementAsync(
-            self,
-            request.Result,
-            NormalizeUtc(request.SubmittedAtUtc)).ConfigureAwait(false);
     }
 
     public ValueTask RunFrameAsync(RoomActor self, RoomFrameRequest request)

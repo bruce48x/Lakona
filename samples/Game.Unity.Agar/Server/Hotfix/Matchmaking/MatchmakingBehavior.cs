@@ -19,17 +19,24 @@ public sealed partial class MatchmakingBehavior
 {
     private readonly ActorAccess _actors;
     private readonly MatchmakingNotifier _notifier;
+    private readonly PostgresUserStore _users;
     private readonly ILogger<MatchmakingBehavior> _logger;
 
     public MatchmakingBehavior(
         ActorAccess actors,
         MatchmakingNotifier notifier,
+        PostgresUserStore users,
         ILogger<MatchmakingBehavior> logger)
     {
         _actors = actors;
         _notifier = notifier;
+        _users = users;
         _logger = logger;
     }
+
+    // Keep the database boundary on data nodes. Never call back into a room while it awaits the receipt.
+    public ValueTask<RoomSettlementResult> CommitMatchAsync(MatchmakingActor self, RoomMatchCompletion completion) =>
+        _users.CommitMatchAsync(completion);
 
     [ActorStart]
     public ValueTask StartAsync(MatchmakingActor self, ActorStartCall call)

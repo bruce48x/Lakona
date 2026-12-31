@@ -1,5 +1,4 @@
 using Server.App.Routing;
-using Server.App.Leaderboard;
 using Server.App.Rooms;
 using Server.App.Sessions;
 using Server.App.Users;
@@ -8,7 +7,6 @@ using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Timers;
 using Shared.Gameplay;
 using Shared.Interfaces;
-using Server.Hotfix.Leaderboard;
 using Server.Hotfix.Users;
 
 namespace Server.Hotfix.Rooms;
@@ -65,83 +63,6 @@ public sealed partial class RoomBehavior
         }
 
         return frame;
-    }
-
-    private async Task CommitSettlementAsync(RoomActor self, FrameSyncMatchResult result, DateTime finishedAtUtc)
-    {
-        var roomSnapshot = BuildSnapshot(self);
-        var settlementId = $"settlement-{self.State.RoomId}-{result.Frame}";
-        var completion = new RoomMatchCompletion
-        {
-            RoomId = self.State.RoomId,
-            SettlementId = settlementId,
-            FinishedAtUtc = finishedAtUtc,
-            WinnerUserId = result.WinnerPlayerId,
-            Reason = "Client frame-sync simulation completed.",
-            Results = result.Players.Select(static entry => new RoomSettlementEntry
-            {
-                UserId = entry.PlayerId,
-                Rank = entry.Rank,
-                Mass = entry.Mass,
-                IsWinner = entry.IsWinner
-            }).ToList()
-        };
-
-        var roomUserIds = roomSnapshot.Players
-            .Select(static player => player.UserId)
-            .Where(static playerId => !string.IsNullOrWhiteSpace(playerId))
-            .ToHashSet(StringComparer.Ordinal);
-        foreach (var userId in roomUserIds)
-        {
-            await _actors
-                .Route<UserActor>(new UserId(userId))
-                .CallAsync(
-                    static behavior => behavior.ClearRoomAsync,
-                    new PlayerRoomClearRequest
-                    {
-                        UserId = userId,
-                        RoomId = self.State.RoomId,
-                        ClearedAtUtc = finishedAtUtc,
-                        Reason = "Match completed."
-                    })
-                .ConfigureAwait(false);
-        }
-
-        var winnerEntry = result.Players.FirstOrDefault(entry =>
-            entry.IsWinner && roomUserIds.Contains(entry.PlayerId));
-        if (winnerEntry is not null)
-        {
-            await _actors
-                .Route<UserActor>(new UserId(winnerEntry.PlayerId))
-                .CallAsync(
-                    static behavior => behavior.AddWinAsync,
-                    new UserWinRequest { SettlementId = $"{settlementId}:win" })
-                .ConfigureAwait(false);
-        }
-
-        foreach (var entry in result.Players
-            .Where(entry => roomUserIds.Contains(entry.PlayerId))
-            .GroupBy(static entry => entry.PlayerId, StringComparer.Ordinal)
-            .Select(static group => group.First()))
-        {
-            var points = VictoryPointAwards.GetPointsForRank(entry.Rank);
-            if (points <= 0)
-            {
-                continue;
-            }
-
-            var userId = new UserId(entry.PlayerId);
-            await _actors
-                .Route<UserActor>(userId)
-                .CallAsync(
-                    static behavior => behavior.AddVictoryPointsAsync,
-                    new UserVictoryPointsRequest { Points = points, SettlementId = $"{settlementId}:points" })
-                .ConfigureAwait(false);
-        }
-
-        await CompleteAsync(self, completion).ConfigureAwait(false);
-
-        self.Context.RequestDeactivation();
     }
 
     private static void EnsureFrameRelayTimer(RoomActor self)

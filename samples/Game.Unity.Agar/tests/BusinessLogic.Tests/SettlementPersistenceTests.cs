@@ -2,6 +2,7 @@ using Dapper;
 using Lakona.Game.Server.Actors;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Server.App.Rooms;
 using Server.App.Routing;
 using Server.App.Users;
 using Server.Hotfix.Users;
@@ -133,6 +134,104 @@ public sealed class SettlementPersistenceTests
         await Assert.ThrowsAsync<ArgumentException>(() => store.ApplySettlementAsync("alice", " ", 1, 0, ct).AsTask());
         Assert.Equal((4, 20, true), await store.ApplySettlementAsync("alice", "match-1:win", 1, 0, ct));
     }
+
+    [Fact]
+    public async Task Only_the_first_committed_standings_can_credit_a_match()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var provider = TestPersistence.CreateProvider();
+        var store = provider.GetRequiredService<PostgresUserStore>();
+        await TestPersistence.InsertUserAsync(provider, ExistingUser("alice"), ct);
+        await TestPersistence.InsertUserAsync(provider, ExistingUser("bob"), ct);
+
+        var replies = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+            store.CommitMatchAsync(Match(), ct).AsTask()));
+        Assert.All(replies, receipt => Assert.True(receipt.Succeeded));
+        Assert.Single(replies, receipt => !receipt.AlreadyApplied);
+
+        var fresh = new PostgresUserStore(provider.GetRequiredService<NpgsqlDataSource>());
+        var replay = Match();
+        replay.Results.Reverse();
+        replay.Results[0].Mass++;
+        replay.FinishedAtUtc = replay.FinishedAtUtc.AddDays(8);
+        var accepted = await fresh.CommitMatchAsync(replay, ct);
+        Assert.True(accepted.AlreadyApplied);
+        Assert.Equal(Match().FinishedAtUtc, accepted.UpdatedAtUtc);
+
+        var changed = Match();
+        changed.Results[1].Rank = 3;
+        Assert.False((await fresh.CommitMatchAsync(changed, ct)).Succeeded);
+        changed = Match();
+        changed.WinnerUserId = "bob";
+        Assert.False((await fresh.CommitMatchAsync(changed, ct)).Succeeded);
+        changed = Match();
+        changed.RoomId = "another-room";
+        Assert.False((await fresh.CommitMatchAsync(changed, ct)).Succeeded);
+        changed = Match();
+        changed.Results.RemoveAt(1);
+        Assert.False((await fresh.CommitMatchAsync(changed, ct)).Succeeded);
+
+        var alice = await store.LoadAsync("alice", ct);
+        var bob = await store.LoadAsync("bob", ct);
+        Assert.Equal((4, 30), (alice!.WinCount, alice.VictoryPoints));
+        Assert.Equal((3, 27), (bob!.WinCount, bob.VictoryPoints));
+    }
+
+    [Fact]
+    public async Task A_failure_on_another_player_rolls_back_the_whole_match_including_its_claim()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var provider = TestPersistence.CreateProvider();
+        var store = provider.GetRequiredService<PostgresUserStore>();
+        await TestPersistence.InsertUserAsync(provider, ExistingUser("alice"), ct);
+        await using var connection = await provider.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.CommitMatchAsync(Match(), ct).AsTask());
+        await TestPersistence.InsertUserAsync(provider, ExistingUser("bob"), ct);
+        await connection.ExecuteAsync("ALTER TABLE agar_users ADD CONSTRAINT reject_bob CHECK (user_id <> 'bob' OR victory_points <= 20)");
+        var failure = await Assert.ThrowsAsync<PostgresException>(() => store.CommitMatchAsync(Match(), ct).AsTask());
+        Assert.Equal(PostgresErrorCodes.CheckViolation, failure.SqlState);
+        Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM agar_match_settlements"));
+        Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM agar_match_standings"));
+        Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM agar_user_settlements"));
+        var alice = await store.LoadAsync("alice", ct);
+        Assert.Equal((3, 20), (alice!.WinCount, alice.VictoryPoints));
+
+        await connection.ExecuteAsync("ALTER TABLE agar_users DROP CONSTRAINT reject_bob");
+        Assert.True((await store.CommitMatchAsync(Match(), ct)).Succeeded);
+        Assert.Equal(3, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM agar_user_settlements"));
+    }
+
+    [Fact]
+    public async Task Legacy_frame_receipts_require_reconciliation_only_for_the_original_room()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var provider = TestPersistence.CreateProvider();
+        var store = provider.GetRequiredService<PostgresUserStore>();
+        await TestPersistence.InsertUserAsync(provider, ExistingUser("alice"), ct);
+        await TestPersistence.InsertUserAsync(provider, ExistingUser("bob"), ct);
+        await store.ApplySettlementAsync("alice", "settlement-room-1-2400:win", 1, 0, ct);
+
+        var match = Match();
+        var refused = await store.CommitMatchAsync(match, ct);
+        Assert.False(refused.Succeeded);
+        Assert.Contains("legacy", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(4, (await store.LoadAsync("alice", ct))!.WinCount);
+        match.RoomId = "room-10";
+        Assert.True((await store.CommitMatchAsync(match, ct)).Succeeded);
+    }
+
+    private static RoomMatchCompletion Match() => new()
+    {
+        RoomId = "room-1",
+        MatchId = "match-1",
+        WinnerUserId = "alice",
+        FinishedAtUtc = new DateTime(2026, 4, 7, 8, 0, 0, DateTimeKind.Utc),
+        Results =
+        [
+            new RoomSettlementEntry { UserId = "alice", Rank = 1, IsWinner = true },
+            new RoomSettlementEntry { UserId = "bob", Rank = 2 }
+        ]
+    };
 
     private static PersistedUser ExistingUser(string id) => new()
     {

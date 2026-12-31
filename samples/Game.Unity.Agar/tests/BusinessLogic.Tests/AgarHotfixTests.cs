@@ -1,4 +1,7 @@
 using System.Reflection;
+using Dapper;
+using Npgsql;
+using Server.App.Infrastructure.Redis;
 using Server.App.Routing;
 using Server.App.Leaderboard;
 using Server.App.Matchmaking;
@@ -314,7 +317,7 @@ public sealed class AgarHotfixTests
             ]
         });
         services.RemoveAll<IClusterMembership>();
-        services.AddSingleton<IClusterMembership>(new FixedMembership(CreateLeaderboardMembership()));
+        services.AddSingleton<IClusterMembership>(new FixedMembership(CreateDataMembership()));
         services.RemoveAll<IRemoteActorInvoker>();
         services.AddSingleton<IRemoteActorInvoker>(provider => new StateStoreRemoteActorInvoker(
             provider.GetRequiredService<IActorDirectory>()));
@@ -441,8 +444,12 @@ public sealed class AgarHotfixTests
         }
     }
 
-    [Fact]
-    public async Task Successful_room_settlement_removes_the_room_actor()
+    [Theory]
+    [InlineData(99, null)]
+    [InlineData(1, null)]
+    [InlineData(1, 0)]
+    [InlineData(1, 1)]
+    public async Task Successful_room_settlement_removes_the_room_actor(int rank, int? retryOffset)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         const string roomId = "settled-room";
@@ -457,50 +464,88 @@ public sealed class AgarHotfixTests
             Node = new LakonaGameNodeOptions { Id = "gateway-1" }
         });
 
+        services.RemoveAll<IClusterMembership>();
+        services.AddSingleton<IClusterMembership>(new FixedMembership(CreateDataMembership()));
         await using var provider = services.BuildReadyServiceProvider(cancellationToken);
-        var hotfix = await TestHotfix.LoadCurrentRuntimeAsync(provider, cancellationToken);
+        await TestHotfix.LoadCurrentRuntimeAsync(provider, cancellationToken);
         var hosting = provider.GetRequiredService<ActorActivationCatalog>();
         var runtime = provider.GetRequiredService<IActorRuntime>();
         var userId = new UserId("player-1");
         var roomActorId = ActorIdentity.Create<RoomActor, RoomId>(new RoomId(roomId));
+        await hosting.EnsureAsync<MatchmakingActor>(ActorId.From("matchmaking/@startup/gateway-1"), cancellationToken);
+        await hosting.EnsureAsync<LeaderboardActor>(ActorId.From("leaderboard/@startup/gateway-1"), cancellationToken);
+        var store = provider.GetRequiredService<PostgresUserStore>();
+        await TestPersistence.InsertUserAsync(provider, new PersistedUser
+        {
+            UserId = "player-1", PasswordHash = "hash", CreatedAtUtc = DateTime.UtcNow, LastLoginAtUtc = DateTime.UtcNow
+        }, cancellationToken);
         await hosting.EnsureAsync<UserActor>(ActorIdentity.Create<UserActor, UserId>(userId), cancellationToken);
         await CreateReadyStartedRoomAsync(provider, roomId, cancellationToken);
         await runtime.AskAsync<RoomActor, bool>(
             roomActorId,
             static (actor, _) =>
             {
-                GetRoomState(actor).LastPublishedFrame = FrameSyncProtocol.RoundFrameCount;
+                GetRoomState(actor).LastPublishedFrame = FrameSyncProtocol.RoundFrameCount + 1;
                 return ValueTask.FromResult(true);
             },
             cancellationToken);
 
-        await provider.GetRequiredService<ActorAccess>()
-            .Local<RoomActor>(new RoomId(roomId))
-            .CallAsync(
-                static behavior => behavior.SubmitMatchResultAsync,
-                new RoomMatchResultSubmitRequest
-                {
-                    UserId = "player-1",
-                    RealtimeSessionId = "realtime-session-1",
-                    SubmittedAtUtc = DateTime.UtcNow,
-                    Result = new FrameSyncMatchResult
+        async Task<RoomSettlementResult> ReportAsync(int offset, int place, string reportedPlayer = "player-1") =>
+            await provider.GetRequiredService<ActorAccess>()
+                .Local<RoomActor>(new RoomId(roomId))
+                .CallAsync(
+                    static behavior => behavior.SubmitMatchResultAsync,
+                    new RoomMatchResultSubmitRequest
                     {
-                        RoomId = roomId,
-                        MatchId = "match-1",
-                        Frame = FrameSyncProtocol.RoundFrameCount,
-                        Players =
-                        [
-                            new FrameSyncPlayerResult
-                            {
-                                PlayerId = "player-1",
-                                Rank = 99,
-                                Mass = 10,
-                                IsWinner = false
-                            }
-                        ]
-                    }
-                },
-                cancellationToken);
+                        UserId = "player-1",
+                        RealtimeSessionId = "realtime-session-1",
+                        SubmittedAtUtc = DateTime.UtcNow,
+                        Result = new FrameSyncMatchResult
+                        {
+                            RoomId = roomId,
+                            MatchId = "match-1",
+                            Frame = FrameSyncProtocol.RoundFrameCount + offset,
+                            Players =
+                            [
+                                new FrameSyncPlayerResult
+                                {
+                                    PlayerId = reportedPlayer,
+                                    Rank = place,
+                                    Mass = 10,
+                                    IsWinner = place == 1
+                                }
+                            ]
+                        }
+                    },
+                    cancellationToken);
+
+        Assert.False((await ReportAsync(2, rank)).Succeeded);
+        Assert.False((await ReportAsync(0, rank, "different-player")).Succeeded);
+        Assert.False((await ReportAsync(0, rank, "AI01")).Succeeded);
+        var redis = provider.GetRequiredService<RedisLeaderboardState>();
+        var database = redis.Connection!.GetDatabase();
+        var key = $"{redis.KeyPrefix}:leaderboard:current-period";
+        if (retryOffset.HasValue)
+        {
+            await database.ListRightPushAsync(key, "unavailable");
+            var failure = await Record.ExceptionAsync(() => ReportAsync(0, rank));
+            Assert.NotNull(failure);
+            Assert.Contains("WRONGTYPE", failure.ToString(), StringComparison.Ordinal);
+            Assert.Equal(1, (await store.LoadAsync("player-1", cancellationToken))!.WinCount);
+            Assert.True(await database.KeyDeleteAsync(key));
+            var conflict = await ReportAsync(1, 2);
+            Assert.False(conflict.Succeeded);
+            Assert.Contains("conflict", conflict.Message, StringComparison.Ordinal);
+        }
+
+        var receipt = await ReportAsync(retryOffset ?? 0, rank);
+        Assert.True(receipt.Succeeded, receipt.Message);
+        Assert.Equal(retryOffset.HasValue, receipt.AlreadyApplied);
+        var persisted = await store.LoadAsync("player-1", cancellationToken);
+        Assert.Equal(rank == 1 ? 1 : 0, persisted!.WinCount);
+        Assert.Equal(rank == 1 ? 10 : 0, persisted.VictoryPoints);
+        await using var connection = await provider.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(cancellationToken);
+        Assert.Equal(rank == 1 ? 2 : 0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM agar_user_settlements"));
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         while (runtime.GetState(roomActorId) != ActorState.Dead)
@@ -770,7 +815,7 @@ public sealed class AgarHotfixTests
         return (RoomState)stateField.GetValue(actor)!;
     }
 
-    private static ClusterMembershipSnapshot CreateLeaderboardMembership()
+    private static ClusterMembershipSnapshot CreateDataMembership()
     {
         var cluster = new ClusterIncarnationId(Guid.NewGuid());
         var member = new ClusterMember(
@@ -782,7 +827,11 @@ public sealed class AgarHotfixTests
             startupActors: [new StartupActorDescriptor(
                 "leaderboard",
                 $"startup:v1:{typeof(LeaderboardActor).FullName}:{typeof(LeaderboardId).FullName}",
-                "hotfix")]);
+                "hotfix"),
+                new StartupActorDescriptor(
+                    "matchmaking",
+                    $"startup:v1:{typeof(MatchmakingActor).FullName}:{typeof(MatchmakingQueueId).FullName}",
+                    "hotfix")]);
         return new ClusterMembershipSnapshot(cluster, new MembershipViewId(1), [member]);
     }
 

@@ -91,7 +91,7 @@ namespace Server.App.Rooms
         public string RoomId { get; set; } = "";
 
         [MemoryPackOrder(1)]
-        public string SettlementId { get; set; } = "";
+        public string MatchId { get; set; } = "";
 
         [MemoryPackOrder(2)]
         public DateTime FinishedAtUtc { get; set; }
