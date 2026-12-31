@@ -36,8 +36,11 @@ any commit whose staged files can affect package outputs:
 pwsh -NoProfile -File scripts/git/install-hooks.ps1
 ```
 
-The hook delegates to the .NET NuGet and Hub release guards; it does not
-maintain a second package graph or infer version bumps independently.
+Hook installation prepares the local [version guard](../tool/package-version-graph.md#execution-model).
+To refresh it without changing Git configuration, run
+`pwsh -NoProfile -File scripts/git/version-guard.ps1 -Prepare`.
+Both wrappers require this prepared build and a complete result for each
+requested check.
 
 For local pack verification only:
 

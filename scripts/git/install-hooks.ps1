@@ -20,6 +20,9 @@ foreach ($hookName in @("pre-commit", "pre-push")) {
     }
 }
 
+& (Join-Path $repositoryRootPath 'scripts/git/version-guard.ps1') -RepositoryRoot $repositoryRootPath -Prepare
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 $gitConfigExitCode = 1
 $gitConfigOutput = @()
 $gitConfigAttempts = 10

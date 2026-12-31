@@ -30,13 +30,5 @@ if ($null -eq $hasReleaseRelevantChange) {
 }
 
 Write-Host "Checking release version guards before commit..."
-Push-Location $RepositoryRoot
-try {
-    dotnet test "tests/Lakona.RepositoryGuards.Tests/Lakona.RepositoryGuards.Tests.csproj" --no-restore --filter "PackageVersionGraph|HubVersion|ProjectSystemConsumerVersion"
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
-    }
-}
-finally {
-    Pop-Location
-}
+& (Join-Path $RepositoryRoot 'scripts/git/version-guard.ps1') -RepositoryRoot $RepositoryRoot -Mode staged
+exit $LASTEXITCODE

@@ -88,7 +88,8 @@ public sealed class GitHookRepositoryTests
             "-RepositoryRoot",
             fixture.Root);
 
-        Assert.NotEqual(0, result.ExitCode);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("has not been prepared", result.StandardError);
         Assert.Contains("Checking release version guards before commit", result.StandardOutput, StringComparison.Ordinal);
     }
 
@@ -335,6 +336,11 @@ public sealed class GitHookRepositoryTests
             var prePushScriptTarget = Path.Combine(root, "scripts", "git", "pre-push.ps1");
             Directory.CreateDirectory(Path.GetDirectoryName(prePushScriptTarget)!);
             File.Copy(prePushScriptSource, prePushScriptTarget);
+            var guardHost = Path.Combine(root, "scripts", "git", "version-guard.ps1");
+            if (useRealGuard)
+                File.Copy(Path.Combine(repositoryRoot, "scripts", "git", "version-guard.ps1"), guardHost);
+            else
+                File.WriteAllText(guardHost, "param($RepositoryRoot, [switch]$Prepare)\nif (!$Prepare) { exit 99 }\nexit 0");
 
             var repositoryTestScript = Path.Combine(root, "scripts", "test.ps1");
             File.WriteAllText(

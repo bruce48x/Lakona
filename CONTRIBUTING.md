@@ -68,6 +68,14 @@ Configure the tracked Git hooks once per clone:
 pwsh -NoProfile -File scripts/git/install-hooks.ps1
 ```
 
+Installation builds the repository-only version guard before changing the
+local hooks path. After pulling a guard change or cleaning build artifacts,
+prepare it again without changing Git configuration.
+
+```powershell
+pwsh -NoProfile -File scripts/git/version-guard.ps1 -Prepare
+```
+
 The pre-commit hook runs the NuGet and Hub release-version guards whenever
 staged files can affect published artifacts. This catches missing transitive
 consumer bumps before they reach GitHub Actions.
