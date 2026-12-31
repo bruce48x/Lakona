@@ -400,15 +400,17 @@ public sealed class LakonaGameRuntimeOptionsTests
         Assert.Contains("Membership", exception.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void FromConfiguration_binds_endpoint_connection_limits()
+    [Theory]
+    [InlineData("00:00:07", 7)]
+    [InlineData("60.00:00:00", 5184000)]
+    public void FromConfiguration_binds_endpoint_connection_limits(string timeout, int seconds)
     {
         var configuration = BuildConfiguration(new Dictionary<string, string?>
         {
             ["Lakona:Endpoints:0:Transport"] = "websocket",
             ["Lakona:Endpoints:0:ConnectionLimits:MaxActiveConnections"] = "321",
             ["Lakona:Endpoints:0:ConnectionLimits:MaxPendingHandshakes"] = "45",
-            ["Lakona:Endpoints:0:ConnectionLimits:HandshakeTimeout"] = "00:00:07"
+            ["Lakona:Endpoints:0:ConnectionLimits:HandshakeTimeout"] = timeout
         });
 
         var endpoint = Assert.Single(
@@ -416,7 +418,7 @@ public sealed class LakonaGameRuntimeOptionsTests
 
         Assert.Equal(321, endpoint.ConnectionLimits.MaxActiveConnections);
         Assert.Equal(45, endpoint.ConnectionLimits.MaxPendingHandshakes);
-        Assert.Equal(TimeSpan.FromSeconds(7), endpoint.ConnectionLimits.HandshakeTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(seconds), endpoint.ConnectionLimits.HandshakeTimeout);
     }
 
     [Fact]

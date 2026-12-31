@@ -253,6 +253,7 @@ public sealed class LakonaGameRuntimeValidatorTests
     [InlineData(10, 0, 10)]
     [InlineData(10, 11, 10)]
     [InlineData(10, 1, 0)]
+    [InlineData(10, 1, -1)]
     public void EndpointRule_rejects_invalid_connection_limits(
         int maxActiveConnections,
         int maxPendingHandshakes,

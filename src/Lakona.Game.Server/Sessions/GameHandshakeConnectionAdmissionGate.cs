@@ -35,7 +35,7 @@ internal sealed class GameHandshakeConnectionAdmissionGate : IRpcSessionAdmissio
         RpcSessionAdmissionContext context,
         CancellationToken cancellationToken = default)
     {
-        if (!_pendingHandshakes.Wait(0))
+        if (!_pendingHandshakes.Wait(0, cancellationToken))
         {
             return new ValueTask<RpcSessionAdmissionResult>(
                 RpcSessionAdmissionResult.Deny("PendingHandshakeLimit"));

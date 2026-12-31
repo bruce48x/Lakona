@@ -180,7 +180,10 @@ across RPC connections. Transport choice does not imply this policy.
 - `HandshakeTimeout` is the exact interval from RPC Session admission to a
   successful Game Handshake and defaults to `00:00:10`. Expiry cancels the RPC
   Session, releases the pending-handshake slot immediately, and releases the
-  active-connection slot after Session cleanup.
+  active-connection slot after Session cleanup. Use a positive `TimeSpan`.
+  Long intervals are scheduled in bounded segments against one monotonic
+  deadline. If the initial timer cannot be scheduled, admission fails and the
+  pending slot becomes available again.
 
 Completing the Game Handshake releases only the pending-handshake budget. The
 connection keeps its active-connection slot until its RPC Session ends. These

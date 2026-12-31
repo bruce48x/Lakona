@@ -1,9 +1,10 @@
 using System.Collections.Concurrent;
+using Lakona.Game.Server.Timing;
 using Microsoft.Extensions.Logging;
 
 namespace Lakona.Game.Server.Sessions;
 
-internal sealed class GameHandshakeConnectionStateRegistry
+internal sealed class GameHandshakeConnectionStateRegistry(TimeProvider? clock = null)
 {
     private readonly ConcurrentDictionary<string, GameHandshakeConnectionLease> connections =
         new(StringComparer.Ordinal);
@@ -29,17 +30,18 @@ internal sealed class GameHandshakeConnectionStateRegistry
         SemaphoreSlim pendingHandshakes,
         ILogger logger)
     {
-        if (string.IsNullOrWhiteSpace(connectionId))
-            throw new ArgumentException("Connection id cannot be empty.", nameof(connectionId));
-
         GameHandshakeConnectionLease lease;
         try
         {
+            ArgumentException.ThrowIfNullOrWhiteSpace(connectionId);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
             lease = new GameHandshakeConnectionLease(
                 this,
                 connectionId,
                 pendingHandshakes,
-                logger);
+                logger,
+                clock ?? TimeProvider.System,
+                timeout);
         }
         catch
         {
@@ -47,14 +49,18 @@ internal sealed class GameHandshakeConnectionStateRegistry
             throw;
         }
 
-        if (!connections.TryAdd(connectionId, lease))
+        try
+        {
+            if (!connections.TryAdd(connectionId, lease))
+                throw new InvalidOperationException($"Connection '{connectionId}' is already registered for game handshake.");
+            lease.StartDeadline();
+            return lease;
+        }
+        catch
         {
             lease.DisposeUnregistered();
-            throw new InvalidOperationException($"Connection '{connectionId}' is already registered for game handshake.");
+            throw;
         }
-
-        lease.StartDeadline(timeout);
-        return lease;
     }
 
     internal void Remove(string connectionId, GameHandshakeConnectionLease lease)
@@ -73,6 +79,8 @@ internal sealed class GameHandshakeConnectionLease : IAsyncDisposable
     private readonly string _connectionId;
     private readonly SemaphoreSlim _pendingHandshakes;
     private readonly ILogger _logger;
+    private readonly TimeProvider _clock;
+    private readonly MonotonicDeadline _deadline;
     private readonly CancellationTokenSource _deadlineCancellation = new();
     private readonly CancellationTokenSource _sessionCancellation = new();
     private Task? _deadlineTask;
@@ -83,21 +91,28 @@ internal sealed class GameHandshakeConnectionLease : IAsyncDisposable
         GameHandshakeConnectionStateRegistry owner,
         string connectionId,
         SemaphoreSlim pendingHandshakes,
-        ILogger logger)
+        ILogger logger,
+        TimeProvider clock,
+        TimeSpan timeout)
     {
         _owner = owner;
         _connectionId = connectionId;
         _pendingHandshakes = pendingHandshakes;
         _logger = logger;
+        _clock = clock;
+        _deadline = new MonotonicDeadline(clock, timeout);
     }
 
     public bool IsComplete => Volatile.Read(ref _state) == Complete;
 
     public CancellationToken SessionCancellation => _sessionCancellation.Token;
 
-    public void StartDeadline(TimeSpan timeout)
+    public void StartDeadline()
     {
-        _deadlineTask = MonitorDeadlineAsync(timeout);
+        // Arm synchronously. A timer creation failure must roll back registration
+        // before the admission gate can hand the Session to the RPC host.
+        var first = Task.Delay(_deadline.NextDelay, _clock, _deadlineCancellation.Token);
+        _deadlineTask = MonitorDeadlineAsync(first);
     }
 
     public bool MarkComplete()
@@ -141,11 +156,17 @@ internal sealed class GameHandshakeConnectionLease : IAsyncDisposable
         _sessionCancellation.Dispose();
     }
 
-    private async Task MonitorDeadlineAsync(TimeSpan timeout)
+    private async Task MonitorDeadlineAsync(Task first)
     {
         try
         {
-            await Task.Delay(timeout, _deadlineCancellation.Token).ConfigureAwait(false);
+            await first.ConfigureAwait(false);
+            while (true)
+            {
+                var next = _deadline.NextDelay;
+                if (next == TimeSpan.Zero) break;
+                await Task.Delay(next, _clock, _deadlineCancellation.Token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (_deadlineCancellation.IsCancellationRequested)
         {
