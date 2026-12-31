@@ -96,7 +96,7 @@
       <GeneratedProjectPackageVersionsLine Include="}" />
     </ItemGroup>
 
-    <WriteLinesToFile File="$(GeneratedProjectPackageVersionsFile)" Lines="@(GeneratedProjectPackageVersionsLine)" Overwrite="true" />
+    <WriteLinesToFile File="$(GeneratedProjectPackageVersionsFile)" Lines="@(GeneratedProjectPackageVersionsLine)" Overwrite="true" WriteOnlyWhenDifferent="true" />
 
     <ItemGroup>
       <FileWrites Include="$(GeneratedProjectPackageVersionsFile)" />
