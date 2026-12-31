@@ -95,5 +95,44 @@ public sealed class ClientFileTransactionTests : IDisposable
         Assert.Throws<IOException>(next.Validate);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnityCacheAndManifestKeepConcurrentEditsAndCanBeRetried(bool check)
+    {
+        var client = Directory.CreateDirectory(Path.Combine(root, "Client")).FullName;
+        var cache = Directory.CreateDirectory(Path.Combine(client, "Assets", "Packages")).FullName;
+        var manifest = Path.Combine(client, "Assets", "packages.config");
+        var temporary = Stage();
+        var restored = Directory.CreateDirectory(Path.Combine(temporary, "Assets", "Packages")).FullName;
+        File.WriteAllText(Path.Combine(cache, "old"), "before");
+        File.WriteAllText(Path.Combine(restored, "new"), "after");
+        File.WriteAllText(manifest, "<packages/>");
+        var update = new LakonaUnityRestorePlan(client);
+        var target = check ? "<packages/>" : "<packages><!--updated--></packages>";
+        File.WriteAllText(manifest, "<packages/><!--late-->");
+        Assert.Throws<IOException>(() => update.Install(target, temporary, check));
+        Assert.Equal("<packages/><!--late-->", File.ReadAllText(manifest));
+        Assert.True(File.Exists(Path.Combine(cache, "old")));
+        Assert.True(File.Exists(Path.Combine(restored, "new")));
+        if (check) File.WriteAllText(manifest, target);
+        new LakonaUnityRestorePlan(client).Install(target, temporary, check);
+        Assert.Equal(target, File.ReadAllText(manifest));
+        Assert.True(File.Exists(Path.Combine(cache, "new")));
+        Assert.True(File.Exists(Path.Combine(temporary, "previous", "old")));
+    }
+
+    [Fact]
+    public void UnityCacheFailureRestoresOriginalManifestAndPackageDirectory()
+    {
+        var cache = Directory.CreateDirectory(Path.Combine(root, "Assets", "Packages")).FullName;
+        var manifest = Path.Combine(root, "Assets", "packages.config");
+        File.WriteAllText(manifest, "<packages/>");
+        var plan = new LakonaUnityRestorePlan(root);
+        Assert.ThrowsAny<IOException>(() => plan.Install("<packages><!--updated--></packages>", Stage(), false));
+        Assert.True(Directory.Exists(cache));
+        Assert.Equal("<packages/>", File.ReadAllText(manifest));
+    }
+
     public void Dispose() => Directory.Delete(root, recursive: true);
 }
