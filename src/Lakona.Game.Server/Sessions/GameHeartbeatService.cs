@@ -55,83 +55,104 @@ public sealed class GameHeartbeatService : IGameHeartbeatService
             };
         }
 
-        var result = await _sessions.RecordHeartbeatAsync(
-            connectionId,
-            DateTimeOffset.UtcNow,
-            cancellationToken).ConfigureAwait(false);
+        var sessionId = request.SessionId;
+        var result = await ReadBindingAsync(connectionId, sessionId, cancellationToken).ConfigureAwait(false);
+        if (ResolveReply(result, sessionId) is { } reply)
+            return reply;
 
-        switch (result.Status)
+        var session = result.Session!.Value;
+        // A normal heartbeat must never resend the rolling history. Between
+        // handshake and confirmation, new publications can advance its floor.
+        var replay = await _sessions.IsReliableReplayPendingAsync(session, cancellationToken).ConfigureAwait(false);
+        var replayFailed = replay &&
+            (_reliablePush is null || !await _reliablePush.TryReplayAsync(session, connectionId, cancellationToken).ConfigureAwait(false));
+        var resumed = replayFailed ? null :
+            await _sessions.TakeResumedSessionAsync(session, connectionId, cancellationToken).ConfigureAwait(false);
+        if (resumed is not null)
+            await NotifyResumedAsync(resumed).ConfigureAwait(false);
+
+        // Replay or a user callback can outlive the binding it was started for.
+        if (replay || resumed is not null)
         {
-            case GameSessionHeartbeatStatus.ConnectionOnly:
-                return new GameHeartbeatReply
-                {
-                    Status = GameHeartbeatStatus.Ok
-                };
-            case GameSessionHeartbeatStatus.ActiveSession:
+            var current = await ReadBindingAsync(connectionId, sessionId, cancellationToken).ConfigureAwait(false);
+            if (ResolveReply(current, sessionId) is { } changed)
+                return changed;
+        }
+
+        if (replayFailed)
+        {
+            ReliablePushDiagnostics.RecordGap("replay");
+            return new GameHeartbeatReply
             {
-                var activeSession = result.Session!.Value;
-                if (!string.IsNullOrWhiteSpace(request.SessionId) &&
-                    !string.Equals(request.SessionId, activeSession.SessionId, StringComparison.Ordinal))
-                {
-                    return new GameHeartbeatReply
-                    {
-                        Status = GameHeartbeatStatus.StateLost,
-                        Message = "Client game session does not match the active server session."
-                    };
-                }
+                Status = GameHeartbeatStatus.StateRefreshRequired,
+                Message = "The reliable push history no longer covers the receive cursor."
+            };
+        }
 
-                if (!string.IsNullOrWhiteSpace(request.SessionId))
-                {
-                    // A normal heartbeat must never resend the rolling history. Between
-                    // handshake and confirmation, new publications can advance its floor.
-                    if (await _sessions.IsReliableReplayPendingAsync(activeSession, cancellationToken).ConfigureAwait(false) &&
-                        (_reliablePush is null || !await _reliablePush.TryReplayAsync(activeSession, connectionId, cancellationToken).ConfigureAwait(false)))
-                    {
-                        ReliablePushDiagnostics.RecordGap("replay");
-                        return new GameHeartbeatReply
-                        {
-                            Status = GameHeartbeatStatus.StateRefreshRequired,
-                            Message = "The reliable push history no longer covers the receive cursor."
-                        };
-                    }
-                    var resumed = await _sessions.TakeResumedSessionAsync(activeSession, connectionId, cancellationToken).ConfigureAwait(false);
-                    if (resumed is not null)
-                    {
-                        var context = new GameSessionBindingContext(resumed.Session, resumed.ConnectionId)
-                        {
-                            BindingVersion = resumed.BindingVersion
-                        };
-                        foreach (var handler in _handlers)
-                        {
-                            try
-                            {
-                                await handler.OnSessionResumedAsync(context, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception ex)
-                            {
-                                _logger.LogError(ex, "Game session-resumed lifecycle handler failed for {ConnectionId}.", connectionId);
-                            }
-                        }
-                    }
-                }
+        return new GameHeartbeatReply { Status = GameHeartbeatStatus.Ok };
+    }
 
-                return new GameHeartbeatReply
-                {
-                    Status = GameHeartbeatStatus.Ok
-                };
-            }
-            case GameSessionHeartbeatStatus.Terminated:
-                return new GameHeartbeatReply
+    private async ValueTask<GameSessionHeartbeatResult> ReadBindingAsync(
+        string connectionId, string? sessionId, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = await _sessions.RecordHeartbeatAsync(
+                connectionId, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false);
+            if (result.Status != GameSessionHeartbeatStatus.BindingPending ||
+                string.IsNullOrWhiteSpace(sessionId) || result.Session?.SessionId != sessionId)
+                return result;
+
+            var changed = result.BindingChanged ??
+                throw new InvalidOperationException("A pending session binding requires a change notification.");
+            await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // Only a matching, committed claim can proceed to replay and lifecycle callbacks.
+    private static GameHeartbeatReply? ResolveReply(GameSessionHeartbeatResult result, string? sessionId)
+    {
+        if (result.Status == GameSessionHeartbeatStatus.Terminated)
+            return new GameHeartbeatReply
             {
                 Status = GameHeartbeatStatus.Terminated,
                 Message = result.Termination?.Message
             };
-            default:
-                return new GameHeartbeatReply
-                {
-                    Status = GameHeartbeatStatus.StateLost,
-                    Message = "Game session state was lost."
-                };
+
+        if (string.IsNullOrWhiteSpace(sessionId) &&
+            result.Status is GameSessionHeartbeatStatus.ConnectionOnly or GameSessionHeartbeatStatus.BindingPending or
+                GameSessionHeartbeatStatus.ActiveSession)
+            return new GameHeartbeatReply { Status = GameHeartbeatStatus.Ok };
+
+        if (result.Status == GameSessionHeartbeatStatus.ActiveSession && result.Session?.SessionId == sessionId)
+            return null;
+
+        return new GameHeartbeatReply
+        {
+            Status = GameHeartbeatStatus.StateLost,
+            Message = result.Status == GameSessionHeartbeatStatus.ActiveSession
+                ? "Client game session does not match the active server session."
+                : "Game session state was lost."
+        };
+    }
+
+    private async ValueTask NotifyResumedAsync(GameSessionSnapshot resumed)
+    {
+        var context = new GameSessionBindingContext(resumed.Session, resumed.ConnectionId)
+        {
+            BindingVersion = resumed.BindingVersion
+        };
+        foreach (var handler in _handlers)
+        {
+            try
+            {
+                await handler.OnSessionResumedAsync(context, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Game session-resumed lifecycle handler failed for {ConnectionId}.", resumed.ConnectionId);
+            }
         }
     }
 }

@@ -486,6 +486,21 @@ without session identity as connection-only heartbeats. Only a matching
 session identity on a binding with a replay hold triggers replay. Generated
 clients own the immediate recovery heartbeat and the periodic loop.
 
+A claimed heartbeat confirms the session **on this connection**. During a
+binding change, matching claims on either connection wait for the decision
+and recheck the registry. Commit confirms the new connection, rollback keeps
+the previous one if still connected. Cancellation abandons only that caller's
+wait. Anonymous keepalives do not wait. A retained termination still reports
+its reason. Replay and resumed handlers can overlap a later replacement, so
+the server rechecks the binding before acknowledging their completion.
+
+Custom registries with provisional bindings return
+`GameSessionHeartbeatResult.BindingPending(session, bindingChanged)` on both
+connections. Complete the signal on commit, rollback, disconnection, removal
+or termination, independently of any individual heartbeat. The signal asks
+the server to read again. It does not acknowledge a binding or add a wire
+status. Return `ConnectionOnly` only when no binding is awaiting a decision.
+
 The default heartbeat policy uses a 15 second interval and 45 second timeout
 unless the resolved server policy says otherwise.
 
@@ -511,9 +526,11 @@ business contract DTO metadata.
 
 Heartbeat replies report framework session status:
 
-- `Ok`: the connection or bound session is still valid.
-- `StateLost`: the bound session can no longer be resumed.
-- `Terminated`: the bound session reached a terminal server-side outcome.
+- `Ok` confirms an anonymous keepalive or a matching committed binding.
+- `StateLost` rejects a missing or mismatched binding for this client. The
+  session may still be active on a replacement connection.
+- `Terminated` reports a terminal server-side outcome.
+- `StateRefreshRequired` requires a fresh application snapshot before continuing.
 
 ### Game Client Lifecycle
 

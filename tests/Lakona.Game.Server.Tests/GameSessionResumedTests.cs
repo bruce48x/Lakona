@@ -131,9 +131,9 @@ public sealed class GameSessionResumedTests
         finally
         {
             delayed.Release.TrySetResult();
-            await first;
         }
 
+        Assert.Equal(GameHeartbeatStatus.StateLost, (await first).Status);
         Assert.Equal([("c2", 3L), ("c1", 2L)], delayed.Calls.Select(c => (c.ConnectionId, c.BindingVersion)));
         await sessions.BindSessionAsync(session, "c2", ct);
         var disconnected = await sessions.MarkConnectionDisconnectedAsync("c2", ct);

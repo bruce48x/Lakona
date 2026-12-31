@@ -20,6 +20,18 @@ public sealed class GameSessionHeartbeatResult
 
     public SessionTerminationNotice? Termination { get; }
 
+    /// <summary>Signals a change, not a successful commit. Re-read the binding after it completes.</summary>
+    public Task? BindingChanged { get; private init; }
+
+    public static GameSessionHeartbeatResult BindingPending(GameSessionKey session, Task bindingChanged)
+    {
+        ArgumentNullException.ThrowIfNull(bindingChanged);
+        return new GameSessionHeartbeatResult(GameSessionHeartbeatStatus.BindingPending, session)
+        {
+            BindingChanged = bindingChanged
+        };
+    }
+
     public static GameSessionHeartbeatResult ConnectionOnly()
     {
         return new GameSessionHeartbeatResult(GameSessionHeartbeatStatus.ConnectionOnly);
@@ -49,5 +61,6 @@ public enum GameSessionHeartbeatStatus
     ConnectionOnly,
     ActiveSession,
     StateLost,
-    Terminated
+    Terminated,
+    BindingPending
 }

@@ -378,12 +378,11 @@ public sealed class InMemoryGameSessionRegistry : IGameSessionEndpointBindingReg
                     return default;
                 }
 
-                RemoveConnectionMapping(_connectionToSession, connectionId, session);
                 state.ConnectionId = pending.PreviousConnectionId;
-                if (pending.PreviousConnectionId is not null)
-                {
-                    _connectionToSession[pending.PreviousConnectionId] = session;
-                }
+                // Prepare retained the previous mapping. A same-connection rollback must
+                // never expose a gap between removing it and putting it back.
+                if (pending.PreviousConnectionId != connectionId)
+                    RemoveConnectionMapping(_connectionToSession, connectionId, session);
 
                 state.LastDisconnectedConnectionId = pending.LastDisconnectedConnectionId;
                 state.LastTerminatedConnectionId = pending.LastTerminatedConnectionId;
@@ -657,7 +656,8 @@ public sealed class InMemoryGameSessionRegistry : IGameSessionEndpointBindingReg
                     : CreateSnapshot(state, activeConnectionId);
                 // Termination resolves the transaction permanently; a later rollback
                 // must not restore a connection from the pre-termination snapshot.
-                RemoveConnectionMapping(_connectionToSession, state.PendingBinding?.PreviousConnectionId, session);
+                if (state.PendingBinding?.PreviousConnectionId != activeConnectionId)
+                    RemoveConnectionMapping(_connectionToSession, state.PendingBinding?.PreviousConnectionId, session);
                 state.PendingBinding = null;
                 if (!keepForResume)
                 {
@@ -681,9 +681,9 @@ public sealed class InMemoryGameSessionRegistry : IGameSessionEndpointBindingReg
 
                 if (activeConnectionId is not null)
                 {
-                    _connectionToSession.TryRemove(activeConnectionId, out _);
                     _terminatedConnectionToSession[activeConnectionId] = session;
                     state.LastTerminatedConnectionId = activeConnectionId;
+                    _connectionToSession.TryRemove(activeConnectionId, out _);
                 }
 
                 state.ConnectionId = null;
@@ -714,12 +714,18 @@ public sealed class InMemoryGameSessionRegistry : IGameSessionEndpointBindingReg
         {
             if (!_sessions.TryGetValue(session, out var activeState))
             {
-                _connectionToSession.TryRemove(connectionId, out _);
+                _connectionToSession.TryRemove(new KeyValuePair<string, GameSessionKey>(connectionId, session));
                 return new ValueTask<GameSessionHeartbeatResult>(GameSessionHeartbeatResult.StateLost());
             }
 
             lock (activeState.Gate)
             {
+                if (activeState.PendingBinding is { } pending &&
+                    (activeState.ConnectionId == connectionId || pending.PreviousConnectionId == connectionId))
+                {
+                    return new(GameSessionHeartbeatResult.BindingPending(session, activeState.ObserveBindingChange()));
+                }
+
                 if (activeState.ConnectionId == connectionId &&
                     activeState.Termination is null && activeState.PendingBinding is null)
                 {
@@ -923,6 +929,7 @@ public sealed class InMemoryGameSessionRegistry : IGameSessionEndpointBindingReg
 
             _connectionToSession.TryRemove(connectionId, out _);
             state.ConnectionId = null;
+            state.SignalBindingChange();
             // A first binding awaiting acknowledgement has no committed connection to disconnect or expire.
             if (!state.HasCommittedBinding)
                 return false;
@@ -1138,7 +1145,28 @@ public sealed class InMemoryGameSessionRegistry : IGameSessionEndpointBindingReg
 
         public bool ReliableReplayPending { get; set; }
 
-        public PendingBinding? PendingBinding { get; set; }
+        private TaskCompletionSource? _bindingChanged;
+        private PendingBinding? _pendingBinding;
+
+        public PendingBinding? PendingBinding
+        {
+            get => _pendingBinding;
+            set
+            {
+                _pendingBinding = value;
+                SignalBindingChange();
+            }
+        }
+
+        // Only accessed under Gate. Allocate one shared signal only when observed.
+        public Task ObserveBindingChange() =>
+            (_bindingChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+        public void SignalBindingChange()
+        {
+            _bindingChanged?.TrySetResult();
+            _bindingChanged = null;
+        }
 
         public SessionTerminationNotice? Termination { get; set; }
 
