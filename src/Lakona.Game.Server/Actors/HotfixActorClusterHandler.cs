@@ -109,12 +109,13 @@ internal sealed class HotfixActorClusterHandler
                 cancellationToken,
                 _logger);
         }
-        catch (ArgumentOutOfRangeException)
+        catch (Exception error)
         {
+            ClusterInvocationLifetime.LogSchedulingFailure(_logger, error);
             ClusterActorWireCodec.WriteReply(
                 response,
-                RemoteActorStatus.Expired,
-                "Remote Actor invocation deadline has expired.",
+                RemoteActorStatus.ExecutionFailed,
+                ClusterInvocationLifetime.SchedulingFailureMessage,
                 RemoteActorRetrySafety.DefinitelyNotExecuted);
             return;
         }
@@ -126,6 +127,12 @@ internal sealed class HotfixActorClusterHandler
                 await HandleActorRpcWithinLifetimeAsync(
                         wireRequest, tell, response, lifetime, admission)
                     .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!admission.WasAccepted
+                && !cancellationToken.IsCancellationRequested && lifetime.SchedulingFailed)
+            {
+                ClusterActorWireCodec.WriteReply(response, RemoteActorStatus.ExecutionFailed,
+                    ClusterInvocationLifetime.SchedulingFailureMessage, RemoteActorRetrySafety.DefinitelyNotExecuted);
             }
             catch (OperationCanceledException) when (tell && !admission.WasAccepted
                 && !cancellationToken.IsCancellationRequested && lifetime.IsExpired)

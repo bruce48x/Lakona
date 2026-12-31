@@ -8,6 +8,9 @@ internal sealed class ControlledDeadlineClock : TimeProvider
     private readonly Channel<Scheduled> _scheduled = Channel.CreateUnbounded<Scheduled>();
     private long _timestamp;
 
+    private int _disposedTimers;
+    public int DisposedTimers => Volatile.Read(ref _disposedTimers);
+    public bool RejectChange { get; set; }
     public Exception? ScheduleError { get; set; }
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
@@ -35,13 +38,17 @@ internal sealed class ControlledDeadlineClock : TimeProvider
             if (period != Timeout.InfiniteTimeSpan) throw new NotSupportedException("Expected a one-shot timer.");
             if (dueTime != Timeout.InfiniteTimeSpan)
             {
+                if (clock.RejectChange) return false;
                 if (clock.ScheduleError is { } error) throw error;
                 clock._scheduled.Writer.TryWrite(new Scheduled(dueTime, () => callback(state)));
             }
             return true;
         }
 
-        public void Dispose() => Interlocked.Exchange(ref _disposed, 1);
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0) Interlocked.Increment(ref clock._disposedTimers);
+        }
         public ValueTask DisposeAsync() { Dispose(); return default; }
     }
 }

@@ -106,6 +106,11 @@ did not enter its mailbox. The receiver checks admission of this request.
 A downstream lookup failure cannot authorize replay of an accepted request,
 even when the downstream method targets the same Actor.
 
+Long TTLs use successive one-shot timers against the same monotonic deadline.
+Each tick checks remaining time. A failure to schedule the deadline before
+dispatch returns `ExecutionFailed` and `DefinitelyNotExecuted`, never `Expired`.
+A later scheduling failure stops the wait without authorizing a retry.
+
 The deadline timer signals cancellation. The invocation owner waits for
 timeout callbacks before releasing the cancellation source. Callback and
 logging failures during cleanup cannot replace the invocation outcome or

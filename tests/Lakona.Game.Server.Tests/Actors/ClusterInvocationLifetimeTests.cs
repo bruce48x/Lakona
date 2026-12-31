@@ -1,5 +1,6 @@
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Tests.Testing;
+using Lakona.Game.Server.Timing;
 using Microsoft.Extensions.Logging;
 using Xunit;
 
@@ -57,6 +58,43 @@ public sealed class ClusterInvocationLifetimeTests
         else Assert.Null(lifetime.CleanupFailure);
     }
 
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(1L)]
+    [InlineData(10_000L)]
+    public async Task A_timer_slice_is_not_an_expiry_signal(long extraTicks)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new ControlledDeadlineClock();
+        var slice = MonotonicDeadline.MaximumTimerDelay;
+        var ttl = slice + TimeSpan.FromTicks(extraTicks);
+        await using var lifetime = ClusterInvocationLifetime.FromTimeToLive(ttl, clock, ct);
+        var first = await clock.NextAsync(ct);
+        Assert.Equal(slice, first.Delay);
+        clock.Advance(slice - TimeSpan.FromTicks(1));
+        first.Fire();
+        Assert.False(lifetime.Token.IsCancellationRequested);
+        var retry = await clock.NextAsync(ct);
+        Assert.Equal(TimeSpan.FromMilliseconds(extraTicks < 10_000 ? 1 : 2), retry.Delay);
+        clock.Advance(TimeSpan.FromTicks(extraTicks + 1));
+        retry.Fire();
+        Assert.True(lifetime.IsExpired);
+        Assert.True(lifetime.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void Initial_arm_failure_disposes_the_timer_and_invalid_ttl_never_allocates_it()
+    {
+        var clock = new ControlledDeadlineClock { RejectChange = true };
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            ClusterInvocationLifetime.FromTimeToLive(TimeSpan.Zero, clock, ct));
+        Assert.Equal(0, clock.DisposedTimers);
+        Assert.Throws<InvalidOperationException>(() =>
+            ClusterInvocationLifetime.FromTimeToLive(TimeSpan.FromDays(60), clock, ct));
+        Assert.Equal(1, clock.DisposedTimers);
+    }
+
     [Fact]
     public async Task Remaining_time_uses_monotonic_time_after_deadline_conversion()
     {
@@ -67,6 +105,7 @@ public sealed class ClusterInvocationLifetimeTests
             time,
             TestContext.Current.CancellationToken);
 
+        Assert.NotNull(lifetime);
         time.JumpUtc(TimeSpan.FromDays(7));
         time.AdvanceMonotonic(TimeSpan.FromSeconds(2));
 

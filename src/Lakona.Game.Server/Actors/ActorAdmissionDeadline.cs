@@ -1,3 +1,5 @@
+using Lakona.Game.Server.Timing;
+
 namespace Lakona.Game.Server.Actors;
 
 /// <summary>
@@ -6,17 +8,11 @@ namespace Lakona.Game.Server.Actors;
 /// </summary>
 internal readonly struct ActorAdmissionDeadline(TimeProvider clock, TimeSpan duration)
 {
-    private readonly long startedAt = clock.GetTimestamp();
+    private readonly MonotonicDeadline? budget = new MonotonicDeadline(clock, duration);
 
-    public TimeSpan Remaining
-    {
-        get
-        {
-            if (clock is null) return TimeSpan.MaxValue;
-            var remaining = duration - clock.GetElapsedTime(startedAt);
-            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-        }
-    }
+    public TimeSpan Remaining => budget?.Remaining ?? TimeSpan.MaxValue;
+
+    public TimeSpan NextDelay => budget?.NextDelay ?? Timeout.InfiniteTimeSpan;
 
     public void ThrowIfExpired(CancellationToken cancellationToken)
     {

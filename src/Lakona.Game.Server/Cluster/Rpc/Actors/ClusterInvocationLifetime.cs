@@ -12,6 +12,7 @@ internal sealed class ClusterInvocationLifetime : IAsyncDisposable
     private readonly ITimer timer;
     private readonly ILogger? logger;
     private Task? timeoutCallbacks;
+    private volatile Exception? schedulingFailure;
     private volatile bool timedOut;
     private bool disposing;
 
@@ -37,11 +38,14 @@ internal sealed class ClusterInvocationLifetime : IAsyncDisposable
             timer = timeProvider.CreateTimer(
                 static state => ((ClusterInvocationLifetime)state!).OnTimeout(),
                 this,
-                timeToLive,
+                Timeout.InfiniteTimeSpan,
                 Timeout.InfiniteTimeSpan);
+            ArmTimer();
         }
         catch
         {
+            try { timer?.Dispose(); }
+            catch (Exception error) { ReportFailure(error); }
             cancellationSource.Dispose();
             throw;
         }
@@ -53,11 +57,21 @@ internal sealed class ClusterInvocationLifetime : IAsyncDisposable
 
     public TimeSpan Remaining => Deadline.Remaining;
 
-    public bool IsExpired => timedOut || Remaining == TimeSpan.Zero;
+    public bool IsExpired => schedulingFailure is null && (timedOut || Remaining == TimeSpan.Zero);
+
+    public bool SchedulingFailed => schedulingFailure is not null;
+
+    internal const string SchedulingFailureMessage = "Could not schedule the remote Actor deadline.";
+
+    public static void LogSchedulingFailure(ILogger? logger, Exception error)
+    {
+        try { logger?.LogError(error, SchedulingFailureMessage); }
+        catch (Exception) { /* A diagnostic failure cannot change the response or retry safety. */ }
+    }
 
     internal Exception? CleanupFailure { get; private set; }
 
-    public static ClusterInvocationLifetime FromDeadline(
+    public static ClusterInvocationLifetime? FromDeadline(
         DateTimeOffset deadline,
         TimeProvider timeProvider,
         CancellationToken cancellationToken = default,
@@ -65,7 +79,9 @@ internal sealed class ClusterInvocationLifetime : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         var remaining = deadline - timeProvider.GetUtcNow();
-        return new ClusterInvocationLifetime(remaining, timeProvider, cancellationToken, logger);
+        return remaining <= TimeSpan.Zero
+            ? null
+            : new ClusterInvocationLifetime(remaining, timeProvider, cancellationToken, logger);
     }
 
     public static ClusterInvocationLifetime FromTimeToLive(
@@ -80,6 +96,10 @@ internal sealed class ClusterInvocationLifetime : IAsyncDisposable
         Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
+        if (!callerCancellationToken.IsCancellationRequested && SchedulingFailed)
+            return RemoteActorInvocationResult.Failed(RemoteActorStatus.ExecutionFailed,
+                SchedulingFailureMessage, RemoteActorRetrySafety.Indeterminate);
+
         return callerCancellationToken.IsCancellationRequested
             ? RemoteActorInvocationResult.Failed(
                 RemoteActorStatus.Cancelled,
@@ -102,6 +122,7 @@ internal sealed class ClusterInvocationLifetime : IAsyncDisposable
 
         try
         {
+            if (schedulingFailure is { } failure) LogSchedulingFailure(logger, failure);
             try { await timer.DisposeAsync().ConfigureAwait(false); }
             catch (Exception error) { ReportFailure(error); }
             if (callbacks is not null)
@@ -113,12 +134,33 @@ internal sealed class ClusterInvocationLifetime : IAsyncDisposable
         finally { cancellationSource.Dispose(); }
     }
 
+    private void ArmTimer()
+    {
+        if (!timer.Change(Deadline.NextDelay, Timeout.InfiniteTimeSpan))
+            throw new InvalidOperationException(SchedulingFailureMessage);
+    }
+
     private void OnTimeout()
     {
         lock (gate)
         {
-            if (disposing || timedOut) return;
-            timedOut = true;
+            if (disposing || timeoutCallbacks is not null) return;
+            try
+            {
+                // A tick may end one timer slice or arrive early. Only the clock decides expiry.
+                if (Deadline.Remaining > TimeSpan.Zero)
+                {
+                    ArmTimer();
+                    return;
+                }
+
+                timedOut = true;
+            }
+            catch (Exception error)
+            {
+                // Do not leave the operation running without a deadline.
+                schedulingFailure = error;
+            }
             // Publish cancellation now. The invocation owner observes all callback
             // failures outside the timer and keeps the source alive until they exit.
             timeoutCallbacks = cancellationSource.CancelAsync();

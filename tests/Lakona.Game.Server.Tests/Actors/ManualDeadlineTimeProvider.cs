@@ -21,8 +21,8 @@ internal sealed class ManualDeadlineTimeProvider : TimeProvider
         TimeSpan dueTime,
         TimeSpan period)
     {
-        timer = new ManualTimer(callback, state, dueTime);
-        timerScheduled.TrySetResult();
+        timer = new ManualTimer(this, callback, state);
+        timer.Change(dueTime, period);
         return timer;
     }
 
@@ -33,22 +33,24 @@ internal sealed class ManualDeadlineTimeProvider : TimeProvider
     }
 
     private sealed class ManualTimer(
+        ManualDeadlineTimeProvider clock,
         TimerCallback callback,
-        object? state,
-        TimeSpan initialDueTime) : ITimer
+        object? state) : ITimer
     {
-        private TimeSpan dueTime = initialDueTime;
+        private TimeSpan dueTime;
 
         public bool Change(TimeSpan newDueTime, TimeSpan period)
         {
             dueTime = newDueTime;
+            if (dueTime != Timeout.InfiniteTimeSpan) clock.timerScheduled.TrySetResult();
             return true;
         }
 
         public void Fire()
         {
-            if (dueTime != Timeout.InfiniteTimeSpan)
-                callback(state);
+            if (dueTime == Timeout.InfiniteTimeSpan) return;
+            clock.AdvanceWithoutFiring(dueTime);
+            callback(state);
         }
 
         public void Dispose()

@@ -77,8 +77,10 @@ public sealed class RpcClusterActorTransportTests
         AssertStale(result, factory, RemoteActorStatus.RouteNotFound);
     }
 
-    [Fact]
-    public async Task Expired_deadline_fails_safely_before_resolving_the_target()
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    public async Task Expired_deadline_fails_safely_before_resolving_the_target(int ticks)
     {
         var owner = Reference("node-b", 1);
         var factory = new RejectingClientFactory();
@@ -89,12 +91,57 @@ public sealed class RpcClusterActorTransportTests
             new FixedTimeProvider(now));
 
         var result = await transport.TellAsync(
-            Invocation(owner, deadline: now.AddTicks(-1)),
+            Invocation(owner, deadline: now.AddTicks(ticks)),
             TestContext.Current.CancellationToken);
 
         Assert.Equal(RemoteActorStatus.Expired, result.Status);
         Assert.Equal(RemoteActorRetrySafety.DefinitelyNotExecuted, result.RetrySafety);
         Assert.Equal(0, factory.Calls);
+    }
+
+    [Fact]
+    public async Task Long_future_deadline_reaches_client_resolution_on_the_system_clock()
+    {
+        var owner = Reference("node-b", 1);
+        var transport = new RpcClusterActorTransport(
+            new ThrowingClientFactory(new TimeoutException("reached factory")),
+            new FixedMembership(Snapshot(Member(owner, ClusterMemberState.Active))));
+        var result = await transport.AskAsync(Invocation(owner, deadline: DateTimeOffset.UtcNow.AddDays(60)),
+            TestContext.Current.CancellationToken);
+        Assert.Equal(RemoteActorStatus.Timeout, result.Status);
+        Assert.Equal("reached factory", result.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Scheduling_errors_are_neither_expiry_nor_routing_failures(bool duringRenewal)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new ControlledDeadlineClock();
+        var logger = new ThrowingLogger<RpcClusterActorTransport>(LogLevel.Error);
+        var owner = Reference("node-b", 1);
+        var rejecting = new RejectingClientFactory();
+        var transport = new RpcClusterActorTransport(duringRenewal ? new WaitingClientFactory() : rejecting,
+            new FixedMembership(Snapshot(Member(owner, ClusterMemberState.Active))), clock, logger);
+        var failure = new ArgumentOutOfRangeException("private timer details");
+        if (!duringRenewal) clock.ScheduleError = failure;
+        var call = transport.TellAsync(Invocation(owner, deadline: clock.GetUtcNow().AddDays(60)), ct).AsTask();
+        if (duringRenewal)
+        {
+            var first = await clock.NextAsync(ct);
+            clock.Advance(first.Delay);
+            clock.ScheduleError = failure;
+            first.Fire();
+        }
+        var result = await call.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(RemoteActorStatus.ExecutionFailed, result.Status);
+        Assert.Equal(duringRenewal ? RemoteActorRetrySafety.Indeterminate
+            : RemoteActorRetrySafety.DefinitelyNotExecuted, result.RetrySafety);
+        Assert.DoesNotContain("private timer details", result.Message, StringComparison.Ordinal);
+        Assert.Equal(0, rejecting.Calls);
+        Assert.Equal(1, logger.Attempts);
+        Assert.Equal(duringRenewal ? 1 : 0, clock.DisposedTimers);
     }
 
     [Fact]

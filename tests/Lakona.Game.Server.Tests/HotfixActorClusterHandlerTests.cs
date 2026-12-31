@@ -68,6 +68,37 @@ public sealed partial class HotfixActorClusterHandlerTests
         Assert.Equal("pong:player-1", result.Value);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Long_wire_ttl_is_valid_and_a_broken_timer_cannot_dispatch(bool failTimer)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var runtime = new RecordingActorRuntime();
+        var descriptor = CreatePingDescriptor();
+        var clock = failTimer
+            ? new ControlledDeadlineClock { ScheduleError = new ArgumentOutOfRangeException("private timer details") }
+            : TimeProvider.System;
+        await using var fixture = CreateFixture(runtime, CreateSnapshot(descriptor), timeProvider: clock);
+        var invocation = CreateInvocation<PingRequest, PingReply>(descriptor.MethodId,
+            new PingRequest { Value = "long" });
+        using var request = ClusterActorWireCodec.EncodeRequest(invocation, CreateLocation(), TimeSpan.FromDays(60));
+        using var response = await fixture.Handler.HandleActorRpcAsync(request.Memory, tell: false, ct);
+        var reply = ClusterActorWireCodec.DecodeReply(response.Memory);
+        if (failTimer)
+        {
+            Assert.Equal(RemoteActorStatus.ExecutionFailed, reply.Status);
+            Assert.Equal(RemoteActorRetrySafety.DefinitelyNotExecuted, reply.RetrySafety);
+            Assert.DoesNotContain("private timer details", reply.Message, StringComparison.Ordinal);
+            Assert.Null(runtime.LastActorType);
+        }
+        else
+        {
+            Assert.Equal(RemoteActorStatus.Replied, reply.Status);
+            Assert.Equal("long", runtime.Actor.LastPing);
+        }
+    }
+
     [Fact]
     public async Task Actor_rpc_deadline_stops_waiting_without_withdrawing_accepted_work()
     {

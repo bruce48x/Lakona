@@ -52,7 +52,7 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
                 RemoteActorRetrySafety.Indeterminate);
         }
 
-        ClusterInvocationLifetime lifetime;
+        ClusterInvocationLifetime? lifetime;
         try
         {
             lifetime = ClusterInvocationLifetime.FromDeadline(
@@ -61,7 +61,16 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
                 cancellationToken,
                 logger);
         }
-        catch (ArgumentOutOfRangeException)
+        catch (Exception error)
+        {
+            ClusterInvocationLifetime.LogSchedulingFailure(logger, error);
+            return RemoteActorInvocationResult.Failed(
+                RemoteActorStatus.ExecutionFailed,
+                ClusterInvocationLifetime.SchedulingFailureMessage,
+                RemoteActorRetrySafety.DefinitelyNotExecuted);
+        }
+
+        if (lifetime is null)
         {
             return RemoteActorInvocationResult.Failed(
                 RemoteActorStatus.Expired,
