@@ -2,6 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $target = Join-Path $repoRoot 'scripts/run-e2e.ps1'
+. (Join-Path $repoRoot 'scripts/nuget/CandidateRestore.ps1')
+$DependencySource = @('https://api.nuget.org/v3/index.json')
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($target, [ref]$null, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }

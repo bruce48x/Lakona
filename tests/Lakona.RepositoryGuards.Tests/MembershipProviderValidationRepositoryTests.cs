@@ -33,7 +33,7 @@ public sealed class MembershipProviderValidationRepositoryTests
             "verify-lakona-tool-godot.ps1"));
 
         Assert.Contains(
-            "\"--membership-provider\", \"postgres\"",
+            "--membership-provider postgres",
             validationScript,
             StringComparison.Ordinal);
         Assert.DoesNotContain(

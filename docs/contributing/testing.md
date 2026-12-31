@@ -109,6 +109,22 @@ same `-Configuration`. The test uses the actual sample launcher with
 starting the Unity editor, checks duplicate binds and verifies the original
 servers survive. It only stops processes started by this test.
 
+## Local package verification
+
+Run `pwsh -NoProfile -File scripts/run-e2e.ps1 -Feed LocalFeed -FindAvailablePort`
+to build the current packages, install their Tool in a new directory, and
+exercise login and push. The [candidate builder](../../scripts/nuget/ReleaseCandidates.ps1)
+discovers projects below `src` and builds the Release graph once. It checks
+the archive identities, dependencies, and payloads against the project versions
+and evaluated pack inputs. Each run retains `candidates.json` beside the report.
+
+The [restore checks](../../scripts/nuget/CandidateRestore.ps1) compare the
+installed Tool, generated skill files and restored Lakona packages to this
+batch. Use `-DependencySource` to select offline sources for other dependencies.
+Compose checks the published runtime dependencies and assemblies in the final
+image. The daily Godot job verifies the engine client and the server before
+starting the cluster. `ProjectReference` and `NuGetOrg` still run the source Tool.
+
 ## Extracted server package
 
 Run `python scripts/game/ci/server_package.py --feed artifacts/nuget` after

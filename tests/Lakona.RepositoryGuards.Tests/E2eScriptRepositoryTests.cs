@@ -9,12 +9,9 @@ public sealed class E2eScriptRepositoryTests
     public void LocalFeed_builds_release_outputs_before_packing_without_rebuilding()
     {
         var repositoryRoot = RepositoryRoot.Find();
-        var scriptPath = Path.Combine(repositoryRoot, "scripts", "run-e2e.ps1");
-        var script = File.ReadAllText(scriptPath);
-        const string buildCommand =
-            "dotnet build $packSolution -c Release --nologo -v q";
-        const string packCommand =
-            "dotnet pack $packSolution -c Release -o $feedDir --no-build --no-restore --nologo -v q";
+        var script = File.ReadAllText(Path.Combine(repositoryRoot, "scripts", "nuget", "ReleaseCandidates.ps1"));
+        const string buildCommand = "dotnet build $packSolution -c Release --artifacts-path $buildRoot";
+        const string packCommand = "dotnet pack $packSolution -c Release --artifacts-path $buildRoot -o $FeedDir --no-build --no-restore";
 
         var buildIndex = script.IndexOf(buildCommand, StringComparison.Ordinal);
         var packIndex = script.IndexOf(packCommand, StringComparison.Ordinal);
@@ -26,11 +23,18 @@ public sealed class E2eScriptRepositoryTests
             "SelectNodes(\"/Project/ItemGroup/PackageInputProject\")",
             script,
             StringComparison.Ordinal);
-        Assert.Contains("foreach ($project in $buildProjects)", script, StringComparison.Ordinal);
+        foreach (var entry in new[] { "run-e2e.ps1", "game/ci/verify-lakona-tool-godot.ps1" })
+        {
+            var runner = File.ReadAllText(Path.Combine(repositoryRoot, "scripts", entry));
+            Assert.Contains("New-LakonaCandidateFeed", runner, StringComparison.Ordinal);
+            Assert.Contains("Install-LakonaCandidateTool", runner, StringComparison.Ordinal);
+            Assert.Contains("Assert-LakonaCandidateRestore", runner, StringComparison.Ordinal);
+        }
     }
 
     [Theory]
     [InlineData("test-lakona-e2e-script.ps1", "Lakona scaffold E2E script contract: PASS")]
+    [InlineData("test-release-candidates.ps1", "Lakona candidate contract: PASS")]
     [InlineData("test-e2e-client-dependencies.ps1", "E2E client dependency contract: PASS")]
     [InlineData("test-agar-single-node-script.ps1", "Agar single-node script contract: PASS")]
     [InlineData("test-agar-three-node-script.ps1", "Agar three-node script contract: PASS")]

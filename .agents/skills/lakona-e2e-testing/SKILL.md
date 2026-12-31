@@ -20,12 +20,13 @@ pwsh -NoProfile -File scripts/run-e2e.ps1 -Feed ProjectReference -FindAvailableP
 ## Choose the dependencies
 
 Honor the requested or previously established feed. A quicker run narrows
-coverage without changing the feed. Every mode builds **this checkout's Tool**.
+coverage without changing the feed. LocalFeed installs this checkout's packaged
+Tool. The other modes build the Tool from source.
 
 | Question | `-Feed` | Evidence |
 | --- | --- | --- |
 | Does the current code work? | `ProjectReference` (default) | The server and verifier use local projects after scaffolding. Package contents remain untested. |
-| Will these packages work before publication? | `LocalFeed` | Pack this checkout and use an isolated cache. Unity and Tuanjie also check restored Lakona archives against the local feed. |
+| Will these packages work before publication? | `LocalFeed` | Check the installed Tool, generated skills and restored dependencies against the same candidate manifest. Keep `candidates.json` with the report. |
 | Do the published dependencies work? | `NuGetOrg` | Use a checkout whose generated versions have been published. Keep the versions emitted by the Tool. |
 
 ## Choose the smallest useful run

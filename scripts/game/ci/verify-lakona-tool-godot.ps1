@@ -18,10 +18,10 @@ param(
 $ErrorActionPreference = "Stop"
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = (Resolve-Path (Join-Path $scriptRoot "../../..")).Path
-$workDir = Join-Path $rootDir ".tmp/lakona-tool-godot-validation"
+$workDir = Join-Path $rootDir ".tmp/lakona-tool-godot-validation/$([IO.Path]::GetRandomFileName())"
 $generatedRoot = Join-Path $workDir "generated"
 $logDir = Join-Path $workDir "logs"
-$localFeed = Join-Path $rootDir "artifacts/ci-nuget"
+$localFeed = Join-Path $workDir "feed"
 $ciNuGetConfig = Join-Path $workDir "NuGet.config"
 $packageCache = Join-Path $workDir "packages"
 
@@ -376,53 +376,20 @@ if ([string]::IsNullOrWhiteSpace($GodotNupkgs) -or
 
 Assert-ChildPath $workDir
 Assert-ChildPath $localFeed
+$savedCache = $null
 try {
-    Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $localFeed -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $generatedRoot, $logDir, $localFeed, $packageCache | Out-Null
-    $env:NUGET_PACKAGES = $packageCache
-    Write-Host "Using clean isolated NuGet package cache: $packageCache"
-
-    $nugetConfig = @"
-<?xml version="1.0" encoding="utf-8"?>
-<configuration>
-  <packageSources>
-    <clear />
-    <add key="local" value="$localFeed" />
-    <add key="godot-local" value="$GodotNupkgs" />
-    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
-  </packageSources>
-</configuration>
-"@
-    Set-Content -LiteralPath $ciNuGetConfig -Value $nugetConfig -Encoding utf8
-
-    Write-Host "Packing local Lakona packages into $localFeed"
-    $packageProjects = @(
-        "src/Lakona.Rpc.Core/Lakona.Rpc.Core.csproj",
-        "src/Lakona.Rpc.Client/Lakona.Rpc.Client.csproj",
-        "src/Lakona.Rpc.Server/Lakona.Rpc.Server.csproj",
-        "src/Lakona.Rpc.Transport.WebSocket/Lakona.Rpc.Transport.WebSocket.csproj",
-        "src/Lakona.Rpc.Transport.Tcp/Lakona.Rpc.Transport.Tcp.csproj",
-        "src/Lakona.Rpc.Transport.Kcp/Lakona.Rpc.Transport.Kcp.csproj",
-        "src/Lakona.Rpc.Serializer.Json/Lakona.Rpc.Serializer.Json.csproj",
-        "src/Lakona.Rpc.Serializer.MemoryPack/Lakona.Rpc.Serializer.MemoryPack.csproj",
-        "src/Lakona.Game.Abstractions/Lakona.Game.Abstractions.csproj",
-        "src/Lakona.Game.Client/Lakona.Game.Client.csproj",
-        "src/Lakona.Game.Server/Lakona.Game.Server.csproj",
-        "src/Lakona.Game.Clustering.Postgres/Lakona.Game.Clustering.Postgres.csproj",
-        "src/Lakona.Tool/Lakona.Tool.csproj"
-    )
-    foreach ($packageProject in $packageProjects) {
-        Invoke-DotNet @("pack", (Join-Path $rootDir $packageProject), "-c", "Release", "-o", $localFeed, "--nologo")
-    }
-
+    . (Join-Path $rootDir 'scripts/nuget/ReleaseCandidates.ps1')
+    . (Join-Path $rootDir 'scripts/nuget/CandidateRestore.ps1')
+    New-Item -ItemType Directory -Path $generatedRoot, $logDir, $packageCache | Out-Null
+    $manifest = New-LakonaCandidateFeed $rootDir $workDir $localFeed
+    $savedCache = Enter-LakonaCandidateCache $packageCache
+    Write-LakonaCandidateConfig $ciNuGetConfig $localFeed @($GodotNupkgs, 'https://api.nuget.org/v3/index.json')
+    $tool = Install-LakonaCandidateTool $manifest $workDir $localFeed
     Write-Host "Generating Lakona Godot project at $projectDir ($Transport + $Serializer)"
-    Invoke-DotNet @(
-        "run", "--project", (Join-Path $rootDir "src/Lakona.Tool/Lakona.Tool.csproj"), "--",
-        "new", "--name", $projectName, "--output", $generatedRoot,
-        "--client-engine", "godot", "--transport", $Transport, "--serializer", $Serializer,
-        "--membership-provider", "postgres"
-    )
+    & $tool new --name $projectName --output $generatedRoot `
+        --client-engine godot --transport $Transport --serializer $Serializer --membership-provider postgres
+    if ($LASTEXITCODE) { throw 'The candidate Tool failed to create a Godot project.' }
+    Assert-LakonaGeneratedSkills (Join-Path $rootDir 'skills') (Join-Path $projectDir '.agents/skills')
 
     $clientProject = Resolve-SingleProject $clientDir "Godot client"
     $godotMainScene = Resolve-GodotMainScene
@@ -431,10 +398,12 @@ try {
 
     Write-Host "Restoring and building generated server solution"
     Invoke-DotNet @("restore", $serverSolution, "--configfile", $ciNuGetConfig)
+    Assert-LakonaCandidateRestore $manifest (Join-Path $projectDir 'Server') $packageCache 'Lakona.Game.Server'
     Invoke-DotNet @("build", $serverSolution, "-c", "Release", "--no-restore")
 
     Write-Host "Restoring and building generated Godot client"
     Invoke-DotNet @("restore", $clientProject, "--configfile", $ciNuGetConfig)
+    Assert-LakonaCandidateRestore $manifest $clientDir $packageCache 'Lakona.Game.Client'
     Invoke-DotNet @("build", $clientProject, "-c", "Debug", "--no-restore")
 
     Start-MembershipPostgres
@@ -496,6 +465,7 @@ catch {
     throw
 }
 finally {
+    if ($savedCache) { Exit-LakonaCandidateCache $savedCache }
     for ($index = $startedProcesses.Count - 1; $index -ge 0; $index--) {
         Stop-LoggedProcess $startedProcesses[$index]
     }

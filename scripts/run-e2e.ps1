@@ -4,13 +4,18 @@
     Unified E2E validation for Lakona.Tool scaffolded projects.
 
 .DESCRIPTION
-    Builds this checkout's Tool and scaffolds a project. Builds its server
+    Scaffolds a project with this checkout's Tool, installed from the package
+    for LocalFeed runs and built from source otherwise. Builds its server
     and checks login and push with a temporary .NET client. Unity and Tuanjie
     require a compatible editor during scaffolding.
 
 .PARAMETER Feed
     ProjectReference connects server and verifier to source after scaffolding.
     LocalFeed packs this checkout. NuGetOrg uses published dependencies.
+
+.PARAMETER DependencySource
+    Optional sources for third-party dependencies in LocalFeed runs.
+    Lakona packages always resolve from the candidate directory.
 
 .PARAMETER WorkDir
     Parent directory under the repository's .tmp. Each invocation creates its
@@ -49,6 +54,8 @@ param(
     [switch]$FindAvailablePort,
 
     [int]$Port = 20000,
+
+    [string[]]$DependencySource = @('https://api.nuget.org/v3/index.json'),
 
     [string]$WorkDir = ".tmp/lakona-e2e"
 )
@@ -304,33 +311,19 @@ function Write-NuGetConfig {
         [string]$FeedDir
     )
 
-    $escapedFeed = if ($FeedDir) {
-        [System.Security.SecurityElement]::Escape($FeedDir)
-    } else {
-        ""
-    }
-
-    $lines = @('<?xml version="1.0" encoding="utf-8"?>')
-    $lines += '<configuration>'
-    $lines += '  <packageSources>'
-    $lines += '    <clear />'
-
     if ($FeedDir) {
-        $lines += "    <add key=`"local-lakona`" value=`"$escapedFeed`" />"
+        Write-LakonaCandidateConfig -Path $Path -FeedDir $FeedDir -DependencySource $DependencySource
+        return
     }
-
-    $lines += '    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
-    $lines += '  </packageSources>'
-    if ($FeedDir) {
-        $lines += '  <packageSourceMapping>'
-        $lines += '    <clear />'
-        $lines += '    <packageSource key="local-lakona"><package pattern="Lakona.*" /></packageSource>'
-        $lines += '    <packageSource key="nuget.org"><package pattern="*" /></packageSource>'
-        $lines += '  </packageSourceMapping>'
-    }
-    $lines += '</configuration>'
-
-    $lines -join "`n" | Set-Content -LiteralPath $Path -Encoding UTF8
+    @'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+</configuration>
+'@ | Set-Content -LiteralPath $Path -Encoding utf8
 }
 
 function Set-GeneratedServerPort {
@@ -746,95 +739,29 @@ if ($FindAvailablePort) {
 # ═══════════════════════════════════════════════════════════════════════════════
 
 if ($Feed -eq "LocalFeed") {
+    . (Join-Path $PSScriptRoot 'nuget/ReleaseCandidates.ps1')
+    . (Join-Path $PSScriptRoot 'nuget/CandidateRestore.ps1')
     Write-Banner "[$Feed] Packing local Lakona packages"
-    New-Item -ItemType Directory -Path $feedDir | Out-Null
-
-    $packageProjects = Get-ChildItem -Path (Join-Path $repoRoot "src") -Recurse -Filter "Lakona.*.csproj" |
-        Where-Object {
-            [xml] $candidateProjectXml = Get-Content -LiteralPath $_.FullName -Raw
-            $isPackable = @($candidateProjectXml.Project.PropertyGroup.IsPackable) | Select-Object -Last 1
-            if ($null -eq $isPackable) {
-                return $true
-            }
-
-            -not [string]::Equals(
-                ([string] $isPackable).Trim(),
-                "false",
-                [System.StringComparison]::OrdinalIgnoreCase)
-        } |
-        Sort-Object FullName
-
-    $packageInputProjects = @(
-        foreach ($packageProject in $packageProjects) {
-            [xml] $packageProjectXml = Get-Content -LiteralPath $packageProject.FullName -Raw
-            foreach ($packageInput in $packageProjectXml.SelectNodes("/Project/ItemGroup/PackageInputProject")) {
-                $include = ([string] $packageInput.Include).Trim()
-                if ([string]::IsNullOrWhiteSpace($include)) {
-                    continue
-                }
-
-                $inputPath = [System.IO.Path]::GetFullPath(
-                    (Join-Path $packageProject.DirectoryName $include))
-                if (-not (Test-Path -LiteralPath $inputPath -PathType Leaf)) {
-                    throw "Package input project is missing: $inputPath"
-                }
-
-                Get-Item -LiteralPath $inputPath
-            }
-        }
-    )
-    $buildProjects = @($packageProjects) + $packageInputProjects |
-        Sort-Object FullName -Unique
-
-    $packSolution = Join-Path $workRoot "Lakona.LocalFeed.slnx"
-    $solutionLines = [System.Collections.Generic.List[string]]::new()
-    $solutionLines.Add("<Solution>")
-    foreach ($project in $buildProjects) {
-        $relativeProjectPath = [System.IO.Path]::GetRelativePath(
-            $workRoot,
-            $project.FullName).Replace("\", "/")
-        $escapedProjectPath = [System.Security.SecurityElement]::Escape($relativeProjectPath)
-        $solutionLines.Add("  <Project Path=`"$escapedProjectPath`" />")
-    }
-    $solutionLines.Add("</Solution>")
-    $solutionLines | Set-Content -LiteralPath $packSolution -Encoding UTF8
-
-    Write-Host "  Building $($buildProjects.Count) projects ($($packageProjects.Count) packages plus $($packageInputProjects.Count) package inputs) in one Release graph..." -ForegroundColor DarkGray
-    dotnet build $packSolution -c Release --nologo -v q
-    if ($LASTEXITCODE -ne 0) {
-        throw "dotnet build failed for $packSolution."
-    }
-
-    Write-Host "  Packing $($packageProjects.Count) projects from the completed Release graph..." -ForegroundColor DarkGray
-    dotnet pack $packSolution -c Release -o $feedDir --no-build --no-restore --nologo -v q
-    if ($LASTEXITCODE -ne 0) {
-        throw "dotnet pack failed for $packSolution."
-    }
-
-    $packages = @(Get-ChildItem -Path $feedDir -Filter "*.nupkg" -File |
-        Where-Object { -not $_.Name.EndsWith(".snupkg", [System.StringComparison]::OrdinalIgnoreCase) })
-    if ($packages.Count -ne $packageProjects.Count) {
-        throw "Expected $($packageProjects.Count) local packages but found $($packages.Count) in $feedDir."
-    }
+    $manifest = New-LakonaCandidateFeed $repoRoot $workRoot $feedDir
+    Copy-Item -LiteralPath (Join-Path $feedDir 'candidates.json') -Destination $workRoot
 }
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# Step 2: Build Lakona.Tool
-# ═══════════════════════════════════════════════════════════════════════════════
-
-Write-Banner "[$Feed] Building Lakona.Tool"
-dotnet build (Join-Path $repoRoot "src/Lakona.Tool/Lakona.Tool.csproj") --nologo -v q
-if ($LASTEXITCODE -ne 0) {
-    throw "Lakona.Tool build failed."
-}
-
-# Only generated projects use this fresh cache. Keep the checkout's build
-# outputs independent of disposable E2E directories.
-if ($Feed -ne "ProjectReference") {
-    $env:NUGET_PACKAGES = $packageCache
-    if ($Feed -eq "LocalFeed" -and $Engine -ne "godot") {
-        Initialize-UnityPackageCache $feedDir $packageCache
-    }
+# Step 2: Run the packaged Tool for LocalFeed. Keep source and published
+# dependency modes independent of any private feed or temporary installation.
+$savedCache = $null
+try {
+if ($Feed -eq 'LocalFeed') {
+    $savedCache = Enter-LakonaCandidateCache $packageCache
+    $toolPath = Install-LakonaCandidateTool $manifest $workRoot $feedDir
+    $toolArgs = @()
+    if ($Engine -ne 'godot') { Initialize-UnityPackageCache $feedDir $packageCache }
+} else {
+    Write-Banner "[$Feed] Building Lakona.Tool"
+    dotnet build (Join-Path $repoRoot "src/Lakona.Tool/Lakona.Tool.csproj") --nologo -v q
+    if ($LASTEXITCODE) { throw "Lakona.Tool build failed." }
+    if ($Feed -eq 'NuGetOrg') { $env:NUGET_PACKAGES = $packageCache }
+    $toolPath = "dotnet"
+    $toolArgs = @("run", "--project", (Join-Path $repoRoot "src/Lakona.Tool"), "--no-build", "--")
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -903,12 +830,8 @@ foreach ($engineValue in $engines) {
                     }
                     $scaffoldResult = Invoke-LoggedNativeCommand `
                         -LogPath "$caseLogPrefix.scaffold.log" `
-                        -FilePath "dotnet" `
-                        -ArgumentList @(
-                            "run",
-                            "--project", (Join-Path $repoRoot "src/Lakona.Tool"),
-                            "--no-build",
-                            "--",
+                        -FilePath $toolPath `
+                        -ArgumentList ($toolArgs + @(
                             "new",
                             "--name", $projectName,
                             "--client-engine", $engineValue,
@@ -917,7 +840,7 @@ foreach ($engineValue in $engines) {
                             "--membership-provider", $membershipProviderValue,
                             "--nugetforunity-source", "embedded",
                             "--deploy-profile", $(if ($Compose) { "compose" } else { "none" }),
-                            "--output", $scaffoldRootRelative)
+                            "--output", $scaffoldRootRelative))
                 } while ($scaffoldResult.ExitCode -ne 0 -and $scaffoldAttempt -lt $scaffoldMaxAttempts -and
                     $scaffoldResult.Output -match 'being used by another process|sharing violation|由另一进程使用')
 
@@ -926,6 +849,9 @@ foreach ($engineValue in $engines) {
                     $result.ErrorDetail = $scaffoldResult.Tail
                     $result.LogPath = $scaffoldResult.LogPath
                     continue
+                }
+                if ($Feed -eq "LocalFeed") {
+                    Assert-LakonaGeneratedSkills (Join-Path $repoRoot 'skills') (Join-Path $projectDir '.agents/skills')
                 }
                 if ($Feed -eq "LocalFeed" -and $engineValue -ne "godot") {
                     Assert-UnityPackageCache $projectDir $feedDir $packageCache
@@ -991,6 +917,17 @@ foreach ($engineValue in $engines) {
                     $result.LogPath = $buildResult.LogPath
                     continue
                 }
+                if ($Feed -eq 'LocalFeed' -and $Compose) {
+                    $published = Join-Path $projectDir '.e2e-published'
+                    [void](New-Item -ItemType Directory -Path $published)
+                    & docker @composeArgs create --no-build server
+                    if ($LASTEXITCODE) { throw 'Could not inspect the built server container.' }
+                    & docker @composeArgs cp 'server:/app/.' $published
+                    if ($LASTEXITCODE) { throw 'Could not read the server container output.' }
+                    Assert-LakonaPublishedServer $manifest $feedDir $published
+                } elseif ($Feed -eq 'LocalFeed') {
+                    Assert-LakonaCandidateRestore $manifest (Join-Path $projectDir 'Server') $packageCache 'Lakona.Game.Server'
+                }
                 $result.Build = "PASS"
                 Write-Host "  Build: OK" -ForegroundColor Green
 
@@ -1034,6 +971,10 @@ foreach ($engineValue in $engines) {
                     $result.ErrorDetail = $clientBuildResult.Tail
                     $result.LogPath = $clientBuildResult.LogPath
                     continue
+                }
+
+                if ($Feed -eq 'LocalFeed') {
+                    Assert-LakonaCandidateRestore $manifest $e2eDir $packageCache 'Lakona.Game.Client'
                 }
 
                 # Start server
@@ -1174,6 +1115,9 @@ if (-not $KeepScaffolds) {
     $disposable = @($passed.ProjectDir)
     if (!$failCount -and $Feed -ne "ProjectReference") {
         $disposable += $packageCache, $feedDir
+        if ($Feed -eq 'LocalFeed') {
+            $disposable += (Join-Path $workRoot 'release-build'), (Join-Path $workRoot 'tools')
+        }
     }
     foreach ($path in $disposable) {
         if ($path -and (Test-Path -LiteralPath $path)) {
@@ -1188,4 +1132,7 @@ if (-not $KeepScaffolds) {
 
 if ($failCount -gt 0) {
     exit 1
+}
+} finally {
+    if ($savedCache) { Exit-LakonaCandidateCache $savedCache }
 }
