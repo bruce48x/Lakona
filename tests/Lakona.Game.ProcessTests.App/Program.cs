@@ -10,6 +10,7 @@ return await LakonaGameServer.RunAsync(args, server => server
     .AddServices((services, configuration) =>
     {
         services.AddLakonaPostgresClustering(configuration);
+        services.AddHostedService<ObservedShutdown>();
         // Observe the real directory; do not substitute membership, transport,
         // activation storage, replies, or shutdown ordering in this process test.
         var registration = services.Single(item => item.ServiceType == typeof(IActorDirectory));

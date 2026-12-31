@@ -13,6 +13,9 @@ internal sealed class DistributedWorkAdmissionGate : IDistributedWorkAdmissionGa
     private readonly ConcurrentBag<DistributedWorkAdmissionLease> leases = new();
     private readonly TimeProvider timeProvider;
     private readonly CancellationToken applicationStopping;
+    internal static readonly TimeSpan ShutdownDrainTimeout = TimeSpan.FromSeconds(30);
+    internal ClusterShutdownStatus Shutdown { get; }
+    private Task<ClusterDrainOutcome>? shutdownDrain;
     private TaskCompletionSource? drainCompletion;
     private long packedState;
     private bool fenced;
@@ -20,9 +23,11 @@ internal sealed class DistributedWorkAdmissionGate : IDistributedWorkAdmissionGa
 
     public DistributedWorkAdmissionGate(
         TimeProvider? timeProvider = null,
-        IHostApplicationLifetime? lifetime = null)
+        IHostApplicationLifetime? lifetime = null,
+        ClusterShutdownStatus? shutdown = null)
     {
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        Shutdown = shutdown ?? new ClusterShutdownStatus();
         applicationStopping = lifetime?.ApplicationStopping ?? CancellationToken.None;
     }
 
@@ -207,12 +212,44 @@ internal sealed class DistributedWorkAdmissionGate : IDistributedWorkAdmissionGa
         }
     }
 
-    internal void Fence()
+    // Shutdown is irreversible. Every withdrawal path shares the first
+    // decision, even if a timed-out lease happens to exit during later cleanup.
+    internal Task<ClusterDrainOutcome> DrainForShutdownAsync(CancellationToken cancellationToken)
+    {
+        Fence();
+        lock (lifecycleGate)
+        {
+            return shutdownDrain ??= DrainForShutdownCoreAsync(cancellationToken);
+        }
+    }
+
+    private async Task<ClusterDrainOutcome> DrainForShutdownCoreAsync(CancellationToken cancellationToken)
+    {
+        Shutdown.RecordDrain(ClusterDrainOutcome.Waiting);
+        var outcome = ClusterDrainOutcome.Failed;
+        try
+        {
+            var drained = await CloseAndDrainAsync(ShutdownDrainTimeout, cancellationToken).ConfigureAwait(false);
+            outcome = drained ? ClusterDrainOutcome.Completed : ClusterDrainOutcome.TimedOut;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            outcome = ClusterDrainOutcome.Canceled;
+        }
+        finally
+        {
+            Shutdown.RecordDrain(outcome);
+        }
+        return outcome;
+    }
+
+    internal void Fence(ClusterShutdownReason reason = ClusterShutdownReason.Requested)
     {
         lock (lifecycleGate)
         {
             fenced = true;
             Close();
+            Shutdown.Closed(reason);
         }
     }
 

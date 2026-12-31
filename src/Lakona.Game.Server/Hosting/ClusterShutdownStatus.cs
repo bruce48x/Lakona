@@ -8,6 +8,7 @@ public enum ClusterShutdownReason
     DescriptorRecoveryFailed,
     SafetyWindowExpired,
     IdentityLost,
+    ListenerFailed,
     WorkerStopped,
     StartupFailed,
     Disposed
@@ -23,6 +24,17 @@ public enum MembershipPublication
     Confirmed
 }
 
+/// <summary>The single terminal drain decision for work accepted by this host.</summary>
+public enum ClusterDrainOutcome
+{
+    NotStarted,
+    Waiting,
+    Completed,
+    TimedOut,
+    Canceled,
+    Failed
+}
+
 /// <summary>Local closure and the two durable transitions are independent observations.</summary>
 public sealed record ClusterShutdownSnapshot
 {
@@ -30,6 +42,7 @@ public sealed record ClusterShutdownSnapshot
 
     public ClusterShutdownReason Reason { get; internal init; }
     public bool AdmissionClosed => Reason != ClusterShutdownReason.None;
+    public ClusterDrainOutcome Drain { get; internal init; }
     public MembershipPublication Stopping { get; internal init; }
     public MembershipPublication Dead { get; internal init; }
 }
@@ -51,6 +64,11 @@ public sealed class ClusterShutdownStatus
             if (!current.AdmissionClosed)
                 Volatile.Write(ref current, current with { Reason = reason });
         }
+    }
+
+    internal void RecordDrain(ClusterDrainOutcome outcome)
+    {
+        lock (gate) Volatile.Write(ref current, current with { Drain = outcome });
     }
 
     internal void RecordStopping(MembershipPublication outcome)

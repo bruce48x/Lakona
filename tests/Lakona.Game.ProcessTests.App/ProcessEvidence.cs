@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Text.Json;
 using Lakona.Game.Cluster;
 using Lakona.Game.Server.Actors;
+using Lakona.Game.Server.Hosting;
+using Microsoft.Extensions.Hosting;
 
 namespace Lakona.Game.ProcessTests.App;
 
@@ -31,6 +33,31 @@ public static class ProcessEvidence
         budget.CancelAfter(TimeSpan.FromSeconds(60));
         while (!File.Exists(Path.Combine(Root, "release-" + barrier)))
             await Task.Delay(20, budget.Token);
+    }
+}
+
+// The ordinary host invokes this observer after the framework has attempted
+// its drain and again after all reverse-order cleanup has been attempted.
+internal sealed class ObservedShutdown(ClusterShutdownStatus shutdown) : IHostedLifecycleService
+{
+    public Task StartingAsync(CancellationToken token) => Task.CompletedTask;
+    public Task StartAsync(CancellationToken token) => Task.CompletedTask;
+    public Task StartedAsync(CancellationToken token) => Task.CompletedTask;
+    public Task StoppingAsync(CancellationToken token) => Record("drain-result");
+    public Task StopAsync(CancellationToken token) => Task.CompletedTask;
+    public Task StoppedAsync(CancellationToken token) => Record("withdrawal-result");
+
+    private Task Record(string name)
+    {
+        var result = shutdown.Current;
+        ProcessEvidence.Write(name, new
+        {
+            result.AdmissionClosed,
+            Drain = result.Drain.ToString(),
+            Stopping = result.Stopping.ToString(),
+            Dead = result.Dead.ToString()
+        });
+        return Task.CompletedTask;
     }
 }
 

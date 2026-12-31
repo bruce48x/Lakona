@@ -62,7 +62,7 @@ internal sealed class MembershipTableSafetyWindow : IDisposable
 
             fenced = true;
             timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            admission.Fence();
+            admission.Fence(ClusterShutdownReason.SafetyWindowExpired);
         }
 
         // Close admission before invoking cancellation or application callbacks.

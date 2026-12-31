@@ -10,15 +10,15 @@ internal sealed partial class MembershipTableHostedService
     private readonly object shutdownGate = new();
     private Task<MembershipPublication>? beginStoppingTask;
     private Task<MembershipPublication>? deadTask;
-    internal ClusterShutdownStatus Shutdown { get; }
+    internal ClusterShutdownStatus Shutdown => admissionGate.Shutdown;
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         CloseAdmission(ClusterShutdownReason.Requested);
-        safetyWindow.Dispose();
         try
         {
             var stopping = await BeginStoppingAsync(cancellationToken).ConfigureAwait(false);
+            safetyWindow.Dispose();
             await base.StopAsync(cancellationToken).ConfigureAwait(false);
             // BackgroundService's stop deadline can expire before ExecuteTask finishes.
             // Do not report a clean stop or publish Dead while a worker is still running.
@@ -37,23 +37,26 @@ internal sealed partial class MembershipTableHostedService
         {
             var result = Shutdown.Current;
             logger.LogInformation(
-                "Cluster withdrawal. NodeId={NodeId} Reason={Reason} AdmissionClosed={AdmissionClosed} Stopping={Stopping} Dead={Dead}",
-                runtime.Node.Id, result.Reason, result.AdmissionClosed, result.Stopping, result.Dead);
+                "Cluster withdrawal. NodeId={NodeId} Reason={Reason} AdmissionClosed={AdmissionClosed} Drain={Drain} Stopping={Stopping} Dead={Dead}",
+                runtime.Node.Id, result.Reason, result.AdmissionClosed, result.Drain, result.Stopping, result.Dead);
         }
     }
 
     internal async ValueTask<MembershipPublication> MarkUnavailableAsync()
     {
         CloseAdmission(ClusterShutdownReason.DescriptorRecoveryFailed);
-        await admissionGate.CloseAndDrainAsync(TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
+        // The public withdrawal contract includes a bounded local drain even
+        // when loss of membership has already disallowed further table writes.
+        if (await admissionGate.DrainForShutdownAsync(CancellationToken.None).ConfigureAwait(false)
+            != ClusterDrainOutcome.Completed)
+            return MembershipPublication.NotAttempted;
         return await BeginStoppingAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     private void CloseAdmission(ClusterShutdownReason reason)
     {
-        admissionGate.Fence();
+        admissionGate.Fence(reason);
         readiness?.MarkStopping();
-        Shutdown.Closed(reason);
     }
 
     internal Task<MembershipPublication> BeginStoppingAsync(CancellationToken cancellationToken)
@@ -99,7 +102,17 @@ internal sealed partial class MembershipTableHostedService
     private async Task<MembershipPublication> PublishStoppingAsync(CancellationToken token)
     {
         CancelPeerOperations();
-        if (token.IsCancellationRequested) return MembershipPublication.NotAttempted;
+        try
+        {
+            var drain = await admissionGate.DrainForShutdownAsync(token).ConfigureAwait(false);
+            if (drain != ClusterDrainOutcome.Completed || token.IsCancellationRequested)
+                return MembershipPublication.NotAttempted;
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Distributed work drain failed. Membership withdrawal was skipped.");
+            return MembershipPublication.NotAttempted;
+        }
         Shutdown.RecordStopping(MembershipPublication.Unknown);
         try
         {

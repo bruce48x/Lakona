@@ -118,7 +118,7 @@ internal sealed class RpcServersHostedService(
             if (!readiness.TryMarkListenerFailed(configurator.Transport, address ?? "(unknown)", exception))
                 return;
 
-            admission.Fence();
+            admission.Fence(ClusterShutdownReason.ListenerFailed);
             try
             {
                 logger.LogCritical(exception, "RPC listener {Transport} on {ListenAddress} failed. Stopping the node.",

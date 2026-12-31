@@ -8,7 +8,11 @@ container and hidden child consoles on Windows. No force-kill is used to pass
 shutdown assertions. Evidence is retained beneath artifacts/shutdown-processes.
 #>
 [CmdletBinding()]
-param([string]$Python = "python", [switch]$SkipBuild)
+param(
+    [string]$Python = "python",
+    [switch]$SkipBuild,
+    [ValidateSet('all', 'graceful', 'timeout')] [string]$Scenario = 'all'
+)
 
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "../../..")).Path
@@ -21,5 +25,5 @@ if (-not $SkipBuild) {
         throw "Process-test fixture build failed."
     }
 }
-& $Python (Join-Path $PSScriptRoot "actor_shutdown_processes.py") --repository $repo
+& $Python (Join-Path $PSScriptRoot "actor_shutdown_processes.py") --repository $repo --scenario $Scenario.ToLowerInvariant()
 if ($LASTEXITCODE -ne 0) { throw "Cross-process Actor shutdown verification failed." }

@@ -804,7 +804,14 @@ that work finishes may Membership declare the incarnation `Dead`.
 Hosts can retain the root service `ClusterShutdownStatus` before disposal and
 read its immutable `Current` snapshot after stopping. `AdmissionClosed` and
 `Reason` describe the local fence and its first cause. They do not establish
-that existing work has finished. `Stopping` and `Dead` separately report
+that existing work has finished. The gate makes one terminal `Drain` decision
+for normal shutdown, descriptor withdrawal and final Membership cleanup. A
+completed drain permits a `Stopping` attempt. A timeout, cancellation or drain
+failure keeps the node locally fenced and prevents both graceful table writes.
+Returning a late lease cannot change that decision. Failure detection and
+same-name recovery remain independent ways to retire an old incarnation.
+
+`Stopping` and `Dead` separately report
 `NotAttempted`, `Unknown` or `Confirmed`. A lost response can leave the result
 unknown even when storage accepted the write. An unconfirmed withdrawal cannot
 authorize a final `Dead` write or the last-owner release exception.

@@ -50,11 +50,9 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
         ILogger<MembershipTableHostedService> logger,
         IHostApplicationLifetime? lifetime = null,
         TimeProvider? timeProvider = null,
-        LakonaServerReadinessState? readiness = null,
-        ClusterShutdownStatus? shutdown = null)
+        LakonaServerReadinessState? readiness = null)
     {
         this.runtime = runtime;
-        Shutdown = shutdown ?? new ClusterShutdownStatus();
         this.manager = manager;
         this.membership = membership;
         this.probes = probes;

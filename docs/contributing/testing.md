@@ -271,12 +271,19 @@ clock to reject overlapping or duplicate execution, missing replies, extra
 activations, or missing/duplicate ActorStop. A retiring Actor object may coexist
 with its replacement; that is not permission to accept business work.
 
+A second run holds a real method beyond the framework drain deadline with a
+longer host stop budget. It requires an explicit timeout decision, a rejected
+new request, one uninterrupted owner, no graceful Membership writes and a
+nonzero exit caused by the drain failure. Only after the old process exits may
+a new incarnation recover the Actor. Use `-Scenario graceful` or
+`-Scenario timeout` to rerun one case. Both run by default.
+
 Logs, identities, exit codes, merged journals and `result.json` are retained
 under `artifacts/shutdown-processes/<run>/`. A timed-out or forcibly killed node
 is never counted as a passing shutdown. The database is stopped only after all
 test processes exit; if cleanup is stuck, the script reports failure and leaves
-the dependency available for diagnosis. This test proves the controlled graceful
-handoffs it exercises, not arbitrary network-partition or database-outage safety.
+the dependency available for diagnosis. The controlled handoff and timeout
+scenarios do not establish arbitrary partition or database-outage safety.
 
 ### Scheduled and sample validation
 

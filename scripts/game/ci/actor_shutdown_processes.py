@@ -72,7 +72,7 @@ def windows_signal(pid):
 
 
 class Node:
-    def __init__(self, run, name, role, connection, suffix=""):
+    def __init__(self, run, name, role, connection, suffix="", host_deadline=None):
         self.name = name
         self.root = run.root / (name + suffix)
         self.root.mkdir()
@@ -112,6 +112,9 @@ class Node:
         env = {key: value for key, value in os.environ.items()
                if not key.lower().startswith(("lakona__", "connectionstrings__", "aspnetcore_", "dotnet_environment"))}
         env["PROBE_DIRECTORY"] = str(self.root)
+        if host_deadline is not None:
+            env["DOTNET_SHUTDOWNTIMEOUTSECONDS"] = str(host_deadline)
+            env["shutdownTimeoutSeconds"] = str(host_deadline)
         options = {}
         if os.name == "nt":
             startup = subprocess.STARTUPINFO()
@@ -181,6 +184,10 @@ class Node:
         self.out.flush()
         self.err.flush()
         require(code == 0, f"{self.name} exit code {code}")
+        withdrawal, = self.events("withdrawal-result")
+        require(withdrawal["Value"] == {"AdmissionClosed": True, "Drain": "Completed",
+                                        "Stopping": "Confirmed", "Dead": "Confirmed"},
+                f"{self.name} exited without a confirmed handoff: {withdrawal}")
         require(not (self.root / "stderr.log").read_text(encoding="utf-8").strip(),
                 f"{self.name} wrote stderr")
         stdout = (self.root / "stdout.log").read_text(encoding="utf-8")
@@ -357,6 +364,88 @@ class Run:
         }
         (self.root / "merged-events.json").write_text(json.dumps(events, indent=2), encoding="utf-8")
 
+    def expired_drain(self):
+        connection = self.start_database()
+        gateway = Node(self, "gateway", "gateway", connection)
+        old = Node(self, "worker-a", "worker", connection, host_deadline=90)
+        other = Node(self, "worker-b", "worker", connection)
+        self.converge([gateway, old, other])
+        initial = gateway.request("ensure")
+        require(initial["Node"] == old.name, "Expected worker-a to hold the initial activation")
+        self.lookup([gateway, other], initial)
+
+        def read_owner():
+            return next(row for row in gateway.request("status")["Table"]
+                        if row["Incarnation"] == initial["Incarnation"] and row["Node"] == old.name)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            held = pool.submit(gateway.request, "call", requestId="timeout-held", hold=True)
+            try:
+                eventually(lambda: old.events("execute-enter"), "method entered on the retiring process")
+                old.interrupt()
+                # Neither a client timeout nor a NotReady response proves the drain ended.
+                drain = eventually(lambda: old.events("drain-result"), "terminal drain decision", 50)[0]
+                require(drain["Value"]["Drain"] == "TimedOut" and drain["Value"]["AdmissionClosed"],
+                        f"Did not exercise a timed-out drain: {drain}")
+                require(read_owner()["Status"] == "Active", "Timed-out owner published a handoff")
+                try:
+                    other.request("call", requestId="timeout-rejected")
+                except urllib.error.HTTPError as error:
+                    rejection = json.load(error)
+                    require(error.code == 503 and rejection.get("Error") == "ActorBackpressureException"
+                            and "Distributed work admission is closed" in rejection.get("Message", ""),
+                            f"Expected admission refusal, got {error.code}: {rejection}")
+                else:
+                    raise AssertionError("A second request ran before the old method returned")
+                self.lookup([gateway, other], initial)
+                old.alive()
+                require(not old.events("execute-exit") and not old.events("stop-enter"), "Old work ended too early")
+                require(not other.events("actor-start") and not other.events("execute-enter"),
+                        "A replacement was activated before old work ended")
+                require(read_owner()["Status"] == "Active", "A later stage bypassed the failed drain")
+                self.result["drain_timeout"] = {"drain": drain, "refusal": rejection, "owner": initial}
+            finally:
+                old.release("call")
+            try:
+                reply = held.result(timeout=15)
+                require(reply["Activation"] == initial["Activation"], "Held call moved to another activation")
+            except urllib.error.HTTPError as error:
+                late = json.load(error)
+                require(error.code == 503 and late.get("Error") == "ActorCallTimeoutException",
+                        f"Unexpected held request failure: {error.code}, {late}")
+                self.result["drain_timeout"]["late_reply"] = late
+
+        code = old.process.wait(timeout=45)
+        stderr = (old.root / "stderr.log").read_text(encoding="utf-8")
+        require(code != 0 and "Distributed work did not drain" in stderr,
+                f"The drain failure must reach the host. Exit code {code}, see {old.root}")
+        finished, = old.events("execute-exit")
+        withdrawal, = old.events("withdrawal-result")
+        require(drain["Ticks"] < finished["Ticks"] <= withdrawal["Ticks"],
+                "No evidence that the same execution outlived the drain deadline")
+        require(withdrawal["Value"] == {"AdmissionClosed": True, "Drain": "TimedOut",
+                                        "Stopping": "NotAttempted", "Dead": "NotAttempted"},
+                f"Final cleanup overrode the unsuccessful drain: {withdrawal}")
+        require(read_owner()["Status"] == "Active", "Unconfirmed old incarnation claimed a graceful shutdown")
+        require(sum(len(node.events("execute-enter")) for node in self.nodes) == 1, "Unexpected business execution")
+        self.result["drain_timeout"].update(exit_code=code, finished=finished, withdrawal=withdrawal)
+
+        # Only a later same-name join, after the failed owner has exited,
+        # supersedes the old incarnation and permits a fresh activation.
+        restarted = Node(self, old.name, "worker", connection, "-restart")
+        self.converge([gateway, other, restarted])
+        require(read_owner()["Status"] == "Dead", "Restart did not fence the old identity")
+        recovered = gateway.request("ensure")
+        require(recovered["Activation"] != initial["Activation"] and
+                recovered["Incarnation"] != initial["Incarnation"], "Recovery reused the expired identity")
+        self.traffic([gateway, other], recovered, "after-expiry", 12)
+        self.result["drain_timeout"]["recovered"] = recovered
+        for node in [gateway, other, restarted]:
+            node.interrupt()
+            node.stopped()
+        self.result["passed"] = True
+        print("PASS expired drain: held work retained ownership until exit and replacement", flush=True)
+
     def execute(self):
         connection = self.start_database()
         gateway = Node(self, "gateway", "gateway", connection)
@@ -438,20 +527,28 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path)
     parser.add_argument("--signal", type=int)
+    parser.add_argument("--scenario", choices=["all", "graceful", "timeout"], default="all")
     args = parser.parse_args()
     if args.signal:
         windows_signal(args.signal)
         return 0
-    run = Run(args.repository.resolve())
-    try:
-        run.execute()
-    except Exception:
-        run.result["error"] = traceback.format_exc()
-        print(run.result["error"], file=sys.stderr, flush=True)
-    finally:
-        run.cleanup()
-    print(json.dumps(run.result, indent=2), flush=True)
-    return 0 if run.result["passed"] else 1
+    success = True
+    for scenario in (["graceful", "timeout"] if args.scenario == "all" else [args.scenario]):
+        run = Run(args.repository.resolve())
+        run.result["scenario"] = scenario
+        try:
+            if scenario == "timeout":
+                run.expired_drain()
+            else:
+                run.execute()
+        except Exception:
+            run.result["error"] = traceback.format_exc()
+            print(run.result["error"], file=sys.stderr, flush=True)
+        finally:
+            run.cleanup()
+        print(json.dumps(run.result, indent=2), flush=True)
+        success &= run.result["passed"]
+    return 0 if success else 1
 
 
 if __name__ == "__main__":

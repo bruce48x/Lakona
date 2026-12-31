@@ -17,8 +17,6 @@ internal sealed class LakonaServerStartupHostedService(
     IClusterNodeDescriptorRefresher? descriptorRefresher = null,
     IHotfixManager? hotfixManager = null) : IHostedLifecycleService, IDisposable
 {
-    private static readonly TimeSpan DistributedWorkDrainTimeout = TimeSpan.FromSeconds(30);
-
     public Task StartingAsync(CancellationToken cancellationToken)
     {
         return Task.CompletedTask;
@@ -50,7 +48,7 @@ internal sealed class LakonaServerStartupHostedService(
         }
         catch
         {
-            admissionGate.Fence();
+            admissionGate.Fence(ClusterShutdownReason.StartupFailed);
             readiness.ListenerFailure?.Throw();
             throw;
         }
@@ -86,10 +84,10 @@ internal sealed class LakonaServerStartupHostedService(
         readiness.MarkStopping();
         if (hotfixManager is HotfixManager manager)
             await manager.BeginStoppingAsync().ConfigureAwait(false);
-        var drained = await admissionGate.CloseAndDrainAsync(
-            DistributedWorkDrainTimeout,
-            cancellationToken).ConfigureAwait(false);
-        if (!drained)
+        var drain = await admissionGate.DrainForShutdownAsync(cancellationToken).ConfigureAwait(false);
+        if (drain == ClusterDrainOutcome.Canceled)
+            throw new OperationCanceledException("Distributed work drain was canceled.", cancellationToken);
+        if (drain != ClusterDrainOutcome.Completed)
         {
             throw new InvalidOperationException(
                 "Distributed work did not drain before server listener shutdown.");
