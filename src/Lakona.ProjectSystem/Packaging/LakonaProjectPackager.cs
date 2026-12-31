@@ -26,7 +26,10 @@ public sealed record LakonaPackageRequest(
     string? OutputDirectory = null,
     string? ServerProjectPath = null,
     string? HotfixProjectPath = null,
-    string? DotNetExecutablePath = null);
+    string? DotNetExecutablePath = null)
+{
+    public string? ExpectedBuildTag { get; init; }
+}
 
 public sealed record LakonaPackageProgress(
     LakonaPackageStage Stage,
@@ -108,7 +111,7 @@ public sealed class LakonaProjectPackager : ILakonaProjectPackager
             Path.Combine("Server", "Hotfix", "Server.Hotfix.csproj"));
         RequireFile(appProject, "server project");
         RequireFile(hotfixProject, "hotfix project");
-        var buildTag = BuildTagReader.Read(hotfixProject);
+        var buildTag = BuildTagReader.Read(hotfixProject, request.ExpectedBuildTag);
         BuildTagReader.Read(appProject, buildTag);
 
         var version = timeProvider.GetUtcNow().ToString("yyyyMMdd-HHmmss'Z'");

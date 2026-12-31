@@ -64,6 +64,7 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
     private string? artifactPath;
     private string? failureLogPath;
     private string buildTag;
+    private string? savedBuildTag;
     private string? buildTagSaveError;
 
     public ProjectPackagingForm(
@@ -103,7 +104,8 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
         this.packagingLogStore = packagingLogStore;
         var inspection = new LakonaProjectInspector().Inspect(this.projectRoot);
         serverDirectory = inspection.ServerPath;
-        buildTag = inspection.BuildTag ?? "";
+        savedBuildTag = inspection.BuildTag;
+        buildTag = savedBuildTag ?? "";
         outputDirectory = serverDirectory is null ? "" : Path.Combine(serverDirectory, "Build");
         this.localization.PropertyChanged += Localization_PropertyChanged;
         RebuildLocalizedOptions();
@@ -130,7 +132,8 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
             {
                 try
                 {
-                    LakonaProjectBuildTag.SaveInServerDirectory(serverDirectory, buildTag);
+                    LakonaProjectBuildTag.SaveInServerDirectory(serverDirectory, buildTag, savedBuildTag);
+                    savedBuildTag = buildTag;
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidOperationException)
                 {
@@ -145,7 +148,17 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
     public string BuildTagStatus => serverDirectory is null ? Text.PackageServerDirectoryMissing
         : !LakonaProjectBuildTag.IsValid(BuildTag)
         ? Text.BuildTagInvalid
-        : buildTagSaveError is not null ? Text.BuildTagSaveFailed(buildTagSaveError) : Text.BuildTagSaved;
+        : buildTagSaveError is not null ? Text.BuildTagSaveFailed(buildTagSaveError)
+        : SavedTagMatches ? Text.BuildTagSaved : Text.BuildTagChanged;
+
+    private bool SavedTagMatches => serverDirectory != null && savedBuildTag == BuildTag &&
+        LakonaProjectBuildTag.IsCurrent(serverDirectory, BuildTag);
+
+    internal void RefreshBuildTag()
+    {
+        OnPropertyChanged(nameof(BuildTagStatus));
+        OnPropertyChanged(nameof(CanPackage));
+    }
 
     public IReadOnlyList<ProjectPackagingChoice> KindOptions { get; private set; } = [];
 
@@ -205,7 +218,7 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
     }
 
     public bool CanPackage => serverDirectory is not null && !disposed && !IsPackaging && !string.IsNullOrWhiteSpace(dotNetExecutablePath)
-        && LakonaProjectBuildTag.IsValid(BuildTag) && buildTagSaveError is null;
+        && LakonaProjectBuildTag.IsValid(BuildTag) && buildTagSaveError is null && SavedTagMatches;
 
     public bool CanClose => !IsPackaging;
 
@@ -269,7 +282,7 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
             OutputDirectory: OutputDirectory.Trim(),
             ServerProjectPath: Path.Combine(serverDirectory!, "App", "Server.App.csproj"),
             HotfixProjectPath: Path.Combine(serverDirectory!, "Hotfix", "Server.Hotfix.csproj"),
-            DotNetExecutablePath: dotNetExecutablePath);
+            DotNetExecutablePath: dotNetExecutablePath) { ExpectedBuildTag = BuildTag };
     }
 
     public async Task PackageAsync(CancellationToken cancellationToken = default)

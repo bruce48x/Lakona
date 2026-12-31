@@ -42,7 +42,7 @@ public sealed class BuildIdentityTests
     [InlineData("<PropertyGroup Condition=\"'$(Configuration)'=='Release'\"><LakonaBuildTag>Dev1</LakonaBuildTag></PropertyGroup>")]
     [InlineData("<PropertyGroup><LakonaBuildTag>Dev1</LakonaBuildTag><LakonaBuildTag>Prod3</LakonaBuildTag></PropertyGroup>")]
     [InlineData("<PropertyGroup><LakonaBuildTag>Prod3</LakonaBuildTag></PropertyGroup>")]
-    public void AnUnresolvedOrStalePropertyCannotBePackaged(string group)
+    public void AnUnresolvedOrStalePropertyCannotBePackagedOrOverwritten(string group)
     {
         var root = Directory.CreateTempSubdirectory();
         try
@@ -52,6 +52,7 @@ public sealed class BuildIdentityTests
             File.WriteAllText(path, xml);
             var project = Path.Combine(root.FullName, "App", "Server.App.csproj");
             Assert.Throws<InvalidOperationException>(() => BuildTagReader.Read(project, "Dev1"));
+            Assert.Throws<InvalidOperationException>(() => LakonaProjectBuildTag.SaveInServerDirectory(root.FullName, "New", "Dev1"));
             Assert.Equal(xml, File.ReadAllText(path));
         }
         finally { root.Delete(true); }

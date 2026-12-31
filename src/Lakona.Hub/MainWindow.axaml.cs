@@ -348,6 +348,7 @@ public sealed partial class MainWindow : Window
 
     private async void BuildPackage_Click(object? sender, RoutedEventArgs e)
     {
+        packagingForm?.RefreshBuildTag();
         if (packagingForm is null || !packagingForm.CanPackage)
         {
             return;

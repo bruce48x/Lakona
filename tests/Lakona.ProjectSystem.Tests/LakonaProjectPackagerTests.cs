@@ -107,6 +107,23 @@ public sealed class LakonaProjectPackagerTests
         }
     }
 
+    [Fact]
+    public async Task StaleHubExpectationIsRejectedBeforePackaging()
+    {
+        var root = CreateProjectRoot();
+        try
+        {
+            var backend = new RecordingPackageBackend();
+            var packager = new LakonaProjectPackager(backend, TimeProvider.System);
+            var request = new LakonaPackageRequest(root, LakonaPackageKind.Hotfix) { ExpectedBuildTag = "Before" };
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                packager.PackAsync(request, cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Contains("Before", error.Message);
+            Assert.Null(backend.HotfixRequest);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static string CreateProjectRoot()
     {
         var root = Path.Combine(

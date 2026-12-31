@@ -4,6 +4,14 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
+## 2026-12-31 — Delivery, connection integrity and cluster ownership
+
+**Key releases** include `Lakona.Rpc.Transport.Tcp 0.11.52`, `Lakona.Game.Server 0.58.2`, `Lakona.Game.Web 0.3.2`, `Lakona.Tool 0.46.1` and `Lakona.Hub 0.21.2`.
+
+- Interrupted TCP writes close the stream before another frame can be sent. Canceling a queued request leaves the connection available.
+- Actor calls retain their own retry evidence. Startup Actors dispatch only to confirmed replicas, and a replaced membership incarnation immediately loses admission when detected.
+- Full packages start from their installed version. Concurrent Hotfix installs publish complete, verified directories. Client updates protect local edits and publish Web SDK files as a pair.
+
 ## 2026-12-23 — Multiple clients from Shared contracts
 
 **Key releases** include `Lakona.Game.Web 0.3.1`, `Lakona.Rpc.Serializer.Json 0.11.47`, `Lakona.Tool 0.46.0` and `Lakona.Hub 0.21.0`.

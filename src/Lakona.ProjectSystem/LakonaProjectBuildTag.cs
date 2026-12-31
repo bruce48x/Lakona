@@ -1,5 +1,4 @@
-using System.Text;
-using System.Xml;
+using Lakona.Game.Web;
 using System.Xml.Linq;
 using Lakona.ProjectSystem.Packaging;
 
@@ -15,35 +14,41 @@ public static class LakonaProjectBuildTag
         SaveInServerDirectory(Path.Combine(Path.GetFullPath(projectRoot), "Server"), value);
     }
 
-    public static void SaveInServerDirectory(string serverDirectory, string value)
+    public static bool IsCurrent(string serverDirectory, string expected)
+    {
+        try
+        {
+            var document = XDocument.Load(Path.Combine(serverDirectory, "BuildTag.props"));
+            return BuildTagReader.Property(document, serverDirectory).Value == expected;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    public static void SaveInServerDirectory(string serverDirectory, string value) =>
+        SaveInServerDirectory(serverDirectory, value, expected: null);
+
+    public static void SaveInServerDirectory(string serverDirectory, string value, string? expected)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(serverDirectory);
         if (!IsValid(value))
             throw new ArgumentException("BuildTag must contain 1 to 64 ASCII letters and digits.", nameof(value));
 
-        var path = Path.Combine(Path.GetFullPath(serverDirectory), "BuildTag.props");
-        var document = XDocument.Load(path, LoadOptions.PreserveWhitespace);
-        var property = document.Descendants().FirstOrDefault(element => element.Name.LocalName == "LakonaBuildTag")
-            ?? throw new InvalidOperationException("BuildTag.props does not define LakonaBuildTag.");
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(serverDirectory));
+        var path = Path.Combine(root, "BuildTag.props");
+        var files = new ClientFileTransaction(root);
+        var text = files.Read(path) ?? throw new FileNotFoundException("Missing BuildTag.props.", path);
+        var document = XDocument.Parse(text, LoadOptions.PreserveWhitespace);
+        var property = BuildTagReader.Property(document, path);
+        if (expected != null && property.Value != expected)
+            throw new InvalidOperationException($"BuildTag changed in '{path}'. Reopen the project before editing.");
         property.Value = value;
-        var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var writer = XmlWriter.Create(temporaryPath, new XmlWriterSettings
-            {
-                Encoding = new UTF8Encoding(false),
-                OmitXmlDeclaration = document.Declaration is null,
-                NewLineHandling = NewLineHandling.None
-            }))
-            {
-                document.Save(writer);
-            }
-            File.Move(temporaryPath, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-                File.Delete(temporaryPath);
-        }
+        var declaration = document.Declaration == null ? "" : text[..(text.IndexOf("?>", StringComparison.Ordinal) + 2)];
+        files.Changes[path] = declaration + document.ToString(SaveOptions.DisableFormatting);
+        var stage = Directory.CreateDirectory(FilePublication.NewStage(root)).FullName;
+        try { files.Publish(stage, CancellationToken.None); }
+        finally { FilePublication.Cleanup(stage); }
     }
 }

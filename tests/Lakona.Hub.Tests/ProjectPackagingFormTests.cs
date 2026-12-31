@@ -135,6 +135,23 @@ public sealed class ProjectPackagingFormTests
     }
 
     [Fact]
+    public void Packaging_rechecks_the_displayed_tag_and_rejects_stale_edits()
+    {
+        var root = CreateProjectRoot(nameof(Packaging_rechecks_the_displayed_tag_and_rejects_stale_edits));
+        var path = CreateInspectableProject(root, "Before");
+        using var form = new ProjectPackagingForm(root, CreateDotNetExecutablePath(root));
+        var request = form.CreateRequest();
+        Assert.Equal("Before", request.ExpectedBuildTag);
+        File.WriteAllText(path, File.ReadAllText(path).Replace("Before", "External"));
+        Assert.False(form.CanPackage);
+        Assert.Equal(form.Text.BuildTagChanged, form.BuildTagStatus);
+        Assert.Throws<InvalidOperationException>(form.CreateRequest);
+        form.BuildTag = "Local";
+        Assert.Contains("External", File.ReadAllText(path));
+        Assert.False(form.CanPackage);
+    }
+
+    [Fact]
     public void Save_failure_is_visible_and_blocks_packaging_until_a_successful_edit()
     {
         var root = CreateProjectRoot(nameof(Save_failure_is_visible_and_blocks_packaging_until_a_successful_edit));
