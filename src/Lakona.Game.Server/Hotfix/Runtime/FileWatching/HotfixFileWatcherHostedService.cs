@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Threading.Channels;
+using Lakona.Game.Server.Observability;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -56,7 +57,7 @@ public sealed class HotfixFileWatcherHostedService : IHostedService, IDisposable
             try
             {
                 watcher.EnableRaisingEvents = true;
-                _session = new Session(watcher, lifetime, WatchAsync(changes.Reader, lifetime.Token));
+                _session = new Session(watcher, changes.Writer, lifetime, WatchAsync(changes.Reader, lifetime.Token));
             }
             catch
             {
@@ -70,7 +71,7 @@ public sealed class HotfixFileWatcherHostedService : IHostedService, IDisposable
 
     public Task StopAsync(CancellationToken cancellationToken) => Stop(false).WaitAsync(cancellationToken);
 
-    public void Dispose() => _ = Stop(true);
+    public void Dispose() => Stop(true).GetAwaiter().GetResult();
 
     public ValueTask DisposeAsync() => new(Stop(true));
 
@@ -91,25 +92,28 @@ public sealed class HotfixFileWatcherHostedService : IHostedService, IDisposable
         return completion.Task;
     }
 
-    private sealed record Session(FileSystemWatcher Watcher, CancellationTokenSource Lifetime, Task Worker)
+    private sealed record Session(
+        FileSystemWatcher Watcher, ChannelWriter<string> Signals, CancellationTokenSource Lifetime, Task Worker)
     {
         internal async Task CloseAsync(TaskCompletionSource completion)
         {
-            try
-            {
-                try { Watcher.Dispose(); }
-                finally
-                {
-                    try { await Lifetime.CancelAsync().ConfigureAwait(false); }
-                    finally
-                    {
-                        try { await Worker.ConfigureAwait(false); }
-                        finally { Lifetime.Dispose(); }
-                    }
-                }
-                completion.TrySetResult();
-            }
-            catch (Exception error) { completion.TrySetException(error); }
+            List<Exception>? errors = null;
+            Task cancellation;
+            // Fence pending and late signals before releasing the file handle.
+            try { cancellation = Lifetime.CancelAsync(); }
+            catch (Exception error) { cancellation = Task.FromException(error); }
+            Signals.TryComplete();
+            try { Watcher.Dispose(); }
+            catch (Exception error) { (errors ??= []).Add(error); }
+            try { await cancellation.ConfigureAwait(false); }
+            catch (Exception error) { (errors ??= []).Add(error); }
+            try { await Worker.ConfigureAwait(false); }
+            catch (Exception error) { (errors ??= []).Add(error); }
+            try { Lifetime.Dispose(); }
+            catch (Exception error) { (errors ??= []).Add(error); }
+
+            if (errors is null) completion.TrySetResult();
+            else completion.TrySetException(errors.Count == 1 ? errors[0] : new AggregateException(errors));
         }
     }
 
@@ -144,14 +148,14 @@ public sealed class HotfixFileWatcherHostedService : IHostedService, IDisposable
                         continue;
                     }
                     published = null;
-                    _logger.LogWarning("Hotfix file-watch reload failed: {Error}. Diagnostics: {Diagnostics}",
-                        result.ErrorMessage, string.Join(Environment.NewLine, result.Diagnostics));
+                    DiagnosticSink.Write(() => _logger.LogWarning("Hotfix file-watch reload failed: {Error}. Diagnostics: {Diagnostics}",
+                        result.ErrorMessage, string.Join(Environment.NewLine, result.Diagnostics)));
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
                 catch (Exception error)
                 {
                     published = null;
-                    _logger.LogWarning(error, "Hotfix file-watch reload threw an exception.");
+                    DiagnosticSink.Write(() => _logger.LogWarning(error, "Hotfix file-watch reload threw an exception."));
                 }
             }
         }

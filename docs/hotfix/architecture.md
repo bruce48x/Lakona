@@ -285,8 +285,13 @@ interfaces share the module's single generation-owned instance. See the
 disposal closes reload admission, waits for an in-progress reload and active
 generation leases, retires the current dispatch table and service provider,
 unloads its collectible load context, and releases the process dispatch
-provider. The debug file watcher cancels and awaits reloads it has already
-started before host shutdown continues.
+provider. The debug file watcher closes its signal queue and cancels its
+worker on stop. Canceling a `StopAsync` wait leaves the watcher responsible for
+the active reload. Both disposal methods join that cleanup, including any
+cancellation callbacks, and report its failures. Prefer `DisposeAsync` during
+host shutdown. Synchronous disposal blocks until cleanup ends and must run
+outside the watcher's own reload and cancellation callbacks. Restart after
+a completed stop uses a fresh signal queue. Disposal is terminal.
 
 `Server.Hotfix` is a closed code assembly. Ordinary user-defined classes declare a
 framework role; dependency-only helpers use `[HotfixComponent]` and are
