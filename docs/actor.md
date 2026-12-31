@@ -529,6 +529,12 @@ If drain or exact claim release cannot be confirmed, admission remains closed
 and the fenced claim remains recoverable for a later destroy retry. Lifecycle
 state never moves backward, and a retired Actor is never reopened.
 
+The mailbox records completion of `[ActorStop]` for each activation. A retry
+waits behind a running hook and skips a hook that already finished, even if
+the first caller timed out or cancelled its wait. A hook skipped before entry
+or interrupted by cooperative cancellation may run on retry. Make external
+effects idempotent across interrupted attempts and process restarts.
+
 Local retirement uses the Catalog cell's exact owner/incarnation/activation
 proof, rather than looking up a possibly newer Directory record before running
 `[ActorStop]`. Exact destroy requests are checked against that local proof;

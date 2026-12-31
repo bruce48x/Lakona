@@ -81,10 +81,11 @@ public sealed partial class ActorActivationCatalogTests
         Assert.Null(await directory.ResolveAsync(second, token));
     }
 
-    private sealed class DrainHooks : IActorLifecycleDispatcher
+    private sealed class DrainHooks(bool honorCancellation = false) : IActorLifecycleDispatcher
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<ActorId> Stopped { get; } = [];
         public bool HasStartHook(Type actorType) => false;
         public bool HasStopHook(Type actorType) => true;
@@ -93,8 +94,16 @@ public sealed partial class ActorActivationCatalogTests
         public async ValueTask StopAsync(Type actorType, ActorId actorId, object actor, CancellationToken cancellationToken)
         {
             Entered.TrySetResult();
-            await Release.Task;
-            Stopped.Add(actorId);
+            try
+            {
+                if (honorCancellation) await Release.Task.WaitAsync(cancellationToken);
+                else await Release.Task;
+                Stopped.Add(actorId);
+            }
+            finally
+            {
+                Finished.TrySetResult();
+            }
         }
     }
 }

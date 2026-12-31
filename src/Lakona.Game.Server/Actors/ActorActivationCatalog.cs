@@ -792,6 +792,9 @@ internal sealed partial class ActorActivationCatalog :
         private ActorActivationId _activationId;
         private int _activationState = (int)ActorActivationState.Creating;
         private bool _activated;
+        // The mailbox owns stop completion. The operation lock protects the
+        // later retirement acknowledgement, including exact-release retries.
+        private bool _stopCompleted;
         private bool _retired;
 
         public ActorCell(
@@ -1026,29 +1029,7 @@ internal sealed partial class ActorActivationCatalog :
             try
             {
                 ActorWorkItem work = new(
-                    static async (actor, state, ct) =>
-                    {
-                        var cell = (ActorCell)state;
-                        // Failed creation still needs this mailbox barrier, including
-                        // on retries, but never earned a matching ActorStop.
-                        if (!cell._mailbox.HasOpenedAdmission) return null;
-                        var dispatcher = cell._runtime._lifecycleDispatcher;
-                        if (!dispatcher.HasStopHook(cell.ActorType)) return null;
-                        try
-                        {
-                            await dispatcher.StopAsync(cell.ActorType, cell._id, actor, ct).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                        {
-                            throw;
-                        }
-                        catch (Exception exception)
-                        {
-                            cell.LogStopFailure(exception);
-                        }
-
-                        return null;
-                    },
+                    static (actor, state, ct) => ((ActorCell)state).StopOnceAsync(actor, ct),
                     this,
                     linkedCts.Token);
                 await _mailbox.CallAsync(
@@ -1074,10 +1055,35 @@ internal sealed partial class ActorActivationCatalog :
             {
                 return false;
             }
-            catch
+        }
+
+        // Every retry still passes the mailbox barrier. A late completion is
+        // visible to the next turn even if the first caller stopped waiting.
+        private async ValueTask<object?> StopOnceAsync(IActor actor, CancellationToken cancellationToken)
+        {
+            if (_stopCompleted || !_mailbox.HasOpenedAdmission) return null;
+            var dispatcher = _runtime._lifecycleDispatcher;
+            if (dispatcher.HasStopHook(ActorType))
             {
-                throw;
+                try
+                {
+                    await dispatcher.StopAsync(ActorType, _id, actor, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // The hook acknowledged cancellation. Cleanup can try again.
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    _stopCompleted = true;
+                    LogStopFailure(exception);
+                    return null;
+                }
             }
+
+            _stopCompleted = true;
+            return null;
         }
 
         public ActorMailboxMetrics GetMailboxMetrics()
