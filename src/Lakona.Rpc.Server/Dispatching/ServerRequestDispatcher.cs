@@ -42,23 +42,28 @@ internal sealed class ServerRequestDispatcher
             if (deferReceived) session.LogRequestReceived(req);
             throw;
         }
+        Task<RpcStatus> work;
         if (rejection.HasValue)
         {
             if (deferReceived) session.LogRequestReceived(req);
-            return await SendResponseAsync(session, req, rejection.Value, ct, startedAt).ConfigureAwait(false);
+            work = SendResponseAsync(session, req, rejection.Value, ct, startedAt);
         }
-
-        if (_registry.TryGetHandler(req.ServiceId, req.MethodId, out var sessionHandler))
+        else if (_registry.TryGetHandler(req.ServiceId, req.MethodId, out var sessionHandler))
         {
-            var work = DispatchRegistryHandlerAsync(session, req, sessionHandler, admission, ct, startedAt);
-            onEntered?.Invoke();
-            return await work.ConfigureAwait(false);
+            work = DispatchRegistryHandlerAsync(session, req, sessionHandler, admission, ct, startedAt);
+        }
+        else
+        {
+            var notFound = RpcServerResponse.Encode(
+                req.RequestId, RpcStatus.NotFound, ReadOnlyMemory<byte>.Empty,
+                $"No handler for {req.ServiceId}:{req.MethodId}");
+            work = SendResponseAsync(session, req, notFound, ct, startedAt);
         }
 
-        var notFound = RpcServerResponse.Encode(
-            req.RequestId, RpcStatus.NotFound, ReadOnlyMemory<byte>.Empty,
-            $"No handler for {req.ServiceId}:{req.MethodId}");
-        return await SendResponseAsync(session, req, notFound, ct, startedAt).ConfigureAwait(false);
+        // Only the FIFO start gate advances. The session keeps the request,
+        // concurrency slot and budget until dispatch and its write have ended.
+        onEntered?.Invoke();
+        return await work.ConfigureAwait(false);
     }
 
     private async ValueTask<RpcServerResponse?> EvaluateGatesAsync(

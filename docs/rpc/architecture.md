@@ -46,7 +46,11 @@ Each Session admits request starts in FIFO order. Admission gates run in that
 order and fail closed. Once a service method yields, another admitted request
 can start within the concurrency budget. Independent requests can complete and
 respond in a different order. Gate rejections, missing routes and handler
-results use the same response path. Handler errors are translated before
+results use the same response path. After a rejection or missing route starts
+its write, the next admission can run if a concurrency slot is free. The first
+request still occupies its own slot and budget until the write ends. A full
+budget still blocks further reads while sending the overload response.
+Handler errors are translated before
 sending, so a failed response write ends the Session without a second reply.
 See [error mapping](status-error-model.md#implementation-mapping) and
 [request telemetry](../observability.md#instrumentation-scopes).

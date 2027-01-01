@@ -781,6 +781,68 @@ public class RpcServerHostBuilderTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RejectionDoesNotHoldTheNextAdmissionUntilTheResponseFlushes(bool deny)
+    {
+        LoopbackTransport.CreatePair(out var client, out var peer);
+        var blocked = new BlockingSendTransport(peer);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new FirstRequestGate(deny);
+        using var stopping = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var host = RpcServerHostBuilder.Create()
+            .UseSerializer(new JsonRpcSerializer())
+            .UseAcceptor(new QueueConnectionAcceptor(blocked, "rejection"))
+            .UseLimits(limits => limits.MaxConcurrentRequestsPerSession = 2)
+            .UseSessionRequestGate(gate)
+            .ConfigureServices(registry => registry.RegisterRaw(1, 2, (_, _, _, _) =>
+            {
+                entered.TrySetResult();
+                return new ValueTask<RpcRawResult>(RpcRawResult.Ok(ReadOnlyMemory<byte>.Empty));
+            })).Build();
+        await client.ConnectAsync();
+        await blocked.ConnectAsync();
+        var running = host.RunAsync(stopping.Token).AsTask();
+        try
+        {
+            await SendRequestAsync(client, 1);
+            await blocked.SendStarted.Task.WaitAsync(deadline.Token);
+            await SendRequestAsync(client, 2, methodId: 2);
+            await entered.Task.WaitAsync(deadline.Token);
+            Assert.Equal([1, 2], gate.Methods);
+            blocked.ReleaseSend();
+            using var firstFrame = await client.ReceiveFrameAsync(deadline.Token);
+            using var first = RpcEnvelopeCodec.DecodeResponse(firstFrame);
+            using var secondFrame = await client.ReceiveFrameAsync(deadline.Token);
+            using var second = RpcEnvelopeCodec.DecodeResponse(secondFrame);
+            Assert.Equal(1u, first.RequestId);
+            Assert.Equal(deny ? RpcStatus.BadRequest : RpcStatus.NotFound, first.Status);
+            Assert.Equal(2u, second.RequestId);
+            Assert.Equal(RpcStatus.Ok, second.Status);
+        }
+        finally
+        {
+            blocked.ReleaseSend();
+            stopping.Cancel();
+            await client.DisposeAsync();
+            await running.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private sealed class FirstRequestGate(bool deny) : IRpcSessionRequestGate
+    {
+        internal List<int> Methods { get; } = [];
+        public ValueTask<RpcSessionRequestGateResult> EvaluateAsync(
+            RpcSessionRequestGateContext context, CancellationToken cancellationToken = default)
+        {
+            Methods.Add(context.MethodId);
+            return new(deny && context.MethodId == 1
+                ? RpcSessionRequestGateResult.Deny("first") : RpcSessionRequestGateResult.Allow);
+        }
+    }
+
     [Fact]
     public async Task RunAsync_WhenOverloadResponseIsBlocked_StopsReadingRequestsUntilSendCompletes()
     {
@@ -1606,13 +1668,13 @@ public class RpcServerHostBuilderTests
         }
     }
 
-    private static async ValueTask SendRequestAsync(ITransport transport, uint requestId)
+    private static async ValueTask SendRequestAsync(ITransport transport, uint requestId, int methodId = 1)
     {
         using var frame = RpcEnvelopeCodec.EncodeRequest(new RpcRequestEnvelope
         {
             RequestId = requestId,
             ServiceId = 1,
-            MethodId = 1,
+            MethodId = methodId,
             Payload = ReadOnlyMemory<byte>.Empty
         });
         await transport.SendFrameAsync(frame.Memory);
