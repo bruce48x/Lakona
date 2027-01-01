@@ -268,10 +268,17 @@ Optional RPC compression and encryption transforms are outside this profile.
 
 Import generated enum constants from `lakona.js`. Namespaces distinguish
 DTOs with the same short name. Check `lakona.d.ts` for exact exported names.
+Enum types accept the underlying wire representation, including unnamed zero,
+newer values and flag combinations. Keep a fallback branch when switching on
+known values. Regenerate older declarations that used a closed literal union.
 The Web template references System.Text.Json in Shared on both targets.
 The generator reads visible fields and properties, nullable annotations,
 JsonPropertyName, JsonIgnore conditions, visible JsonInclude members,
 JsonRequired, JsonExtensionData and basic numeric JsonNumberHandling.
+Numeric handling applies to scalar members, array and list elements, and
+dictionary values. A member setting takes precedence over the containing
+type. Nested DTOs use their own settings. Regenerate declarations and check
+collection consumers if numbers are written and read as strings.
 One declaration describes both directions, so members omitted in one
 direction may be optional. Overloads within one service and open generics
 remain unsupported. The generator reports LAKONA41001 for unsupported

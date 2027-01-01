@@ -150,12 +150,46 @@ public sealed class WebClientGeneratorTests
             public System.Collections.Generic.Dictionary<long, Token>? Tokens { get; set; }
             public System.Collections.Generic.Dictionary<Token, decimal>? Balances { get; set; }
             public System.Collections.Generic.Dictionary<Slot, ulong>? Counts { get; set; }
+            public Numbers Values { get; set; }
+            public Slot[] States { get; set; }
+            public Mask Permissions { get; set; }
+            public Token Unknown { get; set; }
             """) + """
 
             public enum Token : ulong { Max = ulong.MaxValue }
-            public enum Slot : short { Left = -1 }
+            public enum Slot : short { Left = -1, Alias = -1, Right = 1 }
+            [System.Flags] public enum Mask { Read = 1, Write = 2 }
+            [System.Text.Json.Serialization.JsonNumberHandling(
+                System.Text.Json.Serialization.JsonNumberHandling.WriteAsString |
+                System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString)]
+            public class Numbers
+            {
+                public int Scalar { get; set; }
+                public int?[] Slots { get; set; }
+                public int[][] Rows { get; set; }
+                public System.Collections.Generic.List<int> List { get; set; }
+                public System.Collections.Generic.Dictionary<int, int> Points { get; set; }
+                [System.Text.Json.Serialization.JsonNumberHandling(System.Text.Json.Serialization.JsonNumberHandling.Strict)]
+                public int[] Strict { get; set; }
+                public Child Nested { get; set; }
+            }
+            public record Child(int Score);
             """;
-        var sources = Generate(contract).GeneratedSources.Select(s => s.SyntaxTree);
+        var generated = Generate(contract);
+        Assert.Empty(generated.Diagnostics);
+        var declarations = Assets(generated);
+        Assert.Contains("\"Scalar\": string", declarations);
+        Assert.Contains("\"Slots\": Array<string | null>", declarations);
+        Assert.Contains("\"Rows\": Array<Array<number>>", declarations);
+        Assert.Contains("\"List\": Array<string>", declarations);
+        Assert.Contains("\"Points\": Record<number, string>", declarations);
+        Assert.Contains("\"Strict\": Array<number>", declarations);
+        Assert.Contains("\"Score\": number", declarations);
+        Assert.Contains("export type Slot = number", declarations);
+        Assert.Contains("export type Mask = number", declarations);
+        Assert.Contains("export type Token = string", declarations);
+        Assert.Contains("readonly \"Alias\": -1", declarations);
+        var sources = generated.GeneratedSources.Select(s => s.SyntaxTree);
         var syntax = CSharpSyntaxTree.ParseText(contract, cancellationToken: TestContext.Current.CancellationToken);
         var profile = CSharpCompilation.Create("WebProfile", [syntax, .. sources],
             References(), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -177,6 +211,13 @@ public sealed class WebClientGeneratorTests
                   "Tokens": { "-9223372036854775808": "18446744073709551615" },
                   "Balances": { "18446744073709551615": "0.0000000000000000000000000001" },
                   "Counts": { "-1": "18446744073709551615" },
+                  "States": [-1, 0, 1, 7],
+                  "Permissions": 3,
+                  "Unknown": "18446744073709551614",
+                  "Values": {
+                    "Scalar": "8", "Slots": ["1", null], "List": ["2"], "Rows": [[9]],
+                    "Points": { "4": "5" }, "Strict": [6], "Nested": { "Score": 7 }
+                  },
                   "Body": null,
                   "Tags": []
                 }

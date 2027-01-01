@@ -33,20 +33,20 @@ internal sealed class WebTypes
     internal StringBuilder Constants { get; } = new();
     internal StringBuilder Converters { get; } = new();
 
-    internal string Describe(ITypeSymbol type)
+    internal string Describe(ITypeSymbol type, int numberHandling = 0)
     {
         if (_depth >= 128) throw new InvalidOperationException("Web DTO nesting exceeds its expansion limit.");
         _depth++;
         try
         {
-            var name = DescribeCore(type);
+            var name = DescribeCore(type, numberHandling);
             return type.IsReferenceType && type.NullableAnnotation == NullableAnnotation.Annotated
                 ? name + " | null" : name;
         }
         finally { _depth--; }
     }
 
-    private string DescribeCore(ITypeSymbol type)
+    private string DescribeCore(ITypeSymbol type, int numberHandling)
     {
         if (HasConverter(type)) return Custom(type);
         switch (type.SpecialType)
@@ -64,21 +64,27 @@ internal sealed class WebTypes
             case SpecialType.System_Int32:
             case SpecialType.System_UInt32:
             case SpecialType.System_Single:
-            case SpecialType.System_Double: return "number";
+            case SpecialType.System_Double:
+                // System.Text.Json.Serialization.JsonNumberHandling: reading
+                // from strings = 1, writing as string = 2, named floats = 4.
+                return (numberHandling & 3) == 3 ? "string" :
+                    (numberHandling & 3) != 0 || ((numberHandling & 4) != 0 &&
+                        type.SpecialType is SpecialType.System_Single or SpecialType.System_Double)
+                    ? "number | string" : "number";
         }
 
         if (type is IArrayTypeSymbol { Rank: 1 } array)
-            return array.ElementType.SpecialType == SpecialType.System_Byte ? "string" : $"Array<{Describe(array.ElementType)}>";
+            return array.ElementType.SpecialType == SpecialType.System_Byte ? "string" : $"Array<{Element(array.ElementType, numberHandling)}>";
         if (type is not INamedTypeSymbol named) throw Unsupported(type);
         if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
-            return Describe(named.TypeArguments[0]) + " | null";
+            return Describe(named.TypeArguments[0], numberHandling) + " | null";
         if (named.ContainingNamespace.ToDisplayString() == "System.Collections.Generic")
         {
             var args = named.TypeArguments;
             if (named.Name is "List" or "IList" or "IReadOnlyList" or "IEnumerable" or "ICollection" or "IReadOnlyCollection" or "HashSet")
-                return $"Array<{Describe(args[0])}>";
+                return $"Array<{Element(args[0], numberHandling)}>";
             if (named.Name is "Dictionary" or "IDictionary" or "IReadOnlyDictionary" or "SortedDictionary")
-                return $"Record<{KeyType(args[0])}, {Describe(args[1])}>";
+                return $"Record<{KeyType(args[0])}, {Element(args[1], numberHandling)}>";
         }
         if (named.ToDisplayString().TrimEnd('?') is "System.Guid" or "System.DateTime" or "System.DateTimeOffset" or "System.TimeSpan")
             return "string";
@@ -130,6 +136,12 @@ internal sealed class WebTypes
         };
     }
 
+    // Type-level handling reaches immediate numeric elements. A nested
+    // collection starts a separate serializer contract.
+    private string Element(ITypeSymbol type, int numberHandling) =>
+        Describe(type, type.SpecialType != SpecialType.None ||
+            type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T ? numberHandling : 0);
+
     private void EmitEnum(INamedTypeSymbol type, string name)
     {
         var underlying = type.EnumUnderlyingType!;
@@ -148,9 +160,9 @@ internal sealed class WebTypes
         }
         Constants.AppendLine($"}})\nexport {{ enum_{name} as {name} }}");
         Declarations.AppendLine("}");
-        var flags = type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute");
-        var alias = flags ? (wide ? "string" : "number") : $"typeof {name}[keyof typeof {name}]";
-        Declarations.AppendLine($"export type {name} = {alias}");
+        // The profile accepts unnamed values, including zero and members added
+        // after this client was built. Keep named constants for completion.
+        Declarations.AppendLine($"export type {name} = {(wide ? "string" : "number")}");
     }
 
     private void EmitObject(INamedTypeSymbol named, string name)
@@ -193,14 +205,9 @@ internal sealed class WebTypes
                 {
                     var optional = condition != 0 || (!include && member is IPropertySymbol prop &&
                         (prop.GetMethod?.DeclaredAccessibility != Accessibility.Public || prop.SetMethod?.DeclaredAccessibility != Accessibility.Public));
-                    var shape = HasConverter(member) ? Custom(member) : Describe(value);
-                    var handling = Attribute(member, "JsonNumberHandlingAttribute");
-                    if (shape is "number" or "number | null") handling ??= Attribute(current, "JsonNumberHandlingAttribute");
-                    if (handling?.ConstructorArguments[0].Value is int flags && flags != 0)
-                    {
-                        if (shape is not ("number" or "number | null")) throw Unsupported(value);
-                        shape = (flags & 2) != 0 && (flags & 1) != 0 ? shape.Replace("number", "string") : shape + " | string";
-                    }
+                    var handling = Attribute(member, "JsonNumberHandlingAttribute") ?? Attribute(current, "JsonNumberHandlingAttribute");
+                    var flags = handling?.ConstructorArguments[0].Value as int? ?? 0;
+                    var shape = HasConverter(member) ? Custom(member) : Describe(value, flags);
                     if (Attribute(member, "JsonRequiredAttribute") != null) optional = false;
                     fields.AppendLine($"  {Quote(key)}{(optional ? "?" : "")}: {shape}");
                 }
