@@ -14,23 +14,31 @@ public sealed class TcpWriteCancellationTests
     [InlineData(true, "normal")]
     [InlineData(false, "queued")]
     [InlineData(true, "queued")]
-    [InlineData(false, "active")]
-    [InlineData(true, "active")]
+    [InlineData(false, "active-read-first")]
+    [InlineData(true, "active-read-first")]
+    [InlineData(false, "active-write-first")]
+    [InlineData(true, "active-write-first")]
     public async Task Only_cancellation_of_an_active_write_ends_the_stream(bool accepted, string mode)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         await using var pair = await Pair.Open(accepted, ct);
-        var sender = new ObservedSender(pair.Sender);
+        var active = mode is "active-read-first" or "active-write-first";
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sender = new ObservedSender(pair.Sender, mode, stopped.Task, ct);
         await using var runtime = new RpcClientRuntime(sender, new JsonRpcSerializer(), RpcKeepAliveOptions.Disabled);
         runtime.SetDispatchSynchronizationContext(null);
+        runtime.ConnectionStateChanged += change =>
+        {
+            if (change.CurrentState == RpcClientConnectionState.Stopped) stopped.TrySetResult();
+        };
         var disconnected = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         runtime.Disconnected += reason => disconnected.TrySetResult(reason);
         await runtime.StartAsync(ct);
         var payload = new byte[4 * 1024 * 1024];
         new Random(28).NextBytes(payload);
-        var first = runtime.CallRawAsync(1, 1, payload, mode == "active" ? cancellation.Token : ct).AsTask();
+        var first = runtime.CallRawAsync(1, 1, payload, active ? cancellation.Token : ct).AsTask();
 
         // Wait for actual bytes, without allowing the peer to drain the receive window.
         await pair.WaitForBytes(ct);
@@ -44,19 +52,29 @@ public sealed class TcpWriteCancellationTests
         }
 
         var following = runtime.CallRawAsync(1, 3, new byte[] { 3 }, ct).AsTask();
-        if (mode == "active")
+        if (active)
         {
             cancellation.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(ct));
-            await sender.FirstSendEnded.Task.WaitAsync(ct);
+            var writeFailure = await sender.FirstSendEnded.Task.WaitAsync(ct);
             Assert.False(sender.IsConnected);
             var reason = await disconnected.Task.WaitAsync(ct);
-            Assert.IsAssignableFrom<OperationCanceledException>(Assert.IsAssignableFrom<IOException>(reason).InnerException);
+            var cause = Assert.IsAssignableFrom<OperationCanceledException>(writeFailure);
             Assert.Equal(RpcClientConnectionState.Stopped, runtime.ConnectionState);
-            Assert.NotNull(await Record.ExceptionAsync(() => following.WaitAsync(ct)));
-            Assert.True(following.IsFaulted);
+            Assert.Same(reason, await Record.ExceptionAsync(() => following.WaitAsync(ct)));
+            if (mode == "active-read-first")
+            {
+                Assert.Same(cause, Assert.IsAssignableFrom<IOException>(reason).InnerException);
+                Assert.True(following.IsFaulted);
+            }
+            else
+            {
+                Assert.Same(cause, reason);
+                Assert.True(following.IsCanceled);
+            }
             ct.ThrowIfCancellationRequested();
-            await Assert.ThrowsAnyAsync<IOException>(() => sender.SendFrameAsync(new byte[] { 4 }, ct).AsTask());
+            var closed = await Assert.ThrowsAnyAsync<IOException>(() => sender.SendFrameAsync(new byte[] { 4 }, ct).AsTask());
+            Assert.Same(cause, closed.InnerException);
             await AssertOldStreamEnded(pair.Peer, payload, ct);
             return;
         }
@@ -159,18 +177,37 @@ public sealed class TcpWriteCancellationTests
         }
     }
 
-    private sealed class ObservedSender(ITransport transport) : ITransport
+    // Keep both socket operations real. Delay only the second failure report
+    // until the runtime has latched its first terminal reason.
+    private sealed class ObservedSender(ITransport transport, string mode, Task stopped, CancellationToken deadline) : ITransport
     {
-        public TaskCompletionSource<bool> FirstSendEnded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<Exception?> FirstSendEnded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool IsConnected => transport.IsConnected;
         public ValueTask ConnectAsync(CancellationToken ct = default) => transport.ConnectAsync(ct);
         public ValueTask DisposeAsync() => transport.DisposeAsync();
-        public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default) => transport.ReceiveFrameAsync(ct);
+        public async ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
+        {
+            try { return await transport.ReceiveFrameAsync(ct); }
+            catch when (mode == "active-write-first")
+            {
+                await stopped.WaitAsync(deadline);
+                throw;
+            }
+        }
 
         public async ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
         {
-            try { await transport.SendFrameAsync(frame, ct); }
-            finally { FirstSendEnded.TrySetResult(true); }
+            try
+            {
+                await transport.SendFrameAsync(frame, ct);
+                FirstSendEnded.TrySetResult(null);
+            }
+            catch (Exception error)
+            {
+                FirstSendEnded.TrySetResult(error);
+                if (mode == "active-read-first") await stopped.WaitAsync(deadline);
+                throw;
+            }
         }
     }
 }
