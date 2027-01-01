@@ -7,6 +7,67 @@ namespace Lakona.Game.Client.Tests;
 
 public sealed class SingleThreadClientTests
 {
+    [Fact]
+    public async Task Faulting_deadline_still_cancels_the_second_connection_on_the_same_tick()
+    {
+        using var loop = new PlayerLoop();
+        var first = new GameClientTestTransport
+        {
+            Scheduler = loop.Scheduler, ConnectRelease = new TaskCompletionSource(),
+            IgnoreConnectCancellation = true, ConnectCancellationError = new IOException("callback")
+        };
+        var second = new GameClientTestTransport
+        {
+            Scheduler = loop.Scheduler, ConnectRelease = new TaskCompletionSource(), IgnoreConnectCancellation = true
+        };
+        var a = new LakonaGameClientLifecycle(new LakonaGameClientOptions(first, new IntegerSerializer()));
+        var b = new LakonaGameClientLifecycle(new LakonaGameClientOptions(second, new IntegerSerializer()));
+        var connectingA = a.ConnectAsync(TestContext.Current.CancellationToken).AsTask();
+        var connectingB = b.ConnectAsync(TestContext.Current.CancellationToken).AsTask();
+        loop.Drain();
+        var error = Assert.Throws<AggregateException>(() => loop.Advance(9));
+        Assert.Contains(first.ConnectCancellationError, error.Flatten().InnerExceptions);
+        Assert.True(second.ConnectCanceled.Task.IsCompleted);
+        first.ConnectRelease.TrySetResult();
+        second.ConnectRelease.TrySetResult();
+        loop.Drain();
+        Assert.True(connectingA.IsCompleted && connectingB.IsCompleted);
+        await Assert.ThrowsAsync<TimeoutException>(() => connectingA);
+        await Assert.ThrowsAsync<TimeoutException>(() => connectingB);
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, second.DisposeCount);
+        loop.Advance(9);
+    }
+
+    [Fact]
+    public void Deadline_failures_preserve_reentrant_removal_and_registration()
+    {
+        using var loop = new PlayerLoop();
+        using var a = new CancellationTokenSource();
+        using var b = new CancellationTokenSource();
+        using var c = new CancellationTokenSource();
+        using var d = new CancellationTokenSource();
+        using var first = loop.Scheduler.CancelAfter(a, TimeSpan.FromSeconds(1));
+        using var removed = loop.Scheduler.CancelAfter(b, TimeSpan.FromSeconds(1));
+        using var third = loop.Scheduler.CancelAfter(c, TimeSpan.FromSeconds(1));
+        var order = new List<int>();
+        using var one = a.Token.Register(() =>
+        {
+            order.Add(1);
+            removed!.Dispose();
+            loop.Scheduler.CancelAfter(d, TimeSpan.Zero);
+            throw new IOException("first");
+        });
+        using var three = c.Token.Register(() => { order.Add(3); throw new IOException("third"); });
+        using var four = d.Token.Register(() => order.Add(4));
+        var error = Assert.Throws<AggregateException>(() => loop.Advance(5));
+        Assert.Equal(new[] { 1, 3, 4 }, order);
+        Assert.False(b.IsCancellationRequested);
+        Assert.Equal(new[] { "first", "third" }, error.Flatten().InnerExceptions.Select(e => e.Message));
+        loop.Advance(1);
+        Assert.Equal(3, order.Count);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -108,12 +108,17 @@ public sealed class RpcClientScheduler
     {
         if (_deadlines?.First == null) return;
         var now = _elapsed!();
+        List<Exception>? errors = null;
         while (_deadlines.First is { } first && first.Value.Due <= now)
         {
             // Callbacks can remove other deadlines or register a replacement.
             _deadlines.RemoveFirst();
-            first.Value.Callback();
+            try { first.Value.Callback(); }
+            catch (Exception error) { (errors ??= new List<Exception>()).Add(error); }
         }
+        // A callback may throw after cancelling its own operation. Surface it
+        // to the host only when every other due operation has also progressed.
+        if (errors is not null) throw new AggregateException("RPC deadline callbacks failed.", errors);
     }
 
     private sealed class NativeDeadline : IDisposable

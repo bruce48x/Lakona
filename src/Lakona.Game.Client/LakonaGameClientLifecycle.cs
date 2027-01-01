@@ -36,6 +36,7 @@ namespace Lakona.Game.Client
         private LakonaGameConnectionState _connectionState;
         private bool _apiReady;
         private Exception? _receiptFailure;
+        private Exception? _cleanupError;
         private readonly ILogger _connectionLogger;
         private readonly Queue<(LakonaGameConnectionStateChange Change, Action<LakonaGameConnectionStateChange> Observers)> _stateChanges = new Queue<(LakonaGameConnectionStateChange, Action<LakonaGameConnectionStateChange>)>();
         private bool _stateChangesDispatching;
@@ -159,7 +160,8 @@ namespace Lakona.Game.Client
                     if (_core.Snapshot.Phase != ClientSessionPhase.ConnectionFailed)
                         _core.MarkConnectionFailed(new ClientConnectionFailure(ClientConnectionFailureKind.ConnectFailed, ex.Message));
                 }
-                await DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
+                try { await DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
+                catch (Exception error) { _connectionLogger.LogError(error, "Failed to clean up initial connection."); }
                 throw;
             }
         }
@@ -258,7 +260,7 @@ namespace Lakona.Game.Client
                             _recovery = null;
                         }
                     }
-                    recovery?.StopDeadline();
+                    if (recovery is not null) Cleanup(recovery.StopDeadline);
                 }
                 catch (Exception failure)
                 {
@@ -384,12 +386,9 @@ namespace Lakona.Game.Client
                 // may still be waiting for its replay heartbeat or cleaning up the old source.
                 var cleanup = _scheduler.RunAsync(async () =>
                 {
-                    try
-                    {
-                        _lifetime.Cancel();
-                        await _core.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
-                    }
-                    finally { await source.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
+                    Cleanup(_lifetime.Cancel);
+                    await CleanupAsync(_core.DisposeAsync).ConfigureAwait(_scheduler.IsSingleThreaded);
+                    await CleanupAsync(source.DisposeAsync).ConfigureAwait(_scheduler.IsSingleThreaded);
                 });
                 _recoveryTask = _recoveryTask is null ? cleanup : Task.WhenAll(_recoveryTask, cleanup);
             }
@@ -476,7 +475,7 @@ namespace Lakona.Game.Client
             }
             finally
             {
-                recovery.StopDeadline();
+                Cleanup(recovery.StopDeadline);
                 try { await recovery.DeadlineTask.ConfigureAwait(_scheduler.IsSingleThreaded); }
                 finally
                 {
@@ -582,8 +581,8 @@ namespace Lakona.Game.Client
                 _apiReady = false;
                 SetConnectionState(LakonaGameConnectionState.Disconnected);
             }
-            recovery.StopDeadline();
-            recovery.Cancel();
+            Cleanup(recovery.StopDeadline);
+            Cleanup(recovery.Cancel);
             Disconnected?.Invoke(reason);
         }
 
@@ -591,8 +590,8 @@ namespace Lakona.Game.Client
         {
             try
             {
-                await _core.StopHeartbeatAsync(source).ConfigureAwait(_scheduler.IsSingleThreaded);
-                await source.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
+                try { await _core.StopHeartbeatAsync(source).ConfigureAwait(_scheduler.IsSingleThreaded); }
+                finally { await source.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
             }
             catch (Exception error) { _connectionLogger.LogError(error, "Failed game connection cleanup failed."); }
         }
@@ -651,39 +650,50 @@ namespace Lakona.Game.Client
 
         private async Task CompleteDisposalAsync(TaskCompletionSource<bool> completion)
         {
-            try
+            Cleanup(_lifetime.Cancel);
+            Task? recovery;
+            lock (_stateGate) recovery = _recoveryTask;
+            if (recovery is not null)
             {
-                _lifetime.Cancel();
-                Task? recovery;
-                lock (_stateGate) recovery = _recoveryTask;
-                try
-                {
-                    if (recovery is not null) await recovery.ConfigureAwait(_scheduler.IsSingleThreaded);
-                }
-                finally
-                {
-                    // Also joins an initial connection that is still creating or handshaking.
-                    await _connectionGate.WaitAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
-                    try
-                    {
-                        try { await _core.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
-                        finally
-                        {
-                            if (_rpcClient is not null) await _rpcClient.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
-                        }
-                    }
-                    finally
-                    {
-                        _connectionGate.Dispose();
-                        _lifetime.Dispose();
-                    }
-                }
-                completion.TrySetResult(true);
+                try { await recovery.ConfigureAwait(_scheduler.IsSingleThreaded); }
+                catch (Exception error) { RecordCleanupError(error); }
             }
-            catch (Exception exception)
+
+            // Join an initial connection that is still creating or handshaking.
+            try { await _connectionGate.WaitAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
+            catch (Exception error) { RecordCleanupError(error); }
+            await CleanupAsync(_core.DisposeAsync).ConfigureAwait(_scheduler.IsSingleThreaded);
+            if (_rpcClient is not null)
+                await CleanupAsync(_rpcClient.DisposeAsync).ConfigureAwait(_scheduler.IsSingleThreaded);
+            Cleanup(_connectionGate.Dispose);
+            Cleanup(_lifetime.Dispose);
+            Exception? failure;
+            lock (_stateGate) failure = _cleanupError;
+            if (failure is null) completion.TrySetResult(true);
+            else completion.TrySetException(failure);
+        }
+
+        // Callback failures belong to the shared disposal result. They cannot
+        // veto an already published outcome or skip a subsequent join.
+        private void RecordCleanupError(Exception error)
+        {
+            lock (_stateGate)
             {
-                completion.TrySetException(exception);
+                if (_cleanupError is null) _cleanupError = error;
+                else if (!ReferenceEquals(_cleanupError, error)) _cleanupError = new AggregateException(_cleanupError, error);
             }
+        }
+
+        private void Cleanup(Action action)
+        {
+            try { action(); }
+            catch (Exception error) { RecordCleanupError(error); }
+        }
+
+        private async ValueTask CleanupAsync(Func<ValueTask> action)
+        {
+            try { await action().ConfigureAwait(_scheduler.IsSingleThreaded); }
+            catch (Exception error) { RecordCleanupError(error); }
         }
 
         // Called under _stateGate; application observers never run under this lock.

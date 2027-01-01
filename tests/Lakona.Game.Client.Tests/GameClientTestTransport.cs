@@ -35,6 +35,7 @@ internal sealed class GameClientTestTransport : ITransport, IRpcScheduledTranspo
     public TaskCompletionSource? HeartbeatRelease { get; init; }
     public TaskCompletionSource? DisposeRelease { get; init; }
     public Exception? ConnectError { get; init; }
+    public Exception? ConnectCancellationError { get; init; }
     public Exception? DisposeError { get; init; }
     public bool IgnoreConnectCancellation { get; init; }
     public bool SuppressHeartbeatReplies { get; set; }
@@ -58,7 +59,11 @@ internal sealed class GameClientTestTransport : ITransport, IRpcScheduledTranspo
 
     public async ValueTask ConnectAsync(CancellationToken ct = default)
     {
-        using var canceled = ct.Register(() => ConnectCanceled.TrySetResult());
+        using var canceled = ct.Register(() =>
+        {
+            ConnectCanceled.TrySetResult();
+            if (ConnectCancellationError is not null) throw ConnectCancellationError;
+        });
         ConnectEntered.TrySetResult();
         if (ConnectRelease is not null)
             await (IgnoreConnectCancellation ? ConnectRelease.Task : ConnectRelease.Task.WaitAsync(ct));

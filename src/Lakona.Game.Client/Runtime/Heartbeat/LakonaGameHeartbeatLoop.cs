@@ -125,19 +125,16 @@ namespace Lakona.Game.Client
                 return;
             }
 
-            cts.Cancel();
-            if (loopTask is not null)
+            try { cts.Cancel(); }
+            finally
             {
-                try
+                if (loopTask is not null)
                 {
-                    await loopTask.ConfigureAwait(_scheduler.IsSingleThreaded);
+                    try { await loopTask.ConfigureAwait(_scheduler.IsSingleThreaded); }
+                    catch { }
                 }
-                catch
-                {
-                }
+                cts.Dispose();
             }
-
-            cts.Dispose();
         }
 
         private async Task RunAsync(CancellationToken cancellationToken)

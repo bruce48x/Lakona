@@ -140,7 +140,10 @@ continuation to preserve ordered entry.
 
 The player ticks monotonic deadlines independently of game time scaling.
 A suspended player cannot execute callbacks until it resumes. The first
-tick then processes elapsed deadlines. `RpcClientOptions.ConnectTimeout`
+tick then processes elapsed deadlines. If a cancellation callback throws,
+the same tick continues processing due deadlines on the owning loop,
+then reports the callback failures as an `AggregateException` to the host.
+`RpcClientOptions.ConnectTimeout`
 defaults to eight seconds for this host and infinite elsewhere. It applies to
 transport startup. Expiry cancels the transport and reports `TimeoutException`;
 caller cancellation remains cancellation. Transports must honor cancellation.

@@ -782,6 +782,11 @@ I/O. It reports this result without waiting for transport cleanup to finish.
 Cleanup remains owned by the client and `DisposeAsync` joins it; custom
 transports must honor the cancellation and cleanup contract.
 
+A throwing cancellation callback cannot skip the remaining cleanup or suppress
+the terminal recovery event. All callers of `DisposeAsync` observe the same
+result after cleanup, including cancellation errors and any later disposal
+failure. Explicit disposal alone never publishes a recovery failure.
+
 Publishing the recovered connection ends its deadline immediately, even while
 the old connection is still being cleaned up. A late reply or session notice
 cannot publish an expired candidate or revive its session. Disposal cancels
