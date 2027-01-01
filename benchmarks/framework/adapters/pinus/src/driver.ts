@@ -200,7 +200,7 @@ export function request(
         ? new DrainCanceledError("Pinus drain deadline reached.")
         : new TimeoutError("Pinus request timed out."));
     });
-    const timer = setTimeout(expire, Math.max(0, Number(deadline - now) / 1_000_000));
+    const timer = setTimeout(expire, Math.max(0, Math.ceil(Number(deadline - now) / 1_000_000)));
     const finish = (action: () => void) => {
       if (settled) {
         return false;
@@ -216,11 +216,17 @@ export function request(
       return;
     }
     client.once("disconnect", onDisconnect);
-    client.request(route, message, response => {
-      if (!finish(() => accept(response)) && !expiredAtDrain) {
-        onLateResponse();
-      }
-    });
+    try {
+      client.request(route, message, response => {
+        if (!settled && process.hrtime.bigint() >= deadline) {
+          expire();
+        } else if (!finish(() => accept(response)) && !expiredAtDrain) {
+          onLateResponse();
+        }
+      });
+    } catch (error) {
+      finish(() => reject(error));
+    }
   });
 }
 

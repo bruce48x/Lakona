@@ -199,13 +199,18 @@ internal static class DriverProgram
         using var timeout = new CancellationTokenSource();
         var remaining = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), deadline);
         if (remaining <= TimeSpan.Zero) timeout.Cancel();
-        else timeout.CancelAfter(remaining);
+        else timeout.CancelAfter(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)));
         try
         {
             timeout.Token.ThrowIfCancellationRequested();
-            return await call(request, timeout.Token);
+            var response = await call(request, timeout.Token);
+            // Timer delivery and a cooperative transport are both best effort.
+            if (Stopwatch.GetTimestamp() >= deadline || timeout.IsCancellationRequested)
+                throw new OperationCanceledException(timeout.Token);
+            return response;
         }
-        catch (OperationCanceledException ex) when (timeout.IsCancellationRequested)
+        catch (Exception ex) when ((ex is OperationCanceledException && timeout.IsCancellationRequested)
+                                   || (ex is OperationCanceledException or RpcException && Stopwatch.GetTimestamp() >= deadline))
         {
             if (canceledAtDrain) throw new DrainCanceledException(ex);
             throw new TimeoutException("Lakona request timed out.", ex);

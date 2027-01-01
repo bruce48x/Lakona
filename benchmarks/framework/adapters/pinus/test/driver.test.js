@@ -89,6 +89,17 @@ const command = (requestTimeoutMilliseconds, drainTimeoutMilliseconds) => ({
 });
 
 for (const drain of [true, false]) {
+  test(`callback at the ${drain ? "drain" : "request"} deadline cannot beat a queued timer`, async t => {
+    let now = 0n;
+    t.mock.method(process.hrtime, "bigint", () => now);
+    const client = new FakeClient();
+    const pending = request(client, {}, 50, undefined, undefined, drain ? 20_000_000n : 80_000_000n);
+    now = drain ? 20_000_000n : 50_000_000n;
+    client.respond({ ok: true });
+    await assert.rejects(pending, error => error.constructor.name === (drain ? "DrainCanceledError" : "TimeoutError"));
+    assert.equal(client.listenerCount("disconnect"), 0);
+  });
+
   test(`outstanding calls use the earlier ${drain ? "drain" : "request"} deadline`, { timeout: 5000 }, async () => {
     const clients = [new FakeClient(), new FakeClient()];
     const result = await measureClients(clients, command(drain ? 10000 : 50, drain ? 50 : 10000));

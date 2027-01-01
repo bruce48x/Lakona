@@ -7,6 +7,25 @@ namespace FrameworkBenchmark.Lakona.Tests;
 public sealed class DrainTests
 {
     [Theory]
+    [InlineData(10000, 40, true)]
+    [InlineData(40, 10000, false)]
+    public async Task CorrectReplyCannotWinAfterTheDeadline(int requestTimeout, int drainTimeout, bool drain)
+    {
+        async ValueTask<EchoResponse> IgnoreCancellation(EchoRequest request, CancellationToken token)
+        {
+            await Task.Delay(220, TestContext.Current.CancellationToken);
+            return new EchoResponse { RequestId = request.RequestId, Payload = request.Payload, TerminalNode = "frontdoor-1" };
+        }
+
+        var result = await DriverProgram.MeasureAsync(Command(requestTimeout, drainTimeout), [IgnoreCancellation]);
+        Assert.Equal(1, result.Outcomes.Started);
+        Assert.Equal(drain ? 1 : 0, result.Outcomes.CanceledAtDrain);
+        Assert.Equal(drain ? 0 : 1, result.Outcomes.TimedOut);
+        Assert.Equal(0, result.Outcomes.Completed);
+        Assert.Equal(0, result.Histogram.TotalCount);
+    }
+
+    [Theory]
     [InlineData(10000, 50, true)]
     [InlineData(50, 10000, false)]
     public async Task OutstandingCallsObserveTheEarlierDeadline(int requestTimeout, int drainTimeout, bool drain)
