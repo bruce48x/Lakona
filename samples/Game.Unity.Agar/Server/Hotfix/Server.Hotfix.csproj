@@ -16,7 +16,7 @@
 
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-      <_Parameter1>BusinessLogic.Tests</_Parameter1>
+      <_Parameter1>Lakona.Samples.Agar.Tests</_Parameter1>
     </AssemblyAttribute>
   </ItemGroup>
 

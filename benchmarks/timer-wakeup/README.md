@@ -8,9 +8,9 @@ pwsh -NoProfile -File benchmarks/timer-wakeup/run.ps1
 
 The script extracts the real scheduler at `fc023e86`, renames only its class,
 and builds it alongside the current production scheduler. Both use the same
-current support types and runtime. The non-packable probe uses the existing
-`BusinessLogic.Tests` friend assembly to access internal scheduling APIs; it
-does not introduce a public benchmark API. Source snapshots, hashes, resolved
+current support types and runtime. Only the isolated Game.Server build grants
+`Lakona.Benchmarks.TimerWakeup` access to internal scheduling APIs.
+Source snapshots, hashes, resolved
 baseline commit, environment and raw samples are saved under
 `artifacts/perf-003/benchmark`. Use a fresh `-OutputDirectory` for each run.
 

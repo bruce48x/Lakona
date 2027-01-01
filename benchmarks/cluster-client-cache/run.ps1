@@ -21,12 +21,13 @@ try {
         Select-Object Path, Hash | ConvertTo-Json | Set-Content (Join-Path $output 'source-hashes.json')
     $artifacts = Join-Path $output 'build'
     dotnet build "$PSScriptRoot/ClusterClientCache.csproj" -c Release --artifacts-path $artifacts `
+        "-p:CustomAfterMicrosoftCommonTargets=$root/benchmarks/BenchmarkAccess.targets" -p:LakonaBenchmark=ClusterClientCache `
         "-p:ClientFactoryBaselineFile=$baselineFile" -p:UseSharedCompilation=false -p:NuGetAudit=false
     if ($LASTEXITCODE -ne 0) { throw 'Benchmark build failed.' }
     $previousTiering = $env:DOTNET_TieredCompilation
     try {
         $env:DOTNET_TieredCompilation = '0'
-        dotnet (Join-Path $artifacts 'bin/ClusterClientCache/release/BusinessLogic.Tests.dll') `
+        dotnet (Join-Path $artifacts 'bin/ClusterClientCache/release/Lakona.Benchmarks.ClusterClientCache.dll') `
             (Join-Path $output 'results.json') | Tee-Object (Join-Path $output 'run.log')
         if ($LASTEXITCODE -ne 0) { throw 'Benchmark failed.' }
     }

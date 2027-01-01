@@ -218,11 +218,11 @@ public sealed class PackageOwnershipRepositoryTests
         Assert.Equal(friends.Length, friends.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(
             [
-                "BusinessLogic.Tests",
                 "Lakona.Game.Cluster.Rpc.Tests",
                 "Lakona.Game.Cluster.Tests",
                 "Lakona.Game.Server.Hotfix.Tests",
                 "Lakona.Game.Server.Tests",
+                "Lakona.Samples.Agar.Tests",
                 // CLI integration tests exercise the production management HTTP mapping.
                 "Lakona.Tool.Tests"
             ],
@@ -230,49 +230,53 @@ public sealed class PackageOwnershipRepositoryTests
     }
 
     [Fact]
-    public void Production_assemblies_do_not_grant_friend_access()
+    public void Each_product_friend_has_one_test_project_and_no_other_consumer()
     {
-        var repositoryRoot = RepositoryRoot.Find();
-        var sourceRoot = Path.Combine(repositoryRoot, "src");
-        var productionFriends = new List<string>();
+        var root = RepositoryRoot.Find();
+        var projects = new[] { "src", "tests", "samples", "benchmarks" }
+            .SelectMany(folder => SourceFiles(Path.Combine(root, folder), "*.csproj"))
+            .Select(path => (Path: Path.GetRelativePath(root, path).Replace('\\', '/'),
+                             Project: XDocument.Load(path)))
+            .ToArray();
+        var consumers = projects.ToLookup(
+            item => item.Project.Descendants("AssemblyName").LastOrDefault()?.Value.Trim()
+                ?? Path.GetFileNameWithoutExtension(item.Path),
+            StringComparer.OrdinalIgnoreCase);
 
-        foreach (var projectPath in Directory.EnumerateFiles(
-                     sourceRoot,
-                     "*.csproj",
-                     SearchOption.AllDirectories))
+        var grants = projects.Where(item => item.Path.StartsWith("src/", StringComparison.Ordinal))
+            .SelectMany(item => DeclaredFriends(item.Project))
+            .Concat(SourceFiles(Path.Combine(root, "src"), "AssemblyInfo.cs")
+                .SelectMany(path => DeclaredSourceFriends(File.ReadAllText(path))))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var violations = new List<string>();
+        foreach (var grant in grants)
         {
-            var owner = Path.GetFileNameWithoutExtension(projectPath);
-            var project = XDocument.Load(projectPath);
-            var targets = DeclaredFriends(project);
-
-            productionFriends.AddRange(targets
-                .Where(static target => IsProductionFriend(target))
-                .Select(target => $"{owner} -> {target}"));
+            var matches = consumers[grant].ToArray();
+            if (matches.Length != 1 || !matches[0].Path.Split('/').Contains("tests") ||
+                !grant.EndsWith(".Tests", StringComparison.Ordinal))
+            {
+                violations.Add($"{grant} -> [{string.Join(", ", matches.Select(match => match.Path))}]");
+            }
         }
 
-        foreach (var assemblyInfoPath in Directory.EnumerateFiles(
-                     sourceRoot,
-                     "AssemblyInfo.cs",
-                     SearchOption.AllDirectories))
-        {
-            var owner = Directory.GetParent(Path.GetDirectoryName(assemblyInfoPath)!)!.Name;
-            var assemblyInfo = File.ReadAllText(assemblyInfoPath);
-            productionFriends.AddRange(
-                Regex.Matches(
-                        assemblyInfo,
-                        """InternalsVisibleTo\("([^"]+)"\)""",
-                        RegexOptions.CultureInvariant)
-                    .Select(static match => match.Groups[1].Value)
-                    .Where(static target => IsProductionFriend(target))
-                    .Select(target => $"{owner} -> {target}"));
-        }
-
-        Assert.Empty(productionFriends);
+        Assert.Empty(violations);
     }
 
-    private static bool IsProductionFriend(string? assemblyName)
+    private static IEnumerable<string> SourceFiles(string directory, string pattern)
     {
-        return !string.IsNullOrWhiteSpace(assemblyName) &&
-               !assemblyName.EndsWith(".Tests", StringComparison.Ordinal);
+        foreach (var file in Directory.EnumerateFiles(directory, pattern))
+            yield return file;
+        foreach (var child in Directory.EnumerateDirectories(directory))
+        {
+            if (Path.GetFileName(child) is "bin" or "obj" or "Library" or "Temp" or "node_modules" or "artifacts" or ".tmp" or ".godot")
+                continue;
+            foreach (var file in SourceFiles(child, pattern))
+                yield return file;
+        }
     }
+
+    private static IEnumerable<string> DeclaredSourceFriends(string source) =>
+        Regex.Matches(source, """\bInternalsVisibleTo(?:Attribute)?\s*\(\s*"([^",]+)""",
+                RegexOptions.CultureInvariant)
+            .Select(static match => match.Groups[1].Value.Trim());
 }

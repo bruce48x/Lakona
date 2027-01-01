@@ -16,7 +16,11 @@ import zipfile
 from run_plan import case_name, clean, measurement, plan
 
 ROOT = Path(__file__).resolve().parents[2]
-HARNESS = ("Program.cs", "WireTrace.cs", "IdleProbe.cs", "RpcReliability.csproj", "run.py", "run_plan.py", "report.py", "udp_relay.py", "README.md")
+HARNESS = {name: Path(__file__).with_name(name) for name in
+           ("Program.cs", "WireTrace.cs", "IdleProbe.cs", "RpcReliability.csproj",
+            "run.py", "run_plan.py", "report.py", "udp_relay.py", "README.md")}
+HARNESS["BenchmarkAccess.targets"] = ROOT / "benchmarks/BenchmarkAccess.targets"
+EXECUTABLE = "Lakona.Benchmarks.RpcReliability.dll"
 BINARY = Path("benchmarks/rpc-reliability/bin/Release/net10.0")
 PACKAGES = ["Core", "Analyzers", "Client", "Server", "Transport.Kcp", "Transport.Tcp", "Serializer.MemoryPack"]
 
@@ -68,9 +72,11 @@ def prepare(output, revision):
     for version in ("baseline", "current"):
         harness = output / version / "benchmarks" / "rpc-reliability"
         harness.mkdir(parents=True, exist_ok=True)
-        for name in HARNESS:
-            shutil.copy2(ROOT / "benchmarks/rpc-reliability" / name, harness / name)
-        command = ["dotnet", "build", str(harness / "RpcReliability.csproj"), "-c", "Release", "--verbosity", "quiet", "-p:NuGetAudit=false"]
+        for name, source in HARNESS.items():
+            shutil.copy2(source, harness / name)
+        command = ["dotnet", "build", str(harness / "RpcReliability.csproj"), "-c", "Release",
+                   "--verbosity", "quiet", "-p:NuGetAudit=false", "-p:LakonaBenchmark=RpcReliability",
+                   f"-p:CustomAfterMicrosoftCommonTargets={harness / 'BenchmarkAccess.targets'}"]
         with (output / f"build-{version}.log").open("w") as log:
             subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
         print(f"BUILT {version}", flush=True)
@@ -85,7 +91,7 @@ def run_inputs(output, revision, policy):
         if not path.is_file() or fingerprint(path) != expected:
             raise ValueError(f"Snapshot mismatch: {path}")
 
-    harness = {name: fingerprint(Path(__file__).with_name(name)) for name in HARNESS}
+    harness = {name: fingerprint(source) for name, source in HARNESS.items()}
     sources = {}
     binaries = {}
     for version in ("baseline", "current"):
@@ -103,7 +109,7 @@ def run_inputs(output, revision, policy):
         for name, value in harness.items():
             verify(output / version / "benchmarks/rpc-reliability" / name, value)
         folder = output / version / BINARY
-        if not (folder / "Lakona.Rpc.Tests.dll").is_file():
+        if not (folder / EXECUTABLE).is_file():
             raise ValueError(f"Missing {version} executable")
         binaries[version] = {file.relative_to(folder).as_posix(): fingerprint(file)
                              for file in folder.rglob("*") if file.is_file()}
@@ -214,7 +220,7 @@ def run_case(output, version, transport, size, concurrency, repeat, mode, second
     failure_file = output / f"{name}.failure.json"
     if result_file.exists() or failure_file.exists():
         raise FileExistsError(name)
-    dll = (binary_root or output) / version / BINARY / "Lakona.Rpc.Tests.dll"
+    dll = (binary_root or output) / version / BINARY / EXECUTABLE
     print(f"RUN {name}", flush=True)
     server = Child(dll, ["server", transport, size], output / f"{name}-server.log")
     client = None

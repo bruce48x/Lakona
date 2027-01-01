@@ -5,8 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
-    <!-- Exercise the real dispatcher through its existing test friend boundary. -->
-    <AssemblyName>Lakona.Rpc.Tests</AssemblyName>
+    <AssemblyName>Lakona.Benchmarks.RpcReliability</AssemblyName>
     <LakonaSourceRoot Condition="'$(LakonaSourceRoot)' == ''">$(MSBuildThisFileDirectory)../..</LakonaSourceRoot>
     <DefineConstants Condition="Exists('$(LakonaSourceRoot)/src/Lakona.Rpc.Transport.Kcp/KcpTransportOptions.cs')">$(DefineConstants);KCP_OPTIONS</DefineConstants>
   </PropertyGroup>

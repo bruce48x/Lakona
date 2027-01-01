@@ -8,6 +8,8 @@ pwsh -NoProfile -File benchmarks/session-population/run.ps1 -OutputDirectory art
 
 The probe compiles the actual registry and telemetry classes from pinned commit
 `99ea5f2d`, renaming their types only, beside the current runtime assembly.
+Only the isolated Game.Server build grants the non-packable
+`Lakona.Benchmarks.SessionPopulation` probe access to internals.
 The script preserves source snapshots, hashes and the resolved baseline commit.
 It builds Release, disables tiered compilation only for the probe process, and
 records runtime/OS/GC metadata. Repeat in three fresh processes, without other

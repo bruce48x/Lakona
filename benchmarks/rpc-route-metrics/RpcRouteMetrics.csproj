@@ -3,7 +3,8 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>Lakona.Rpc.Tests</AssemblyName>
+    <AssemblyName>Lakona.Benchmarks.RpcRouteMetrics</AssemblyName>
+    <IsPackable>false</IsPackable>
     <DefineConstants Condition="'$(UseBaseline)' == 'true'">$(DefineConstants);OPS_BASELINE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>

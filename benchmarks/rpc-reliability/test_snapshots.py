@@ -67,6 +67,16 @@ class SnapshotTests(unittest.TestCase):
 
             with patch.object(subprocess, "run", without_build):
                 run.prepare(output, "HEAD")
+            expected_access = (run.ROOT / "benchmarks/BenchmarkAccess.targets").read_bytes()
+            for version in ("baseline", "current"):
+                access = output / version / "benchmarks/rpc-reliability/BenchmarkAccess.targets"
+                self.assertEqual(expected_access, access.read_bytes())
+                binary = output / version / run.BINARY
+                binary.mkdir(parents=True)
+                (binary / "Lakona.Benchmarks.RpcReliability.dll").write_bytes(b"test")
+            access.write_bytes(expected_access + b" ")
+            with self.assertRaisesRegex(ValueError, "Snapshot mismatch: .*BenchmarkAccess.targets"):
+                run.run_inputs(output, "HEAD", {})
             hashes = json.loads((output / "current-sha256.json").read_text())
             for name in ("src/RpcDiagnosticLogger.cs", "src/RpcPayloadLogging.cs", "Directory.Build.props"):
                 baseline = run.git("show", "HEAD:" + name)

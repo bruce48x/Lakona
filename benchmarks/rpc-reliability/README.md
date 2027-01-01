@@ -30,8 +30,9 @@ in summary.json for whole-plan coverage. Historical results without run
 identity can still be inspected but cannot establish an A/B change.
 
 Each case launches separate client and server processes over IPv4 loopback.
-The harness reuses the existing `Lakona.Rpc.Tests` friend boundary to construct
-the real session and typed response writer. It uses ordinary RPC client calls,
+Both isolated Rpc.Server builds grant `Lakona.Benchmarks.RpcReliability` access
+to the real session and typed response writer. The runner snapshots and hashes
+the access rules with the harness. It uses ordinary RPC client calls,
 MemoryPack, default TCP/KCP settings, and disabled keepalive. Every response is
 validated; failures are recorded separately and the remaining matrix continues.
 The runner exits unsuccessfully if any case failed. Small-case result waits are

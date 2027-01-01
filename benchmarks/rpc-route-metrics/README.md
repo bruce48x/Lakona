@@ -3,8 +3,8 @@
 This probe compares OPS-002 with the pre-fix `ec121102` runtime. It measures a
 registered route, first as the four metric recordings (including the candidate's
 descriptor lookup), then as real 32-byte request/response exchanges through
-`RpcSession` and Loopback. It uses the existing RPC test friend assembly identity;
-no production visibility or benchmark-only runtime API is added.
+`RpcSession` and Loopback. Only the isolated Rpc.Server builds grant the
+non-packable `Lakona.Benchmarks.RpcRouteMetrics` probe access to internals.
 
 ```powershell
 pwsh -NoProfile -File benchmarks/rpc-route-metrics/run.ps1 -VerifyOnly

@@ -26,7 +26,11 @@ blog/        Hugo article sources
 - Grant internal access only to a test assembly that exercises an internal
   member of the provider. When removing or moving its last use, rebuild the
   consumer in Debug and Release without that grant, run the affected tests
-  and check the provider's assembly metadata.
+  and check the provider's assembly metadata. Each test assembly name must
+  belong to one project. A benchmark that needs internal APIs uses its own
+  name and imports `benchmarks/BenchmarkAccess.targets` only in isolated
+  builds. Its runner selects one probe and provider, leaving ordinary
+  assemblies and packages free of benchmark grants.
 - Transport packages own transport behavior without leaking transport-specific
   assumptions into core RPC code. Serializer packages do not own transport,
   session, or dispatch behavior.

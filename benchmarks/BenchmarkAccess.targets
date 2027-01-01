@@ -1,0 +1,14 @@
+<Project>
+  <!-- Imported only by a runner whose sources or build outputs are isolated. -->
+  <PropertyGroup Condition="
+      ('$(MSBuildProjectName)' == 'Lakona.Game.Server' And
+       ('$(LakonaBenchmark)' == 'ClusterClientCache' Or '$(LakonaBenchmark)' == 'SessionPopulation' Or '$(LakonaBenchmark)' == 'TimerWakeup'))
+      Or ('$(MSBuildProjectName)' == 'Lakona.Rpc.Server' And
+          ('$(LakonaBenchmark)' == 'RpcRouteMetrics' Or '$(LakonaBenchmark)' == 'RpcReliability'))">
+    <_LakonaProbeAccess>true</_LakonaProbeAccess>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_LakonaProbeAccess)' == 'true'">
+    <InternalsVisibleTo Include="Lakona.Benchmarks.$(LakonaBenchmark)" />
+  </ItemGroup>
+</Project>

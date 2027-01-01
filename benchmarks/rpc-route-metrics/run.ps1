@@ -36,8 +36,9 @@ $workload = Join-Path $output 'workload'
 New-Item -ItemType Directory -Path $workload -Force | Out-Null
 Write-Host "Route metrics output: $output"
 $hashes = [ordered]@{}
-foreach ($file in 'Program.cs', 'RpcRouteMetrics.csproj') {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $workload
+foreach ($file in 'Program.cs', 'RpcRouteMetrics.csproj', 'BenchmarkAccess.targets') {
+    $source = if ($file -eq 'BenchmarkAccess.targets') { Split-Path $PSScriptRoot } else { $PSScriptRoot }
+    Copy-Item -LiteralPath (Join-Path $source $file) -Destination $workload
     $hashes[$file] = (Get-FileHash -LiteralPath (Join-Path $workload $file)).Hash
 }
 
@@ -78,6 +79,7 @@ foreach ($variant in $commits.Keys) {
         $manifest.sdk = $sdk
         $baselineBuild = $variant -eq 'baseline'
         dotnet build (Join-Path $project 'RpcRouteMetrics.csproj') -c Release -m:1 --artifacts-path (Join-Path $snapshot 'build') `
+            "-p:CustomAfterMicrosoftCommonTargets=$project/BenchmarkAccess.targets" -p:LakonaBenchmark=RpcRouteMetrics `
             -p:UseSharedCompilation=false -p:NuGetAudit=false "-p:UseBaseline=$baselineBuild"
         if ($LASTEXITCODE -ne 0) { throw "$variant build failed at $commit." }
     }
@@ -93,7 +95,7 @@ try {
         $order = if ($pair % 2 -eq 0) { @('baseline', 'candidate') } else { @('candidate', 'baseline') }
         foreach ($variant in $order) {
             $result = Join-Path $output "$variant-$pair.json"
-            $binary = Join-Path $output "$variant/build/bin/RpcRouteMetrics/release/Lakona.Rpc.Tests.dll"
+            $binary = Join-Path $output "$variant/build/bin/RpcRouteMetrics/release/Lakona.Benchmarks.RpcRouteMetrics.dll"
             dotnet $binary $result $mode $variant | Tee-Object -FilePath (Join-Path $output "$variant-$pair.log")
             if ($LASTEXITCODE -ne 0) { throw "$variant benchmark failed." }
             $samples = @(Get-Content -LiteralPath $result -Raw | ConvertFrom-Json)

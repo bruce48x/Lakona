@@ -8,8 +8,9 @@ pwsh -NoProfile -File benchmarks/cluster-client-cache/run.ps1
 
 The script extracts `ClusterClientFactory` from commit `4e0f0a68`, renames only
 the class, and compiles it alongside the current factory and shared supporting
-runtime. The standalone, non-packable probe uses the existing `BusinessLogic.Tests`
-friend assembly. Baseline commit, source snapshots/hashes, environment and raw
+runtime. Only the isolated Game.Server build grants the non-packable
+`Lakona.Benchmarks.ClusterClientCache` probe access to internals.
+Baseline commit, source snapshots/hashes, environment and raw
 results are saved under `artifacts/perf-004/benchmark`. Supply a separate
 `-OutputDirectory` for independent runs.
 
