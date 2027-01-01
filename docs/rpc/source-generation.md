@@ -26,6 +26,18 @@ namespaces and nested types once per selected assembly. Public service and notif
 interfaces nested in public non-generic classes are supported. Nesting does not
 create a separate service-id scope: distinct services must still use unique ids.
 
+Declare public non-generic service and notification interfaces with directly
+declared, numbered, public instance methods. Empty marker interfaces may be
+inherited. Bases with members, properties, generic methods, static methods,
+by-reference parameters and ref-like payloads cannot define portable routes.
+Move inherited operations onto the contract with explicit IDs after reviewing
+which methods should be public. C# supports overloads with distinct IDs. Web
+clients require distinct method names. The C# generator checks reserved types
+and output filename collisions before emitting files. Use distinct interface
+names even across namespaces when they would produce the same generated type.
+Method and parameter keywords are escaped. When the request is named `ct`,
+the extra cancellation parameter uses `cancellationToken`.
+
 Generated type references preserve Roslyn's fully qualified representation,
 including qualification inside generic arguments. Built-in type keywords such as
 `string` and `int` remain valid C# keywords rather than receiving a `global::`

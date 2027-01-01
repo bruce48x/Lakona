@@ -27,6 +27,10 @@ public sealed class WebClientGenerator : ISourceGenerator
         {
             LakonaRpcSourceGenerator.EmitWeb(context, ServerAppRpcContracts.DirectProjects(options));
         }
+        catch (RpcDeclarationException error)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(InvalidContract, error.LocationIn(context.Compilation), error.Message));
+        }
         catch (InvalidOperationException error)
         {
             context.ReportDiagnostic(Diagnostic.Create(InvalidContract, Location.None, error.Message));

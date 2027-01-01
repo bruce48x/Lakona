@@ -30,7 +30,11 @@ namespace Lakona.Game.Server.Hotfix.Generators
                         contract, settings.GeneratedServerNamespace, settings.GeneratedServerNamespace))
                     .ToArray();
 
-                if (settings.GenerateStableRpcServices) GenerateRpcServices(output, services);
+                if (settings.GenerateStableRpcServices)
+                {
+                    if (services.Any(service => !ValidateRpcService(output, service))) return;
+                    GenerateRpcServices(output, services);
+                }
                 if (compilation.GetTypeByMetadataName("Lakona.Game.Server.Sessions.ClientNotificationTarget`1") is not null &&
                     compilation.GetTypeByMetadataName("Lakona.Game.Server.Sessions.GeneratedClientNotificationExtensions") is null)
                 {
@@ -42,28 +46,17 @@ namespace Lakona.Game.Server.Hotfix.Generators
 
         private static void GenerateRpcServices(SourceProductionContext context, HotfixRpcServiceInfo[] services)
         {
-            var supported = new List<HotfixRpcServiceInfo>();
+            if (services.Length == 0) return;
             foreach (var service in services)
             {
-                if (!ValidateRpcService(context, service))
-                {
-                    continue;
-                }
-
-                supported.Add(service);
                 context.AddSource(
                     CreateRpcServiceHintName(service.Contract),
                     SourceText.From(GenerateRpcServiceSource(service), Encoding.UTF8));
             }
 
-            if (supported.Count == 0)
-            {
-                return;
-            }
-
             context.AddSource(
                 "GeneratedHotfixServices.g.cs",
-                SourceText.From(GenerateRpcServiceExtensionSource(supported.ToArray()), Encoding.UTF8));
+                SourceText.From(GenerateRpcServiceExtensionSource(services), Encoding.UTF8));
         }
 
         private static void GenerateClientNotificationExtensions(
@@ -114,29 +107,31 @@ namespace Lakona.Game.Server.Hotfix.Generators
                     }
 
                     var payload = method.Parameters[0];
+                    var payloadName = Identifier(payload.Name);
+                    var target = payload.Name == "target" ? "notificationTarget" : "target";
                     builder.AppendLine();
                     builder.Append("    public static global::Lakona.Game.Server.Sessions.ClientNotificationStatus ")
-                        .Append(method.Name)
+                        .Append(Identifier(method.Name))
                         .Append("(this global::Lakona.Game.Server.Sessions.ClientNotificationTarget<")
                         .Append(callbackDisplay)
-                        .Append("> target, ")
+                        .Append("> ").Append(target).Append(", ")
                         .Append(payload.Type.ToDisplayString(RpcContractSymbols.TypeFormat))
                         .Append(' ')
-                        .Append(payload.Name)
+                        .Append(payloadName)
                         .AppendLine(")");
                     builder.AppendLine("    {");
                     if (RpcContractSymbols.RequiresValue(payload))
-                        builder.Append("        if (").Append(payload.Name)
+                        builder.Append("        if (").Append(payloadName)
                             .Append(" is null) throw new global::System.ArgumentNullException(nameof(")
-                            .Append(payload.Name).AppendLine("));");
-                    builder.Append("        return target.EnqueueGenerated(")
+                            .Append(payloadName).AppendLine("));");
+                    builder.Append("        return ").Append(target).Append(".EnqueueGenerated(")
                         .Append(serviceId)
                         .Append(", ")
                         .Append(methodId)
                         .Append(", \"")
                         .Append(method.Name)
                         .Append("\", ")
-                        .Append(payload.Name)
+                        .Append(payloadName)
                         .AppendLine(");");
                     builder.AppendLine("    }");
                 }
@@ -244,7 +239,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
 
         private static bool ValidateRpcService(SourceProductionContext context, HotfixRpcServiceInfo service)
         {
-            if (!IsSupportedRpcServiceContract(service))
+            if (!IsSupportedRpcServiceContract(service) || RpcContractSymbols.UnsupportedDeclaration(service.Contract) is not null)
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     HotfixGeneratorDiagnostics.UnsupportedServiceContract,
@@ -256,7 +251,8 @@ namespace Lakona.Game.Server.Hotfix.Generators
             var rpcServiceAttribute = service.Contract.GetAttributes()
                 .FirstOrDefault(attribute => RpcContractSymbols.Is(attribute, RpcServiceAttributeName));
             var callbackType = GetNamedTypeArgument(rpcServiceAttribute, "NotificationContract");
-            if (callbackType != null && callbackType.TypeKind != TypeKind.Interface)
+            if (callbackType != null && (RpcContractSymbols.UnsupportedDeclaration(callbackType) is not null ||
+                GetContractMethods(callbackType).Any(method => !RpcContractSymbols.IsNotification(method))))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     HotfixGeneratorDiagnostics.UnsupportedNotificationContract,
@@ -286,10 +282,9 @@ namespace Lakona.Game.Server.Hotfix.Generators
                 RpcContractSymbols.Is(a, RpcMethodAttributeName));
             if (attribute?.ConstructorArguments.Length != 1 || attribute.ConstructorArguments[0].Value is not int id)
                 return HotfixGeneratorDiagnostics.RpcMethodAttributeRequired;
-            if (method.IsGenericMethod || method.IsStatic || method.Parameters.Length != 1 ||
-                method.Parameters[0].RefKind != RefKind.None)
+            if (!RpcContractSymbols.IsOrdinaryCall(method) || method.Parameters.Length != 1)
                 return HotfixGeneratorDiagnostics.RpcMethodRequiresSingleRequest;
-            if (method.ReturnsByRef || method.ReturnsByRefReadonly || !IsSupportedRpcReturnType(method.ReturnType))
+            if (!IsSupportedRpcReturnType(method.ReturnType))
                 return HotfixGeneratorDiagnostics.UnsupportedRpcMethodReturnType;
             methodId = id;
             return null;
@@ -437,6 +432,10 @@ namespace Lakona.Game.Server.Hotfix.Generators
             builder.AppendLine();
         }
 
+        private static string Identifier(string name) =>
+            Microsoft.CodeAnalysis.CSharp.SyntaxFacts.GetKeywordKind(name) == Microsoft.CodeAnalysis.CSharp.SyntaxKind.None
+                ? name : "@" + name;
+
         private static void AppendRpcProxyMethod(
             StringBuilder builder,
             string contractDisplay,
@@ -455,10 +454,17 @@ namespace Lakona.Game.Server.Hotfix.Generators
                 ? valueTask.TypeArguments[0].ToDisplayString(RpcContractSymbols.TypeFormat)
                 : null;
             var callType = callTypeDisplay + "<" + requestDisplay + ">";
+            // The proxy is internal. Named calls use the public contract's parameter.
+            var parameter = method.Parameters[0].Name switch
+            {
+                "lease" or "snapshot" or "sessions" or "currentSession" or "currentSessionItems" or "sessionKey" or
+                "_hotfixRuntime" or "_connectionId" or "_actors" or "_gameServer" => "__request",
+                var name => Identifier(name)
+            };
 
             builder.AppendLine();
-            builder.Append("    public async ").Append(returnDisplay).Append(' ').Append(method.Name).Append('(')
-                .Append(requestDisplay).Append(' ').Append(method.Parameters[0].Name).AppendLine(")");
+            builder.Append("    public async ").Append(returnDisplay).Append(' ').Append(Identifier(method.Name)).Append('(')
+                .Append(requestDisplay).Append(' ').Append(parameter).AppendLine(")");
             builder.AppendLine("    {");
             builder.AppendLine("        using var lease = _hotfixRuntime.AcquireCurrent();");
             builder.AppendLine("        var snapshot = lease.Snapshot;");
@@ -485,7 +491,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
             builder.AppendLine(">(");
             builder.Append("            ").Append(methodId).AppendLine(",");
             builder.Append("            new ").Append(callType).AppendLine("(");
-            builder.Append("                ").Append(method.Parameters[0].Name).AppendLine(",");
+            builder.Append("                ").Append(parameter).AppendLine(",");
             builder.AppendLine("                _connectionId,");
             builder.AppendLine("                currentSession,");
             builder.AppendLine("                currentSessionItems,");

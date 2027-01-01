@@ -80,21 +80,24 @@ public sealed partial class LakonaRpcSourceGenerator
 
         private static RpcServiceModel CreateService(INamedTypeSymbol type, AttributeData attribute, int serviceId)
         {
+            ValidateDeclaration(type);
             var methods = new List<RpcMethodModel>();
             foreach (var member in type.GetMembers().OfType<IMethodSymbol>().OrderBy(static method => method.Name, StringComparer.Ordinal))
             {
                 var methodAttribute = GetAttribute(member, "RpcMethodAttribute");
                 if (methodAttribute is null || !TryGetIntId(methodAttribute, out var methodId))
-                    continue;
+                    throw new RpcDeclarationException(member, "Declare a [RpcMethod] ID on each service method.");
+                if (!IsOrdinaryCall(member) || member.Parameters.Length != 1)
+                    throw new RpcDeclarationException(member, "RPC methods require a public non-generic instance method with one by-value payload.");
 
                 if (!IsValueTask(member.ReturnType, out var resultType, out var isVoid))
-                    throw new InvalidOperationException(
+                    throw new RpcDeclarationException(member,
                         $"Unsupported return type '{member.ReturnType.ToDisplayString()}' on {type.Name}.{member.Name}. RPC methods must return ValueTask or ValueTask<T>.");
 
                 methods.Add(new RpcMethodModel(
                     member.Name,
                     methodId,
-                    CreateParameters(member.Parameters),
+                    ReadParameters(member.Parameters),
                     isVoid ? null : TypeName(resultType!),
                     isVoid));
             }
@@ -126,23 +129,15 @@ public sealed partial class LakonaRpcSourceGenerator
 
         private static NotificationContractModel TryCreateNotificationContract(INamedTypeSymbol type)
         {
+            ValidateDeclaration(type);
             var methods = new List<RpcNotificationMethodModel>();
             foreach (var member in type.GetMembers().OfType<IMethodSymbol>().OrderBy(static method => method.Name, StringComparer.Ordinal))
             {
                 var notificationAttribute = GetAttribute(member, "RpcNotificationAttribute");
-                if (notificationAttribute is null || !TryGetIntId(notificationAttribute, out var methodId))
-                    continue;
+                if (!IsNotification(member) || notificationAttribute is null || !TryGetIntId(notificationAttribute, out var methodId))
+                    throw new RpcDeclarationException(member, "Declare [RpcNotification] on a public non-generic instance method returning void or ValueTask, with a by-value payload and an optional trailing CancellationToken.");
 
-                var returnsValueTask = false;
-                if (!member.ReturnsVoid)
-                {
-                    if (!IsValueTask(member.ReturnType, out var resultType, out var isVoid) || !isVoid || resultType is not null)
-                        throw new InvalidOperationException($"RPC notification method '{type.Name}.{member.Name}' must return void or ValueTask.");
-
-                    returnsValueTask = true;
-                }
-
-                methods.Add(new RpcNotificationMethodModel(member.Name, methodId, CreateNotificationParameters(member.Parameters), returnsValueTask));
+                methods.Add(new RpcNotificationMethodModel(member.Name, methodId, ReadParameters(member.Parameters), !member.ReturnsVoid));
             }
 
             ValidateMethodIds(methods, type.Name, "NotificationId", "[RpcNotification]");
@@ -152,23 +147,10 @@ public sealed partial class LakonaRpcSourceGenerator
             return new NotificationContractModel(type.Name, TypeName(type), methods);
         }
 
-        private static List<RpcParameterModel> CreateParameters(ImmutableArray<IParameterSymbol> parameters)
+        private static void ValidateDeclaration(INamedTypeSymbol type)
         {
-            if (parameters.Length != 1)
-                throw new InvalidOperationException("RPC methods and notifications must declare exactly one DTO payload parameter.");
-
-            return ReadParameters(parameters);
-        }
-
-        private static List<RpcParameterModel> CreateNotificationParameters(ImmutableArray<IParameterSymbol> parameters)
-        {
-            if (parameters.Length is < 1 or > 2)
-                throw new InvalidOperationException("RPC notifications must declare exactly one DTO payload parameter and may include a trailing CancellationToken.");
-
-            if (parameters.Length == 2 && !IsCancellationToken(parameters[1].Type))
-                throw new InvalidOperationException("RPC notifications may only use CancellationToken as their optional second parameter.");
-
-            return ReadParameters(parameters);
+            if (UnsupportedDeclaration(type) is { } invalid)
+                throw new RpcDeclarationException(invalid, "RPC contracts must be public non-generic interfaces declaring methods only, without base interfaces that contribute members.");
         }
 
         private static List<RpcParameterModel> ReadParameters(ImmutableArray<IParameterSymbol> parameters) =>
@@ -178,9 +160,6 @@ public sealed partial class LakonaRpcSourceGenerator
                 isCancellationToken: IsCancellationToken(parameter.Type),
                 requiresValue: RequiresValue(parameter)))
                 .ToList();
-
-        private static bool IsCancellationToken(ITypeSymbol type) =>
-            string.Equals(type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), "System.Threading.CancellationToken", StringComparison.Ordinal);
 
         private static bool IsValueTask(ITypeSymbol returnType, out ITypeSymbol? resultType, out bool isVoid)
         {

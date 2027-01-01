@@ -47,11 +47,16 @@ public sealed partial class LakonaRpcSourceGenerator : ISourceGenerator
             if (services.Count == 0)
                 return;
 
+            ValidateGeneratedNames(services, options);
             if (options.GenerateClient)
                 EmitClient(context, services, options);
 
             if (options.GenerateServer)
                 EmitServer(context, services, options.ServerNamespace);
+        }
+        catch (RpcDeclarationException error)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(GenerationFailed, error.LocationIn(context.Compilation), error.Message));
         }
         catch (Exception ex)
         {

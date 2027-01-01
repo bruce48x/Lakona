@@ -56,11 +56,11 @@ public sealed partial class LakonaRpcSourceGenerator
             {
                 if (method.IsVoid)
                 {
-                    writer.Line($"service.Register<{method.PayloadType}>({method.MethodId}, static (impl, arg, _) => impl.{method.Name}(arg), methodName: \"{method.Name}\");");
+                    writer.Line($"service.Register<{method.PayloadType}>({method.MethodId}, static (impl, arg, _) => impl.{Naming.EscapeIdentifier(method.Name)}(arg), methodName: \"{method.Name}\");");
                 }
                 else
                 {
-                    writer.Line($"service.Register<{method.PayloadType}, {method.ReturnTypeName}>({method.MethodId}, static (impl, arg, _) => impl.{method.Name}(arg), methodName: \"{method.Name}\");");
+                    writer.Line($"service.Register<{method.PayloadType}, {method.ReturnTypeName}>({method.MethodId}, static (impl, arg, _) => impl.{Naming.EscapeIdentifier(method.Name)}(arg), methodName: \"{method.Name}\");");
                 }
             }
             writer.CloseBlock();
@@ -100,9 +100,9 @@ public sealed partial class LakonaRpcSourceGenerator
                     ? $", cancellationToken: {method.Parameters[1].Name}"
                     : string.Empty;
                 if (method.ReturnsValueTask)
-                    writer.OpenBlock($"public ValueTask {method.Name}({Naming.GetParameterSignature(method.Parameters)})");
+                    writer.OpenBlock($"public ValueTask {Naming.EscapeIdentifier(method.Name)}({Naming.GetParameterSignature(method.Parameters)})");
                 else
-                    writer.OpenBlock($"public void {method.Name}({Naming.GetParameterSignature(method.Parameters)})");
+                    writer.OpenBlock($"public void {Naming.EscapeIdentifier(method.Name)}({Naming.GetParameterSignature(method.Parameters)})");
 
                 if (method.Parameters[0].RequiresValue)
                     writer.Line($"if ({method.PayloadValue} is null) throw new global::System.ArgumentNullException(nameof({method.PayloadValue}));");

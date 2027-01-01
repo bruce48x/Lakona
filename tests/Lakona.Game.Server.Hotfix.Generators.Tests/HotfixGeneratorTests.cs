@@ -2426,6 +2426,8 @@ public sealed class HotfixGeneratorTests
 
     [Theory]
     [InlineData("[RpcService(1)] public interface IMissingRpcMethod { ValueTask PingAsync(Request request); }", "LAKONA20007")]
+    [InlineData("public interface IBase { ValueTask Read(Request request); } [RpcService(1)] public interface IDerived : IBase { [RpcMethod(1)] ValueTask PingAsync(Request request); }", "LAKONA20006")]
+    [InlineData("[RpcService(1)] public interface IProperty { int Property { get; } }", "LAKONA20006")]
     [InlineData("[RpcService(1)] public interface ITwoParameters { [RpcMethod(1)] ValueTask PingAsync(Request request, Request other); }", "LAKONA20008")]
     [InlineData("[RpcService(1)] public interface IUnsupportedReturn { [RpcMethod(1)] Task PingAsync(Request request); }", "LAKONA20009")]
     [InlineData("[RpcService(1, NotificationContract = typeof(BadCallback))] public interface IBadCallbackService { [RpcMethod(1)] ValueTask PingAsync(Request request); } public sealed class BadCallback { }", "LAKONA20010")]

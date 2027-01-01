@@ -24,7 +24,7 @@ public sealed partial class LakonaRpcSourceGenerator
             foreach (var method in service.Methods)
             {
                 var returnType = method.IsVoid ? "RpcVoid" : method.ReturnTypeName!;
-                writer.Line($"private static readonly RpcMethod<{method.PayloadType}, {returnType}> {Naming.GetClientMethodFieldName(method.Name)} = new(ServiceId, {method.MethodId}, \"{service.FullName.Replace("global::", "")}\", \"{method.Name}\");");
+                writer.Line($"private static readonly RpcMethod<{method.PayloadType}, {returnType}> {Naming.GetClientMethodFieldName(method.MethodId)} = new(ServiceId, {method.MethodId}, \"{service.FullName.Replace("global::", "")}\", \"{method.Name}\");");
             }
 
             writer.Line();
@@ -36,31 +36,18 @@ public sealed partial class LakonaRpcSourceGenerator
             foreach (var method in service.Methods)
             {
                 var paramSig = Naming.GetParameterSignature(method.Parameters);
-                var sigWithCt = string.IsNullOrEmpty(paramSig)
-                    ? $"{method.Name}(CancellationToken ct)"
-                    : $"{method.Name}({paramSig}, CancellationToken ct)";
-                var fieldName = Naming.GetClientMethodFieldName(method.Name);
-
-                if (method.IsVoid)
-                {
-                    writer.OpenBlock($"public ValueTask {method.Name}({paramSig})");
-                    writer.Line($"return {method.Name}({method.PayloadValue}, CancellationToken.None);");
-                    writer.CloseBlock();
-                    writer.Line();
-                    writer.OpenBlock($"public ValueTask {sigWithCt}");
-                    writer.Line($"return RpcVoidTask.FromResult(_client.CallAsync({fieldName}, {method.PayloadValue}, ct));");
-                    writer.CloseBlock();
-                }
-                else
-                {
-                    writer.OpenBlock($"public ValueTask<{method.ReturnTypeName}> {method.Name}({paramSig})");
-                    writer.Line($"return {method.Name}({method.PayloadValue}, CancellationToken.None);");
-                    writer.CloseBlock();
-                    writer.Line();
-                    writer.OpenBlock($"public ValueTask<{method.ReturnTypeName}> {sigWithCt}");
-                    writer.Line($"return _client.CallAsync({fieldName}, {method.PayloadValue}, ct);");
-                    writer.CloseBlock();
-                }
+                var token = method.PayloadValue == "ct" ? "cancellationToken" : "ct";
+                var name = Naming.EscapeIdentifier(method.Name);
+                var result = method.IsVoid ? "ValueTask" : $"ValueTask<{method.ReturnTypeName}>";
+                var field = $"global::{generatedNamespace}.{Naming.GetClientTypeName(service.InterfaceName)}.{Naming.GetClientMethodFieldName(method.MethodId)}";
+                var call = $"this._client.CallAsync({field}, {method.PayloadValue}, {token})";
+                writer.OpenBlock($"public {result} {name}({paramSig})");
+                writer.Line($"return this.{name}({method.PayloadValue}, global::System.Threading.CancellationToken.None);");
+                writer.CloseBlock();
+                writer.Line();
+                writer.OpenBlock($"public {result} {name}({paramSig}, CancellationToken {token})");
+                writer.Line(method.IsVoid ? $"return global::Lakona.Rpc.Core.RpcVoidTask.FromResult({call});" : $"return {call};");
+                writer.CloseBlock();
 
                 writer.Line();
             }
@@ -89,24 +76,24 @@ public sealed partial class LakonaRpcSourceGenerator
             writer.Line($"private const int ServiceId = {service.ServiceId};");
 
             foreach (var method in service.NotificationMethods)
-                writer.Line($"private static readonly RpcNotificationMethod<{method.PayloadType}> {Naming.GetNotificationMethodFieldName(method.Name)} = new(ServiceId, {method.MethodId}, \"{service.NotificationContractFullName!.Replace("global::", "")}.{method.Name}\");");
+                writer.Line($"private static readonly RpcNotificationMethod<{method.PayloadType}> {Naming.GetNotificationMethodFieldName(method.MethodId)} = new(ServiceId, {method.MethodId}, \"{service.NotificationContractFullName!.Replace("global::", "")}.{method.Name}\");");
 
             writer.Line();
             writer.OpenBlock($"public static void Bind(IRpcClient client, {service.NotificationContractFullName} receiver)");
             foreach (var method in service.NotificationMethods)
             {
-                writer.OpenBlock($"client.RegisterNotificationHandler({Naming.GetNotificationMethodFieldName(method.Name)}, arg =>");
+                writer.OpenBlock($"client.RegisterNotificationHandler({Naming.GetNotificationMethodFieldName(method.MethodId)}, arg =>");
                 if (method.ReturnsValueTask)
                 {
                     writer.Line(method.AcceptsCancellationToken
-                        ? $"return receiver.{method.Name}(arg, global::System.Threading.CancellationToken.None);"
-                        : $"return receiver.{method.Name}(arg);");
+                        ? $"return receiver.{Naming.EscapeIdentifier(method.Name)}(arg, global::System.Threading.CancellationToken.None);"
+                        : $"return receiver.{Naming.EscapeIdentifier(method.Name)}(arg);");
                 }
                 else
                 {
                     writer.Line(method.AcceptsCancellationToken
-                        ? $"receiver.{method.Name}(arg, global::System.Threading.CancellationToken.None);"
-                        : $"receiver.{method.Name}(arg);");
+                        ? $"receiver.{Naming.EscapeIdentifier(method.Name)}(arg, global::System.Threading.CancellationToken.None);"
+                        : $"receiver.{Naming.EscapeIdentifier(method.Name)}(arg);");
                     writer.Line("return default;");
                 }
                 writer.CloseBlock(");");
@@ -140,11 +127,11 @@ public sealed partial class LakonaRpcSourceGenerator
             writer.OpenBlock("public RpcApi(IRpcClient client)");
             writer.Line("if (client is null) throw new ArgumentNullException(nameof(client));");
             foreach (var group in groups)
-                writer.Line($"{group.GroupName} = new {group.GroupName}RpcGroup(client);");
+                writer.Line($"this.{Naming.EscapeIdentifier(group.GroupName)} = new {group.GroupName}RpcGroup(client);");
             writer.CloseBlock();
             writer.Line();
             foreach (var group in groups)
-                writer.Line($"public {group.GroupName}RpcGroup {group.GroupName} {{ get; }}");
+                writer.Line($"public {group.GroupName}RpcGroup {Naming.EscapeIdentifier(group.GroupName)} {{ get; }}");
             writer.CloseBlock();
             writer.Line();
 
@@ -154,11 +141,11 @@ public sealed partial class LakonaRpcSourceGenerator
                 writer.OpenBlock($"public {group.GroupName}RpcGroup(IRpcClient client)");
                 writer.Line("if (client is null) throw new ArgumentNullException(nameof(client));");
                 foreach (var service in group.Services)
-                    writer.Line($"{service.ApiName} = new {Naming.GetClientTypeName(service.InterfaceName)}(client);");
+                    writer.Line($"this.{Naming.EscapeIdentifier(service.ApiName)} = new {Naming.GetClientTypeName(service.InterfaceName)}(client);");
                 writer.CloseBlock();
                 writer.Line();
                 foreach (var service in group.Services)
-                    writer.Line($"public {service.FullName} {service.ApiName} {{ get; }}");
+                    writer.Line($"public {service.FullName} {Naming.EscapeIdentifier(service.ApiName)} {{ get; }}");
                 writer.CloseBlock();
                 writer.Line();
             }
@@ -301,6 +288,9 @@ public sealed partial class LakonaRpcSourceGenerator
                 foreach (var service in notificationContracts)
                 {
                     var receiver = Naming.GetNotificationReceiverParamName(service.NotificationContractInterfaceName!);
+                    receiver = receiver is "receiver" or "bindings" or "callbackReceivers"
+                        ? "__callback" + service.ServiceId
+                        : Naming.EscapeIdentifier(receiver);
                     writer.OpenBlock($"if (receiver is {service.NotificationContractFullName} {receiver})");
                     writer.Line($"bindings.Add({receiver});");
                     writer.CloseBlock();
@@ -330,7 +320,7 @@ public sealed partial class LakonaRpcSourceGenerator
             foreach (var service in notificationContracts)
             {
                 var field = "_" + Naming.GetNotificationReceiverParamName(service.NotificationContractInterfaceName!);
-                var parameter = Naming.GetNotificationReceiverParamName(service.NotificationContractInterfaceName!);
+                var parameter = Naming.EscapeIdentifier(Naming.GetNotificationReceiverParamName(service.NotificationContractInterfaceName!));
                 writer.Line($"private {service.NotificationContractFullName}? {field};");
                 writer.OpenBlock($"public void Add({service.NotificationContractFullName} {parameter})");
                 writer.Line($"if ({parameter} is null) throw new ArgumentNullException(nameof({parameter}));");
@@ -362,9 +352,9 @@ public sealed partial class LakonaRpcSourceGenerator
                 {
                     writer.Line();
                     if (method.ReturnsValueTask)
-                        writer.OpenBlock($"public virtual ValueTask {method.Name}({Naming.GetParameterSignature(method.Parameters)})");
+                        writer.OpenBlock($"public virtual ValueTask {Naming.EscapeIdentifier(method.Name)}({Naming.GetParameterSignature(method.Parameters)})");
                     else
-                        writer.OpenBlock($"public virtual void {method.Name}({Naming.GetParameterSignature(method.Parameters)})");
+                        writer.OpenBlock($"public virtual void {Naming.EscapeIdentifier(method.Name)}({Naming.GetParameterSignature(method.Parameters)})");
                     if (method.ReturnsValueTask)
                         writer.Line("return default;");
                     writer.CloseBlock();

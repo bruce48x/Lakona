@@ -53,7 +53,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
         public static readonly DiagnosticDescriptor UnsupportedServiceContract = new DiagnosticDescriptor(
             "LAKONA20006",
             "Unsupported hotfix RPC service contract",
-            "Hotfix RPC service contract '{0}' must be an interface marked with [RpcService]",
+            "Hotfix RPC service contract '{0}' must be a public non-generic interface marked with [RpcService], declaring methods only and no inherited members",
             "Lakona.Game.Hotfix",
             DiagnosticSeverity.Error,
             isEnabledByDefault: true);

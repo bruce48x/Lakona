@@ -37,6 +37,14 @@ public sealed class WebClientGeneratorTests
         """;
 
     [Fact]
+    public void InheritedContractsDoNotPublishPartialWebClients()
+    {
+        var result = Generate(Contract.Replace("interface IChatService", "interface IChatService : System.IDisposable"));
+        Assert.Empty(result.GeneratedSources);
+        Assert.Contains("without base interfaces", Assert.Single(result.Diagnostics).GetMessage());
+    }
+
+    [Fact]
     public void WebRequestsRequireAValueAndPreserveNullableResultsNotificationsAndMembers()
     {
         var result = Generate(Contract.Replace("ValueTask<Message> SendAsync(Message message);", """

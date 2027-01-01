@@ -21,8 +21,8 @@ public sealed partial class LakonaRpcSourceGenerator
         public static string GetNotificationBinderTypeName(string notificationContractInterfaceName) => GetServiceTypeName(notificationContractInterfaceName) + "Binder";
         public static string GetClientExtensionTypeName(string interfaceName) => GetServiceTypeName(interfaceName) + "ClientExtensions";
         public static string GetClientFactoryMethodName(string interfaceName) => "Create" + GetServiceTypeName(interfaceName);
-        public static string GetClientMethodFieldName(string methodName) => ToCamelCase(methodName) + "RpcMethod";
-        public static string GetNotificationMethodFieldName(string methodName) => ToCamelCase(methodName) + "NotificationMethod";
+        public static string GetClientMethodFieldName(int id) => "__rpcMethod" + id;
+        public static string GetNotificationMethodFieldName(int id) => "__notificationMethod" + id;
         public static string GetNotificationReceiverParamName(string notificationContractInterfaceName) => ToCamelCase(GetServiceTypeName(notificationContractInterfaceName));
 
         public static string GetParameterSignature(IReadOnlyList<RpcParameterModel> parameters) =>

@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Lakona.Rpc.Analyzers;
 using static Lakona.Game.Server.Hotfix.Generators.HotfixManifestGenerator;
 
 namespace Lakona.Game.Server.Hotfix.Generators;
@@ -25,6 +26,11 @@ internal sealed class HotfixRpcImplementation(
         if (!requirements.ContainsKey(contract) && HotfixRpcServiceGenerator.HasRpcServiceAttribute(contract))
         {
             Error(service, $"'{contract}' is not declared by ServerApp. Check the ServerApp project reference and LakonaProjectRole=Shared in the contract project.");
+            return;
+        }
+        if (RpcContractSymbols.UnsupportedDeclaration(contract) is { } invalid)
+        {
+            Error(service, $"unsupported RPC declaration '{invalid}'. Declare a public non-generic interface with methods only and no inherited members.");
             return;
         }
         if (!provided.Add(contract)) Error(service, $"duplicate implementation of '{contract}'");
