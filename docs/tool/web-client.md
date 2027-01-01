@@ -34,6 +34,12 @@ directory on loopback. Keep secrets and server files outside that directory.
 The game connects to ws://127.0.0.1:20000/ws by default. Serve the files
 over HTTP so the browser can load ES modules.
 
+Leaving the page closes its client. When the browser restores a cached page
+with Back or Forward, the arena clears input and the previous world and shows
+the login form. The minimal connection example opens a fresh client instead.
+Neither page resumes a discarded login. Network recovery within a visible
+page still uses the active session.
+
 ## Keep a Web prototype alongside a native client
 
 Follow [Add a client](default-experience.md#add-a-client-to-an-existing-project)
@@ -331,7 +337,7 @@ same Web smoke test as the repository workflow.
 
 It builds local candidates unless given a verified candidate directory via
 `-FeedDir`, installs the Tool, generates a fresh Web project in an isolated
-package cache and runs both checks below. The server uses temporary loopback
+package cache and runs the checks below. The server uses temporary loopback
 ports. The test logs the workspace under `.tmp` for diagnosis.
 
 To repeat just one check against an existing starter, run it directly.
@@ -339,6 +345,8 @@ To repeat just one check against an existing starter, run it directly.
 - `node tests/Web/lifecycle.mjs <path-to-Client>` uses the JSON starter
   with scripted frames to check standalone RPC, codecs, keepalive, ordering,
   cancellation, deadlines, cursor storage, recovery and diagnostics.
+- `node tests/Web/page.mjs` exercises page transitions in the two templates
+  with controlled login and input completions.
 - `node tests/Web/arena.mjs <path-to-Client> [port]` requires the running Web starter
   and checks declarations, two real sockets, movement seen by a peer and
   recovery on a replacement connection.

@@ -43,18 +43,7 @@ internal static class AdditionalClientRenderer
                   return new LakonaGameClient({ url: "{{JsonEncodedText.Encode(endpoint.Url)}}" }, callbacks)
                 }
                 """);
-            builder.AddFile("Client/main.js", """
-                import { createClient } from "./lakona-connection.js"
-                const client = createClient()
-                const status = document.querySelector("#status")
-                window.addEventListener("pagehide", () => client.DisposeAsync(), { once: true })
-                try {
-                  await client.ConnectAsync()
-                  status.textContent = "Connected"
-                } catch (error) {
-                  status.textContent = error.message
-                }
-                """);
+            builder.AddFile("Client/main.js", WebClientRenderer.Read("minimal.js"));
             return;
         }
 

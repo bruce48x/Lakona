@@ -55,8 +55,23 @@ function OnWorldUpdated(world) {
   draw(world)
 }
 
+function resetPage() {
+  const previous = client
+  client = undefined
+  keys.clear()
+  tick = playerId = lastInput = undefined
+  sending = false
+  status.textContent = "Ready"
+  score.textContent = error.textContent = ""
+  form.hidden = false
+  form.querySelector("button").disabled = false
+  draw()
+  previous?.DisposeAsync().catch(console.warn)
+}
+
 form.onsubmit = async event => {
   event.preventDefault()
+  if (form.hidden || form.querySelector("button").disabled) return
   form.querySelector("button").disabled = true
   error.textContent = ""
   tick = playerId = lastInput = undefined
@@ -70,22 +85,27 @@ form.onsubmit = async event => {
         lastInput = undefined
       }
       if (state === "Disconnected") {
-        form.hidden = false
+        resetPage()
         error.textContent = reason?.message ?? state
       }
     }
-  }, { OnWorldUpdated })
+  }, { OnWorldUpdated(world) { if (client === current) OnWorldUpdated(world) } })
   try {
     await current.ConnectAsync()
+    if (client !== current) return
     const reply = await current.Api.Shared.Game.LoginAsync({ PlayerName: form.querySelector("input").value })
+    if (client !== current) return
     if (!reply.Success) throw new Error(reply.Error)
     playerId = reply.PlayerId
     form.hidden = true
     OnWorldUpdated(reply.World)
   } catch (e) {
+    if (client !== current) return
+    resetPage()
     error.textContent = e.message
-    await current.DisposeAsync()
-  } finally { form.querySelector("button").disabled = false }
+  } finally {
+    if (client === current) form.querySelector("button").disabled = false
+  }
 }
 
 addEventListener("keydown", event => {
@@ -95,11 +115,13 @@ addEventListener("keydown", event => {
 })
 addEventListener("keyup", event => keys.delete(event.code))
 addEventListener("blur", () => keys.clear())
-addEventListener("pagehide", () => client?.DisposeAsync())
+addEventListener("pagehide", resetPage)
+addEventListener("pageshow", event => { if (event.persisted && !client) resetPage() })
 const down = (key, arrow) => Number(keys.has(key) || keys.has(arrow))
 
 setInterval(async () => {
-  if (!form.hidden || !client.IsConnected || sending) return
+  const current = client
+  if (!form.hidden || !current?.IsConnected || sending) return
   const DirectionX = down("KeyD", "ArrowRight") - down("KeyA", "ArrowLeft")
   const DirectionY = down("KeyW", "ArrowUp") - down("KeyS", "ArrowDown")
   const direction = DirectionX + "/" + DirectionY
@@ -107,9 +129,10 @@ setInterval(async () => {
   sending = true
   lastInput = direction
   try {
-    await client.Api.Shared.Game.SubmitInputAsync({ DirectionX, DirectionY })
+    await current.Api.Shared.Game.SubmitInputAsync({ DirectionX, DirectionY })
   } catch (e) {
+    if (client !== current) return
     lastInput = undefined
     console.warn(e)
-  } finally { sending = false }
+  } finally { if (client === current) sending = false }
 }, 50)
