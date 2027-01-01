@@ -185,6 +185,10 @@ to disconnected, and wakes pending receive work with the original cause.
 Schedulers do not retry or log transport failures; RPC Session and host owners
 provide the single diagnostic boundary.
 
+The shared KCP timer and its scheduled updates run independently of the
+execution context that created the first connection. Disposing a registration
+does not require keeping that caller's logging or tracing scope alive.
+
 KCP update scheduling follows the protocol's `Check` deadline instead of
 unconditionally queuing every connection on each scheduler scan. `Send`
 submits the next deadline after its immediate update, while datagram input

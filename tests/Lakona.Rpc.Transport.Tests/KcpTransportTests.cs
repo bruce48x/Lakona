@@ -15,6 +15,45 @@ namespace Lakona.Rpc.Transport.Tests;
 public class KcpTransportTests
 {
     [Fact]
+    public async Task UpdateSchedulerDoesNotRootTheFirstRegistrationContext()
+    {
+        var (context, updated) = StartScopedUpdate();
+        await updated.WaitAsync(TimeSpan.FromSeconds(5));
+        for (var i = 0; i < 10 && context.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            await Task.Yield();
+        }
+        Assert.False(context.IsAlive);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (WeakReference Context, Task Updated) StartScopedUpdate()
+    {
+        var ambient = new AsyncLocal<object?>();
+        var context = new System.Runtime.Loader.AssemblyLoadContext("scheduler-scope", isCollectible: true);
+        var reference = new WeakReference(context);
+        ambient.Value = context;
+        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registration = KcpUpdateScheduler.Register(now =>
+        {
+            if (ambient.Value is not null) signal.TrySetException(new InvalidOperationException("Ambient registration flowed into update."));
+            else signal.TrySetResult();
+            return now.AddMinutes(1);
+        }, error => signal.TrySetException(error));
+        ambient.Value = null;
+        context.Unload();
+        return (reference, ReleaseAsync(registration, signal.Task));
+
+        static async Task ReleaseAsync(IDisposable registration, Task update)
+        {
+            using (registration) await update;
+        }
+    }
+
+    [Fact]
     public async Task ClientAndServerTransports_UseDerivedFrameBudgets()
     {
         await using var client = new KcpTransport(IPAddress.Loopback.ToString(), 1);

@@ -12,9 +12,16 @@ internal static class KcpUpdateScheduler
 {
     private const int IntervalMs = 10;
     private static readonly ConcurrentDictionary<int, Registration> Registrations = new();
-    private static readonly Timer Timer = new(static _ => Tick(), null, IntervalMs, IntervalMs);
+    private static readonly Timer Timer = CreateTimer();
     private static int _nextId;
     private static int _tickRunning;
+
+    private static Timer CreateTimer()
+    {
+        // The process timer must never retain the first connection's scope.
+        using var flow = ExecutionContext.IsFlowSuppressed() ? default : ExecutionContext.SuppressFlow();
+        return new Timer(static _ => Tick(), null, IntervalMs, IntervalMs);
+    }
 
     public static IKcpUpdateRegistration Register(
         Func<DateTimeOffset, DateTimeOffset> callback,
