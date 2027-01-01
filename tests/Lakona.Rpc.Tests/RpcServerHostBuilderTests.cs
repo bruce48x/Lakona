@@ -11,6 +11,43 @@ namespace Lakona.Rpc.Tests;
 
 public class RpcServerHostBuilderTests
 {
+    [Fact]
+    public async Task IndependentRequestsDoNotInheritTheActivityThatStartedTheHost()
+    {
+        LoopbackTransport.CreatePair(out var peer, out var server);
+        await server.ConnectAsync();
+        using var stopping = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var serializer = new JsonRpcSerializer();
+        var builder = RpcServerHostBuilder.Create().UseSerializer(serializer)
+            .UseAcceptor(new QueueConnectionAcceptor(server, "trace"))
+            .ConfigureServices(registry => registry.RegisterSingleton(1, new object())
+                .Register<int, string>(1, (_, _, _) => new ValueTask<string>(System.Diagnostics.Activity.Current?.Id ?? "none")));
+        Task running;
+        using (var startup = new System.Diagnostics.Activity("startup").Start())
+        {
+            running = builder.Build().RunAsync(stopping.Token).AsTask();
+            Assert.Same(startup, System.Diagnostics.Activity.Current);
+        }
+        try
+        {
+            await using var client = new RpcClientRuntime(peer, serializer);
+            await client.StartAsync(deadline.Token);
+            for (var i = 0; i < 2; i++)
+            {
+                using var caller = new System.Diagnostics.Activity("local request").Start();
+                var parent = await client.CallAsync(new RpcMethod<int, string>(1, 1), i, deadline.Token);
+                Assert.Equal("none", parent);
+                Assert.Same(caller, System.Diagnostics.Activity.Current);
+            }
+        }
+        finally
+        {
+            stopping.Cancel();
+            await running.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Theory]
     [InlineData(false, "io")]
     [InlineData(true, "io")]

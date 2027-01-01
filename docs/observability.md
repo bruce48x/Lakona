@@ -19,6 +19,12 @@ Lakona owns signal production:
 - `Microsoft.Extensions.Logging.ILogger` for logs
 - W3C trace context for propagation
 
+The RPC host clears the startup activity in its own asynchronous scope.
+Unrelated requests must not inherit the span that started the listener.
+RPC v1 carries no dedicated trace context, so the caller's activity does
+not automatically cross the connection. Local work started by a handler
+can still inherit an activity created inside that handler.
+
 The application owns the OpenTelemetry SDK, sampling, processors, exporters,
 Collector topology, retention, dashboards, and alert rules. This lets the same
 Lakona process work with OTLP, Prometheus, Grafana, Jaeger, Tempo, Loki,

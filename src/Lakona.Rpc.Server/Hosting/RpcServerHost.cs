@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 using System.Threading.Channels;
@@ -68,6 +69,9 @@ public sealed class RpcServerHost
     /// </exception>
     public async ValueTask RunAsync(CancellationToken ct = default)
     {
+        // The async method builder restores the caller's context on return.
+        // A startup span cannot parent the listener or unrelated RPC calls.
+        Activity.Current = null;
         using var listenerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // External cancellation stops admission only. Session cancellation callbacks
         // run under StopSessionsAsync's deadline, never on the caller's Cancel stack.
