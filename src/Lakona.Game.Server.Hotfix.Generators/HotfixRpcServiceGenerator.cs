@@ -120,11 +120,15 @@ namespace Lakona.Game.Server.Hotfix.Generators
                         .Append("(this global::Lakona.Game.Server.Sessions.ClientNotificationTarget<")
                         .Append(callbackDisplay)
                         .Append("> target, ")
-                        .Append(payload.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                        .Append(payload.Type.ToDisplayString(RpcContractSymbols.TypeFormat))
                         .Append(' ')
                         .Append(payload.Name)
                         .AppendLine(")");
                     builder.AppendLine("    {");
+                    if (RpcContractSymbols.RequiresValue(payload))
+                        builder.Append("        if (").Append(payload.Name)
+                            .Append(" is null) throw new global::System.ArgumentNullException(nameof(")
+                            .Append(payload.Name).AppendLine("));");
                     builder.Append("        return target.EnqueueGenerated(")
                         .Append(serviceId)
                         .Append(", ")
@@ -441,14 +445,14 @@ namespace Lakona.Game.Server.Hotfix.Generators
         {
             if (ReadContractMethod(method, out var methodId) is not null) return;
 
-            var requestDisplay = method.Parameters[0].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            var returnDisplay = method.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            var requestDisplay = method.Parameters[0].Type.ToDisplayString(RpcContractSymbols.TypeFormat);
+            var returnDisplay = method.ReturnType.ToDisplayString(RpcContractSymbols.TypeFormat);
             var returnsResult = method.ReturnType is INamedTypeSymbol namedReturn &&
                 namedReturn.IsGenericType &&
                 namedReturn.Name == "ValueTask" &&
                 namedReturn.TypeArguments.Length == 1;
             var resultDisplay = returnsResult && method.ReturnType is INamedTypeSymbol valueTask
-                ? valueTask.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                ? valueTask.TypeArguments[0].ToDisplayString(RpcContractSymbols.TypeFormat)
                 : null;
             var callType = callTypeDisplay + "<" + requestDisplay + ">";
 

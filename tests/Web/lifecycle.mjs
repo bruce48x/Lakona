@@ -146,6 +146,22 @@ for (const [label, count, type, valid] of [
   })
 }
 
+test("standalone JSON handles encoded null notifications and results without disconnecting", async () => {
+  const updates = []
+  const client = new RpcClient({url: "ws://rpc.invalid"}, {OnWorldUpdated(value) { updates.push(value) }})
+  clients.push(client)
+  await client.ConnectAsync()
+  const socket = sockets.at(-1)
+  socket.receive(notify(1, 1, json(null)), tick(2))
+  await until(() => updates.length === 2)
+  assert.deepEqual(updates, [null, {Tick: "2"}])
+  const next = client.Api.Shared.Game.LoginAsync({PlayerName: "reader"})
+  await until(() => socket.requests.length === 1)
+  socket.receive(response(socket.requests[0].id, json(null)))
+  assert.equal(await next, null)
+  assert(client.IsConnected)
+})
+
 test("standalone keepalive accepts a matching pong and times out an unanswered ping", async () => {
   let pings = 0
   const client = new RpcClient({url: "ws://rpc.invalid", keepAlive: {intervalMs: 5, timeoutMs: 25}})

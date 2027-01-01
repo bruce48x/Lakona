@@ -157,12 +157,7 @@ public sealed partial class LakonaRpcSourceGenerator
             if (parameters.Length != 1)
                 throw new InvalidOperationException("RPC methods and notifications must declare exactly one DTO payload parameter.");
 
-            return parameters
-                .Select(static parameter => new RpcParameterModel(
-                    TypeName(parameter.Type),
-                    parameter.Name,
-                    isCancellationToken: IsCancellationToken(parameter.Type)))
-                .ToList();
+            return ReadParameters(parameters);
         }
 
         private static List<RpcParameterModel> CreateNotificationParameters(ImmutableArray<IParameterSymbol> parameters)
@@ -173,13 +168,16 @@ public sealed partial class LakonaRpcSourceGenerator
             if (parameters.Length == 2 && !IsCancellationToken(parameters[1].Type))
                 throw new InvalidOperationException("RPC notifications may only use CancellationToken as their optional second parameter.");
 
-            return parameters
-                .Select(static parameter => new RpcParameterModel(
-                    TypeName(parameter.Type),
-                    parameter.Name,
-                    isCancellationToken: IsCancellationToken(parameter.Type)))
-                .ToList();
+            return ReadParameters(parameters);
         }
+
+        private static List<RpcParameterModel> ReadParameters(ImmutableArray<IParameterSymbol> parameters) =>
+            parameters.Select(static parameter => new RpcParameterModel(
+                TypeName(parameter.Type),
+                parameter.Name,
+                isCancellationToken: IsCancellationToken(parameter.Type),
+                requiresValue: RequiresValue(parameter)))
+                .ToList();
 
         private static bool IsCancellationToken(ITypeSymbol type) =>
             string.Equals(type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), "System.Threading.CancellationToken", StringComparison.Ordinal);
@@ -243,8 +241,7 @@ public sealed partial class LakonaRpcSourceGenerator
                     $"RPC service '{serviceName}' uses invalid {propertyName} '{value}'. {propertyName} must be a valid C# identifier.");
         }
 
-        private static string TypeName(ITypeSymbol type) =>
-            type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        private static string TypeName(ITypeSymbol type) => type.ToDisplayString(TypeFormat);
 
         private static void ValidateServiceIds(IReadOnlyList<RpcServiceModel> services)
         {

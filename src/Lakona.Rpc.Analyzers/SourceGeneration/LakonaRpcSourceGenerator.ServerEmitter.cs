@@ -104,6 +104,8 @@ public sealed partial class LakonaRpcSourceGenerator
                 else
                     writer.OpenBlock($"public void {method.Name}({Naming.GetParameterSignature(method.Parameters)})");
 
+                if (method.Parameters[0].RequiresValue)
+                    writer.Line($"if ({method.PayloadValue} is null) throw new global::System.ArgumentNullException(nameof({method.PayloadValue}));");
                 if (method.ReturnsValueTask)
                     writer.Line($"return this._notifications.SendAsync<{method.PayloadType}>({serviceId}, {method.MethodId}, {method.PayloadValue}{cancellationArgument});");
                 else
@@ -119,6 +121,8 @@ public sealed partial class LakonaRpcSourceGenerator
             {
                 writer.Line($"case {method.MethodId}:");
                 writer.Indent();
+                if (method.Parameters[0].RequiresValue)
+                    writer.Line("if (payload is null) throw new global::System.ArgumentNullException(nameof(payload));");
                 writer.Line($"return _notifications.SendAsync<{method.PayloadType}>(serviceId, methodId, ({method.PayloadType})(object)payload!, metadata, cancellationToken);");
                 writer.Unindent();
             }

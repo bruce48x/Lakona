@@ -73,7 +73,7 @@ public sealed partial class LakonaRpcSourceGenerator
                     if (!methods.Add(method.Name))
                         throw new InvalidOperationException($"Web RPC overloads are unsupported: {service.FullName}.{method.Name}");
                     var member = Method(symbols[service.FullName], method.Name, "RpcMethodAttribute");
-                    var request = dto.Describe(member.Parameters[0].Type);
+                    var request = dto.Describe(RequestType(member.Parameters[0].Type));
                     var response = method.IsVoid ? "void" : dto.Describe(((INamedTypeSymbol)member.ReturnType).TypeArguments[0]);
                     js.AppendLine($"      [{Quote(method.Name)}]: (request, options) => call({service.ServiceId}, {method.MethodId}, request, {(method.IsVoid ? "true" : "false")}, options),");
                     api.AppendLine($"      {Quote(method.Name)}(request: {request}, options?: CallOptions): Promise<{response}>");
@@ -115,6 +115,11 @@ public sealed partial class LakonaRpcSourceGenerator
         context.AddSource("WebSdkFile.g.cs", SourceText.From(Read("WebSdkFile.cs"), Encoding.UTF8));
         context.AddSource("LakonaWebAssets.g.cs", SourceText.From(source, Encoding.UTF8));
     }
+
+    private static ITypeSymbol RequestType(ITypeSymbol type) =>
+        type is INamedTypeSymbol named && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+            ? named.TypeArguments[0]
+            : type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
 
     private static IMethodSymbol Method(INamedTypeSymbol type, string name, string attribute) =>
         type.GetMembers(name).OfType<IMethodSymbol>().Single(m =>

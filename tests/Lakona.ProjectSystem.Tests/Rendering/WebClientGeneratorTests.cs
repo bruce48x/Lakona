@@ -37,6 +37,21 @@ public sealed class WebClientGeneratorTests
         """;
 
     [Fact]
+    public void WebRequestsRequireAValueAndPreserveNullableResultsNotificationsAndMembers()
+    {
+        var result = Generate(Contract.Replace("ValueTask<Message> SendAsync(Message message);", """
+            ValueTask<Message?> SendAsync(Message? message);
+            [RpcMethod(6)] ValueTask<int?> Count(int? number);
+            """).Replace("Received(Message message)", "Received(Message? message)"));
+        Assert.Empty(result.Diagnostics);
+        var assets = Assets(result);
+        Assert.Contains("\"SendAsync\"(request: Message, options?: CallOptions): Promise<Message | null>", assets);
+        Assert.Contains("\"Count\"(request: number, options?: CallOptions): Promise<number | null>", assets);
+        Assert.Contains("\"Received\"?(value: Message | null)", assets);
+        Assert.Contains("\"Body\": string | null", assets);
+    }
+
+    [Fact]
     public void ThirdPartyAttributesCannotRegisterServicesOrShadowCoreMethods()
     {
         var result = Generate(Contract + """

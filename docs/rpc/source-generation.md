@@ -31,6 +31,16 @@ including qualification inside generic arguments. Built-in type keywords such as
 `string` and `int` remain valid C# keywords rather than receiving a `global::`
 prefix. Payload serialization support remains the selected serializer's concern.
 
+Requests require a non-null root value. During migration, `LAKONA30007` warns
+at an explicitly nullable request parameter. C# retains the existing interface
+and wire behavior (a null request produces `BadRequest`). Web declarations
+require a value. Move optional data into nullable DTO members, coordinating
+any wire shape change with existing clients. Generated C# signatures preserve
+nullable annotations on results and notifications. A generated notification
+proxy rejects a null argument for a non-nullable reference before sending.
+Nullable and unannotated notifications use the
+[configured encoding](wire-protocol-v1.md) for null.
+
 Notification methods may use any legal name for their optional trailing
 `CancellationToken` parameter. Both `void` and `ValueTask` proxies forward
 that exact token to the send operation; no particular parameter name is

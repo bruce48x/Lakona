@@ -17,6 +17,15 @@ public sealed class RpcContractIdAnalyzer : DiagnosticAnalyzer
     public const string DuplicateServiceIdDiagnosticId = "LAKONA30004";
     public const string DuplicateMethodIdDiagnosticId = "LAKONA30005";
     public const string DuplicateNotificationIdDiagnosticId = "LAKONA30006";
+    public const string NullableRequestDiagnosticId = "LAKONA30007";
+
+    private static readonly DiagnosticDescriptor NullableRequestRule = new(
+        NullableRequestDiagnosticId,
+        "RPC requests require a non-null payload",
+        "RPC method '{0}' rejects null requests. Use a non-null request DTO with nullable members for optional data.",
+        "Lakona.Rpc.Contracts",
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
 
     private static readonly DiagnosticDescriptor InvalidServiceIdRule = new(
         InvalidServiceIdDiagnosticId,
@@ -74,7 +83,8 @@ public sealed class RpcContractIdAnalyzer : DiagnosticAnalyzer
         InvalidNotificationIdRule,
         DuplicateServiceIdRule,
         DuplicateMethodIdRule,
-        DuplicateNotificationIdRule);
+        DuplicateNotificationIdRule,
+        NullableRequestRule);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -160,6 +170,13 @@ public sealed class RpcContractIdAnalyzer : DiagnosticAnalyzer
                 continue;
 
             var location = GetAttributeLocation(attribute) ?? member.Locations.FirstOrDefault();
+            if (attributeName == "RpcMethodAttribute" && member.Parameters.Length == 1)
+            {
+                var request = member.Parameters[0];
+                if (request.NullableAnnotation == NullableAnnotation.Annotated ||
+                    request.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+                    context.ReportDiagnostic(Diagnostic.Create(NullableRequestRule, request.Locations.FirstOrDefault(), member.Name));
+            }
             if (id <= 0)
             {
                 context.ReportDiagnostic(Diagnostic.Create(invalidRule, location, member.Name, id));

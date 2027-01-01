@@ -8,6 +8,12 @@ internal static class RpcContractSymbols
 {
     private const string CoreAssembly = "Lakona.Rpc.Core";
 
+    internal static readonly SymbolDisplayFormat TypeFormat = SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
+        SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    internal static bool RequiresValue(IParameterSymbol parameter) =>
+        parameter.Type.IsReferenceType && parameter.NullableAnnotation == NullableAnnotation.NotAnnotated;
+
     internal static bool ReferencesCore(IAssemblySymbol assembly) =>
         assembly.Modules.Any(module => module.ReferencedAssemblySymbols.Any(reference => reference.Name == CoreAssembly));
 

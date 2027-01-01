@@ -106,16 +106,19 @@ public sealed partial class LakonaRpcSourceGenerator
         public RpcParameterModel(
             string typeName,
             string name,
-            bool isCancellationToken)
+            bool isCancellationToken,
+            bool requiresValue)
         {
             TypeName = typeName;
             Name = Naming.EscapeIdentifier(name);
             IsCancellationToken = isCancellationToken;
+            RequiresValue = requiresValue;
         }
 
         public string TypeName { get; }
         public string Name { get; }
         public bool IsCancellationToken { get; }
+        public bool RequiresValue { get; }
     }
 
     private sealed class FacadeGroupModel
