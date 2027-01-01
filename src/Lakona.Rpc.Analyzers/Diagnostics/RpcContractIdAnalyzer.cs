@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using static Lakona.Rpc.Analyzers.RpcContractSymbols;
 
 namespace Lakona.Rpc.Analyzers;
 
@@ -181,40 +182,6 @@ public sealed class RpcContractIdAnalyzer : DiagnosticAnalyzer
                     methodNames));
             }
         }
-    }
-
-    private static AttributeData? GetAttribute(ISymbol symbol, string attributeName)
-    {
-        foreach (var attribute in symbol.GetAttributes())
-        {
-            var attributeClass = attribute.AttributeClass;
-            if (attributeClass is null)
-                continue;
-
-            var shortAttributeName = attributeName.EndsWith("Attribute", StringComparison.Ordinal)
-                ? attributeName.Substring(0, attributeName.Length - "Attribute".Length)
-                : attributeName;
-            if (string.Equals(attributeClass.Name, attributeName, StringComparison.Ordinal) ||
-                string.Equals(attributeClass.Name, shortAttributeName, StringComparison.Ordinal))
-                return attribute;
-        }
-
-        return null;
-    }
-
-    private static bool TryGetIntId(AttributeData attribute, out int id)
-    {
-        foreach (var argument in attribute.ConstructorArguments)
-        {
-            if (argument.Value is int intValue)
-            {
-                id = intValue;
-                return true;
-            }
-        }
-
-        id = default;
-        return false;
     }
 
     private static Location? GetAttributeLocation(AttributeData attribute) =>

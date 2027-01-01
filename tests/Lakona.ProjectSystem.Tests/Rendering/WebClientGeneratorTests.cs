@@ -37,6 +37,28 @@ public sealed class WebClientGeneratorTests
         """;
 
     [Fact]
+    public void ThirdPartyAttributesCannotRegisterServicesOrShadowCoreMethods()
+    {
+        var result = Generate(Contract + """
+
+            public static class Other
+            {
+                public sealed class RpcServiceAttribute(int id) : System.Attribute { }
+                public sealed class RpcMethodAttribute(int id) : System.Attribute { }
+            }
+            [Other.RpcService(37)]
+            public interface IExternal
+            {
+                [Other.RpcMethod(5)] ValueTask<Message> SendAsync(Message message);
+            }
+            """);
+        Assert.Empty(result.Diagnostics);
+        var assets = Assets(result);
+        Assert.Contains("call(37, 5, request, false, options)", assets);
+        Assert.DoesNotContain("IExternal", assets);
+    }
+
+    [Fact]
     public void SharedChangesReachTheModuleAndDeclarationsWithoutExposingLocalServices()
     {
         var original = Generate(Contract);

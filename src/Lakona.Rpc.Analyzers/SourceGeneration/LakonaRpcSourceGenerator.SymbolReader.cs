@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using static Lakona.Rpc.Analyzers.RpcContractSymbols;
 
 namespace Lakona.Rpc.Analyzers;
 
@@ -69,19 +70,13 @@ public sealed partial class LakonaRpcSourceGenerator
             foreach (var assembly in assemblies)
             {
                 if (!isServerApp && !SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly) &&
-                    IsFrameworkAssembly(assembly.Identity.Name))
+                    !ReferencesCore(assembly))
                     continue;
 
                 foreach (var type in ServerAppRpcContracts.EnumerateTypes(assembly.GlobalNamespace))
                     yield return type;
             }
         }
-
-        private static bool IsFrameworkAssembly(string assemblyName) =>
-            assemblyName.StartsWith("System", StringComparison.Ordinal) ||
-            assemblyName.StartsWith("Microsoft", StringComparison.Ordinal) ||
-            string.Equals(assemblyName, "mscorlib", StringComparison.Ordinal) ||
-            string.Equals(assemblyName, "netstandard", StringComparison.Ordinal);
 
         private static RpcServiceModel CreateService(INamedTypeSymbol type, AttributeData attribute, int serviceId)
         {
@@ -211,41 +206,6 @@ public sealed partial class LakonaRpcSourceGenerator
 
             resultType = named.TypeArguments[0];
             return true;
-        }
-
-        private static AttributeData? GetAttribute(ISymbol symbol, string attributeName)
-        {
-            var shortName = attributeName.EndsWith("Attribute", StringComparison.Ordinal)
-                ? attributeName.Substring(0, attributeName.Length - "Attribute".Length)
-                : attributeName;
-
-            foreach (var attribute in symbol.GetAttributes())
-            {
-                var attributeClass = attribute.AttributeClass;
-                if (attributeClass is null)
-                    continue;
-
-                if (string.Equals(attributeClass.Name, attributeName, StringComparison.Ordinal) ||
-                    string.Equals(attributeClass.Name, shortName, StringComparison.Ordinal))
-                    return attribute;
-            }
-
-            return null;
-        }
-
-        private static bool TryGetIntId(AttributeData attribute, out int id)
-        {
-            foreach (var argument in attribute.ConstructorArguments.Concat(attribute.NamedArguments.Select(static pair => pair.Value)))
-            {
-                if (argument.Value is int intValue)
-                {
-                    id = intValue;
-                    return true;
-                }
-            }
-
-            id = default;
-            return false;
         }
 
         private static bool TryGetTypeArgument(AttributeData attribute, out string? name, out string? fullName)

@@ -88,7 +88,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
             {
                 var serviceAttribute = service.Contract.GetAttributes()
                     .FirstOrDefault(static attribute =>
-                        attribute.AttributeClass?.ToDisplayString() == RpcServiceAttributeName);
+                        RpcContractSymbols.Is(attribute, RpcServiceAttributeName));
                 var callback = GetNotificationContract(service.Contract);
                 if (serviceAttribute?.ConstructorArguments.Length != 1 ||
                     serviceAttribute.ConstructorArguments[0].Value is not int serviceId ||
@@ -105,7 +105,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
                 {
                     var notificationAttribute = method.GetAttributes()
                         .FirstOrDefault(static attribute =>
-                            attribute.AttributeClass?.ToDisplayString() == RpcNotificationAttributeName);
+                            RpcContractSymbols.Is(attribute, RpcNotificationAttributeName));
                     if (notificationAttribute?.ConstructorArguments.Length != 1 ||
                         notificationAttribute.ConstructorArguments[0].Value is not int methodId ||
                         method.Parameters.Length is < 1 or > 2)
@@ -148,7 +148,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
         {
             var serviceAttribute = serviceContract.GetAttributes()
                 .FirstOrDefault(static attribute =>
-                    attribute.AttributeClass?.ToDisplayString() == RpcServiceAttributeName);
+                    RpcContractSymbols.Is(attribute, RpcServiceAttributeName));
             return GetNamedTypeArgument(serviceAttribute, "NotificationContract");
         }
 
@@ -195,7 +195,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
             AppendRpcServiceBinding(builder, service);
             builder.AppendLine("    }");
             var rpcServiceAttribute = service.Contract.GetAttributes()
-                .FirstOrDefault(attribute => attribute.AttributeClass?.ToDisplayString() == RpcServiceAttributeName);
+                .FirstOrDefault(attribute => RpcContractSymbols.Is(attribute, RpcServiceAttributeName));
             var callbackType = GetNamedTypeArgument(rpcServiceAttribute, "NotificationContract");
             if (callbackType != null)
             {
@@ -250,7 +250,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
             }
 
             var rpcServiceAttribute = service.Contract.GetAttributes()
-                .FirstOrDefault(attribute => attribute.AttributeClass?.ToDisplayString() == RpcServiceAttributeName);
+                .FirstOrDefault(attribute => RpcContractSymbols.Is(attribute, RpcServiceAttributeName));
             var callbackType = GetNamedTypeArgument(rpcServiceAttribute, "NotificationContract");
             if (callbackType != null && callbackType.TypeKind != TypeKind.Interface)
             {
@@ -279,7 +279,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
         {
             methodId = default;
             var attribute = method.GetAttributes().FirstOrDefault(a =>
-                a.AttributeClass?.ToDisplayString() == RpcMethodAttributeName);
+                RpcContractSymbols.Is(a, RpcMethodAttributeName));
             if (attribute?.ConstructorArguments.Length != 1 || attribute.ConstructorArguments[0].Value is not int id)
                 return HotfixGeneratorDiagnostics.RpcMethodAttributeRequired;
             if (method.IsGenericMethod || method.IsStatic || method.Parameters.Length != 1 ||
@@ -295,7 +295,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
         {
             return service.Contract.TypeKind == TypeKind.Interface &&
                 service.Contract.GetAttributes()
-                    .Any(attribute => attribute.AttributeClass?.ToDisplayString() == RpcServiceAttributeName);
+                    .Any(attribute => RpcContractSymbols.Is(attribute, RpcServiceAttributeName));
         }
 
         internal static IEnumerable<IMethodSymbol> GetContractMethods(INamedTypeSymbol contractType)
@@ -328,7 +328,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
         internal static bool HasRpcServiceAttribute(INamedTypeSymbol contract)
         {
             return contract.GetAttributes().Any(static attribute =>
-                attribute.AttributeClass?.ToDisplayString() == RpcServiceAttributeName);
+                RpcContractSymbols.Is(attribute, RpcServiceAttributeName));
         }
 
         private static bool IsSupportedRpcReturnType(ITypeSymbol returnType)
@@ -553,7 +553,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
         private static string GetEndpointServiceName(HotfixRpcServiceInfo service)
         {
             var rpcServiceAttribute = service.Contract.GetAttributes()
-                .FirstOrDefault(attribute => attribute.AttributeClass?.ToDisplayString() == RpcServiceAttributeName);
+                .FirstOrDefault(attribute => RpcContractSymbols.Is(attribute, RpcServiceAttributeName));
             var apiName = GetNamedStringArgument(rpcServiceAttribute, "ApiName");
             var sourceName = string.IsNullOrWhiteSpace(apiName)
                 ? GetEndpointServiceBaseName(service.Contract.Name)

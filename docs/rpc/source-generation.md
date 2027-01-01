@@ -17,7 +17,11 @@ time and emits:
 For `LakonaProjectRole=ServerApp`, the binder and Hotfix generators share
 [the same rules for selecting local and Shared contracts](../hotfix/service-binding.md#generated-binding)
 before checking service IDs. Standalone RPC projects continue to search the
-current compilation and referenced contract assemblies. Discovery traverses
+current compilation and referenced assemblies that reference `Lakona.Rpc.Core`,
+regardless of assembly name. Only contract attributes defined by that assembly
+participate. C# aliases work. Replace lookalike attributes with the official
+ones and check for duplicate IDs if previously skipped assemblies now contribute
+contracts. Discovery traverses
 namespaces and nested types once per selected assembly. Public service and notification
 interfaces nested in public non-generic classes are supported. Nesting does not
 create a separate service-id scope: distinct services must still use unique ids.

@@ -5,6 +5,62 @@ namespace Lakona.Rpc.Analyzers.Tests;
 
 public sealed class RpcContractDiscoveryTests
 {
+    private const string Source = """
+        using System.Threading.Tasks;
+        using Service = Lakona.Rpc.Core.RpcServiceAttribute;
+
+        [Service(120)]
+        public interface IQuest
+        {
+            [Lakona.Rpc.Core.RpcMethod(10)] ValueTask Read(int id);
+        }
+        """;
+
+    [Fact]
+    public async Task OnlyCoreSymbolsContributeToGeneratedContractsAndDiagnostics()
+    {
+        var compilation = AnalyzerTestHelpers.CreateCompilation(Source + """
+
+            namespace Other
+            {
+                public sealed class RpcServiceAttribute : System.Attribute { public RpcServiceAttribute(int id) { } }
+                public sealed class RpcMethodAttribute : System.Attribute { public RpcMethodAttribute(int id) { } }
+                [RpcService(120)]
+                public interface IOther
+                {
+                    [RpcMethod(10)] ValueTask Read(int id);
+                    [RpcMethod(10)] ValueTask ReadAgain(int id);
+                }
+            }
+            """);
+        Assert.Empty(await AnalyzerTestHelpers.RunContractIdAnalyzerAsync(compilation));
+        var result = AnalyzerTestHelpers.RunGenerator(compilation, null, out var output);
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(AnalyzerTestHelpers.ErrorDiagnostics(output));
+        var sources = Assert.Single(result.Results).GeneratedSources;
+        Assert.Contains(sources, s => s.SourceText.ToString().Contains("IQuest"));
+        Assert.DoesNotContain(sources, s => s.SourceText.ToString().Contains("IOther"));
+    }
+
+    [Theory]
+    [InlineData("Quest.Contracts")]
+    [InlineData("SystemQuest.Contracts")]
+    [InlineData("MicrosoftQuest.Contracts")]
+    public void StandaloneDiscoveryDependsOnCoreReferenceRatherThanAssemblySpelling(string name)
+    {
+        var metadata = AnalyzerTestHelpers.EmitReference(AnalyzerTestHelpers.CreateCompilation(Source, name));
+        var compilation = AnalyzerTestHelpers.CreateCompilation("", additionalReferences: [metadata]);
+        var result = AnalyzerTestHelpers.RunGenerator(compilation, null, out var output);
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(AnalyzerTestHelpers.ErrorDiagnostics(output));
+        Assert.Contains(Assert.Single(result.Results).GeneratedSources, s => s.SourceText.ToString().Contains("IQuest"));
+
+        result = AnalyzerTestHelpers.RunGenerator(compilation,
+            new Dictionary<string, string> { ["build_property.LakonaProjectRole"] = "ServerApp" }, out _);
+        Assert.Empty(result.Diagnostics);
+        Assert.DoesNotContain(Assert.Single(result.Results).GeneratedSources, s => s.SourceText.ToString().Contains("IQuest"));
+    }
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(1, false)]

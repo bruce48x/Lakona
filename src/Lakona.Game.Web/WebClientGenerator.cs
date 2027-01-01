@@ -118,7 +118,7 @@ public sealed partial class LakonaRpcSourceGenerator
 
     private static IMethodSymbol Method(INamedTypeSymbol type, string name, string attribute) =>
         type.GetMembers(name).OfType<IMethodSymbol>().Single(m =>
-            m.GetAttributes().Any(a => a.AttributeClass?.Name == attribute));
+            RpcContractSymbols.GetAttribute(m, attribute) is not null);
 
     private static string Read(string file)
     {
