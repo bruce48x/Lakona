@@ -6,6 +6,9 @@ public static class HotfixDispatch
 {
     private static HotfixDispatchTable current = new(0, Array.Empty<HotfixMethodBinding>());
     private static Func<HotfixDispatchTable>? currentProvider;
+    private static readonly object ProviderGate = new();
+    // Preserve publication order without rooting other embedded managers.
+    private static readonly List<WeakReference<Func<HotfixDispatchTable>>> Providers = [];
 
     public static HotfixDispatchTable Current
     {
@@ -23,20 +26,48 @@ public static class HotfixDispatch
     public static void Replace(HotfixDispatchTable table)
     {
         ArgumentNullException.ThrowIfNull(table);
-        Volatile.Write(ref currentProvider, null);
-        Interlocked.Exchange(ref current, table);
+        lock (ProviderGate)
+        {
+            Providers.Clear();
+            Interlocked.Exchange(ref current, table);
+            Volatile.Write(ref currentProvider, null);
+        }
     }
 
     internal static void ReplaceProvider(Func<HotfixDispatchTable> provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        Volatile.Write(ref currentProvider, provider);
+        lock (ProviderGate)
+        {
+            if (ReferenceEquals(currentProvider, provider)) return;
+            ForgetProvider(provider);
+            Providers.Add(new(provider));
+            Volatile.Write(ref currentProvider, provider);
+        }
     }
 
     internal static void RemoveProvider(Func<HotfixDispatchTable> provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        Interlocked.CompareExchange(ref currentProvider, null, provider);
+        lock (ProviderGate)
+        {
+            var previous = ForgetProvider(provider);
+            if (ReferenceEquals(currentProvider, provider))
+                Volatile.Write(ref currentProvider, previous);
+        }
+    }
+
+    private static Func<HotfixDispatchTable>? ForgetProvider(Func<HotfixDispatchTable> provider)
+    {
+        Func<HotfixDispatchTable>? previous = null;
+        for (var i = Providers.Count - 1; i >= 0; i--)
+        {
+            if (!Providers[i].TryGetTarget(out var candidate) || ReferenceEquals(candidate, provider))
+                Providers.RemoveAt(i);
+            else
+                previous ??= candidate;
+        }
+        return previous;
     }
 
     public static string CreateServiceKey<TContract, TResult>(int methodId, params Type[] parameterTypes)

@@ -136,7 +136,10 @@ publishing and shutdown retire only published generations and never that
 shared runtime. An old generation's cleanup failure available before reload
 returns becomes `SucceededWithWarnings`; if in-flight leases or asynchronous
 disposal delay retirement, the failure is logged with its generation after
-retirement finishes. Successful unload of a retired, failed-candidate, or
+retirement finishes. The manager keeps completion signals for shutdown
+without retaining the logged exception objects. A failed old generation
+can be collected while its replacement continues serving calls.
+Successful unload of a retired, failed-candidate, or
 shutdown generation is logged at Information with the phase, version, and
 source path. The already returned reload result is not rewritten, and the newly
 published generation is not rolled back. Shutdown awaits pending retirement
@@ -258,12 +261,21 @@ own lease while the parent call is active and dispose it in that task.
 A copied execution context cannot acquire another lease on the retired
 generation once its owning scope has ended.
 
+Embedded managers can coexist for tests and tools. Production still uses
+one node per process. A manager resolves runtime and services from its own
+nearest live generation, even inside another manager's lease. Nested calls
+back into the first manager stay on its pinned generation across reload.
+Static dispatch uses the innermost active lease. Outside a lease it uses
+`HotfixDispatch.Current`, the most recent live publisher. Stopping a manager
+restores the previous live publisher if needed. An explicit
+`HotfixDispatch.Replace` resets the fallback and its publisher history.
+
 Ambient runtime lookup skips released nested scopes and resolves the nearest
-still-live ancestor, including when another Task disposes a child lease or scopes
+still-live ancestor for the requested manager, including when another Task disposes a child lease or scopes
 exit out of order. Nested lease acquisition rechecks ancestors if the selected
 parent exits concurrently, before falling back to the published generation.
-Runtime snapshots, services, dispatch tables and timer-scope entry use this same
-runtime resolution. This does not grant timer execution permission to a task
+Dispatch and timer-scope entry use the innermost active scope across managers.
+This does not grant timer execution permission to a task
 escaping a completed timer callback: its captured timer execution scope remains
 inactive. These rules do not revive an expired lease or extend retirement beyond
 the existing lease reference count.

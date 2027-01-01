@@ -35,6 +35,7 @@ public sealed partial class HotfixManager
     {
         ArgumentNullException.ThrowIfNull(runtimeSnapshot);
         ArgumentNullException.ThrowIfNull(snapshot);
+        runtimeSnapshot.BindOwner(_runtimeOwner);
         var rollbackTimeout = TimeSpan.Zero;
         HotfixDispatchRuntimeScope.Binding? binding = null;
         var previousPublication = Volatile.Read(ref _publication);
@@ -126,11 +127,7 @@ public sealed partial class HotfixManager
             else
             {
                 // Existing calls may still hold leases. Do not delay publication for their retirement.
-                _retirementTasks.Add(ObserveAndLogRetirementAsync(
-                    previousPublication.Runtime,
-                    "retired",
-                    previousPublication.Snapshot.Version,
-                    previousPublication.Snapshot.SourcePath));
+                _retirementTasks.Add(ObserveDeferredRetirementAsync(previousPublication));
             }
         }
 

@@ -28,6 +28,8 @@ public sealed partial class HotfixManager
     private readonly HotfixDiagnostics _diagnostics;
     private readonly IReadOnlyList<IHotfixRuntimePublicationParticipant> _publicationParticipants;
     private readonly Func<HotfixDispatchTable> _dispatchTableProvider;
+    // A snapshot can outlive this manager. Never use the manager itself as its key.
+    private readonly object _runtimeOwner = new();
     private readonly SemaphoreSlim _reloadLock = new(1, 1);
     private readonly List<Task> _retirementTasks = [];
     private readonly HotfixComponentLifecycle _components = new();
@@ -74,7 +76,7 @@ public sealed partial class HotfixManager
     public HotfixSnapshot Current => Volatile.Read(ref _publication).Snapshot;
 
     IServiceProvider IHotfixServiceProviderAccessor.Current =>
-        HotfixDispatchRuntimeScope.CurrentServices ?? Volatile.Read(ref _publication).Runtime.Services;
+        ResolveCurrentRuntime().Services;
 
     HotfixRuntimeSnapshot IHotfixRuntimeAccessor.Current => ResolveCurrentRuntime();
 
@@ -84,7 +86,8 @@ public sealed partial class HotfixManager
         {
             // A selected parent can exit before lease admission. Continue through
             // the inherited chain before falling back to the published generation.
-            if (parent.TryGetSnapshot(out var pinned) && pinned.TryAcquireLease(parent) is { } nested)
+            if (parent.TryGetSnapshot(out var pinned) && pinned.BelongsTo(_runtimeOwner) &&
+                pinned.TryAcquireLease(parent) is { } nested)
                 return nested;
         }
 
@@ -103,7 +106,11 @@ public sealed partial class HotfixManager
 
     private HotfixRuntimeSnapshot ResolveCurrentRuntime()
     {
-        return HotfixDispatchRuntimeScope.CurrentSnapshot ?? Volatile.Read(ref _publication).Runtime;
+        for (var parent = HotfixDispatchRuntimeScope.Current; parent is not null; parent = parent.Previous)
+        {
+            if (parent.TryGetSnapshot(out var pinned) && pinned.BelongsTo(_runtimeOwner)) return pinned;
+        }
+        return Volatile.Read(ref _publication).Runtime;
     }
 
     public async ValueTask<HotfixReloadResult> ValidateAsync(CancellationToken cancellationToken = default)
@@ -268,6 +275,7 @@ public sealed partial class HotfixManager
             {
                 try
                 {
+                    candidate.BindOwner(_runtimeOwner);
                     await ValidatePublicationCandidateAsync(candidate, cancellationToken).ConfigureAwait(false);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
@@ -420,8 +428,8 @@ public sealed partial class HotfixManager
         await _reloadLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            var publication = Interlocked.Exchange(ref _publication, HotfixPublicationState.Empty);
             HotfixDispatch.RemoveProvider(_dispatchTableProvider);
+            var publication = Interlocked.Exchange(ref _publication, HotfixPublicationState.Empty);
             Reloaded = null;
             try
             {
@@ -479,6 +487,15 @@ public sealed partial class HotfixManager
             "candidate",
             runtime.SourceVersion,
             runtime.SourcePath).ConfigureAwait(false);
+    }
+
+    // Shutdown only joins this operation. Keeping a Task with an exception
+    // list as its result would root retired Hotfix assemblies until another reload.
+    private async Task ObserveDeferredRetirementAsync(HotfixPublicationState previous)
+    {
+        await ObserveAndLogRetirementAsync(
+            previous.Runtime, "retired", previous.Snapshot.Version, previous.Snapshot.SourcePath)
+            .ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<Exception>> ObserveAndLogRetirementAsync(

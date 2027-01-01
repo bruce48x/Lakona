@@ -316,6 +316,46 @@ public sealed class HotfixCleanupTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_retirement_releases_the_old_context_without_a_third_publication(bool asyncDispose)
+    {
+        var directory = Directory.CreateTempSubdirectory("lakona-retire-");
+        try
+        {
+            await using var manager = new HotfixManager(
+                new CurrentDirectoryHotfixAssemblySource(directory.FullName, "Hotfix.dll"));
+            var context = await PublishAndRetireAsync(manager, directory.FullName, asyncDispose);
+            for (var i = 0; i < 30 && context.IsAlive; i++)
+            {
+                await Task.Delay(25, TestContext.Current.CancellationToken);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            Assert.False(context.IsAlive);
+            Assert.Equal(2, manager.Current.DispatchTableVersion);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private static async Task<WeakReference> PublishAndRetireAsync(HotfixManager manager, string directory, bool asyncDispose)
+    {
+        var token = TestContext.Current.CancellationToken;
+        Emit(directory, false, asyncDispose, true);
+        Assert.True((await manager.ReloadAsync(token)).Succeeded);
+        using var lease = ((IHotfixRuntimeAccessor)manager).AcquireCurrent();
+        var retired = lease.Snapshot.RetirementCompletion;
+        var context = new WeakReference(lease.Snapshot.LoadContext!);
+        Emit(directory, false, false, false);
+        Assert.True((await manager.ReloadAsync(token)).Succeeded);
+        Assert.False(retired.IsCompleted);
+        lease.Dispose();
+        Assert.Contains(await retired.WaitAsync(TimeSpan.FromSeconds(5), token),
+            error => error.Message.Contains("CLEANUP_FAILURE"));
+        return context;
+    }
+
     [Fact]
     public async Task Publish_and_shutdown_do_not_retire_the_shared_unpublished_runtime()
     {

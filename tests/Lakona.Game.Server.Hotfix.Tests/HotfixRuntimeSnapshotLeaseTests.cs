@@ -15,6 +15,50 @@ namespace Lakona.Game.Server.Hotfix.Tests;
 public sealed class HotfixRuntimeSnapshotLeaseTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Nested_managers_preserve_their_own_leases_and_restore_the_last_live_publisher(bool stopLatest)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var compiled = await CompiledHotfixFixture.CreateAsync(ct);
+        var source = new SwitchableAssemblySource(compiled.FirstHotfixAssemblyPath);
+        string[] shared = [typeof(IGenerationMarker).Assembly.GetName().Name!];
+        await using var first = new HotfixManager(source, shared);
+        await using var second = new HotfixManager(source, shared);
+        var a = (IHotfixRuntimeAccessor)first;
+        var b = (IHotfixRuntimeAccessor)second;
+        Assert.True((await first.ReloadAsync(ct)).Succeeded);
+
+        using (var parent = a.AcquireCurrent())
+        {
+            var old = parent.Snapshot;
+            source.AssemblyPath = compiled.SecondHotfixAssemblyPath;
+            Assert.True((await first.ReloadAsync(ct)).Succeeded);
+            Assert.True((await second.ReloadAsync(ct)).Succeeded);
+            Assert.NotSame(old, b.Current);
+            Assert.Same(b.Current.Services, ((IHotfixServiceProviderAccessor)second).Current);
+            using var child = b.AcquireCurrent();
+            Assert.Same(child.Snapshot, b.Current);
+            Assert.Same(child.Snapshot.DispatchTable, HotfixDispatch.ActiveTable);
+            Assert.Same(old, a.Current);
+            Assert.Same(old.Services, ((IHotfixServiceProviderAccessor)first).Current);
+            using (var grandchild = a.AcquireCurrent())
+            {
+                Assert.Same(old, grandchild.Snapshot);
+                Assert.Same(old.DispatchTable, HotfixDispatch.ActiveTable);
+                Assert.Same(child.Snapshot, b.Current);
+            }
+            Assert.Same(child.Snapshot.DispatchTable, HotfixDispatch.ActiveTable);
+            await Task.Run(child.Dispose, ct);
+            Assert.Same(old.DispatchTable, HotfixDispatch.ActiveTable);
+        }
+
+        Assert.Same(b.Current.DispatchTable, HotfixDispatch.Current);
+        await (stopLatest ? second : first).DisposeAsync();
+        Assert.Same((stopLatest ? a : b).Current.DispatchTable, HotfixDispatch.Current);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

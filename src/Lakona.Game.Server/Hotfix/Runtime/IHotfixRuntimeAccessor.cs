@@ -20,6 +20,16 @@ public interface IHotfixRuntimeAccessor
 
 public sealed class HotfixRuntimeSnapshot
 {
+    private object? _owner;
+
+    internal bool BelongsTo(object owner) => ReferenceEquals(Volatile.Read(ref _owner), owner);
+
+    internal void BindOwner(object owner)
+    {
+        if (Interlocked.CompareExchange(ref _owner, owner, null) is { } existing && !ReferenceEquals(owner, existing))
+            throw new InvalidOperationException("A Hotfix runtime cannot be published by another manager.");
+    }
+
     public HotfixRuntimeSnapshot(IHotfixServiceInvoker invoker, IServiceProvider services)
         : this(invoker, services, onRetired: null)
     {

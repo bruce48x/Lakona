@@ -25,8 +25,6 @@ internal sealed class HotfixDispatchRuntimeScope : IDisposable
         }
     }
 
-    internal static IServiceProvider? CurrentServices => CurrentSnapshot?.Services;
-
     internal static HotfixDispatchTable? CurrentTable => CurrentSnapshot?.DispatchTable;
 
     private static HotfixDispatchRuntimeContext? ResolveCurrent(out HotfixRuntimeSnapshot? snapshot)
