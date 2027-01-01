@@ -58,7 +58,7 @@ internal static class NotificationProxyTestHost
         }
     }
 
-    private sealed class SingleConnectionAcceptor(ITransport transport) : IRpcConnectionAcceptor
+    internal sealed class SingleConnectionAcceptor(ITransport transport) : IRpcConnectionAcceptor
     {
         private int _accepted;
         public string ListenAddress => "notification-test";

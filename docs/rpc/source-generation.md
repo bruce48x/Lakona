@@ -244,6 +244,25 @@ validation instead of duplicated declaration. A marked but unreferenced
 notification contract stays unused and produces no service-bound notification
 glue.
 
+## Automatic service registration
+
+Use matching versions of the RPC analyzer and server runtime. The generated
+assembly binder uses the runtime's registration batch and factory resolver.
+It scans its own assembly once and excludes generated client proxies by type.
+Each service needs one concrete, closed, non-nested implementation. Services
+without notifications require a public parameterless constructor. For a
+notification service, an exact public one-argument callback constructor wins.
+Otherwise one compatible wider argument is accepted. Multiple wider choices
+require an explicit factory. With no matching callback constructor, a public
+parameterless constructor is used.
+
+Each automatic assembly bind publishes service registrations, handlers and
+notification names together. A failure keeps earlier explicit registrations
+and discards the failed batch. Retry on a corrected assembly or configure
+an intentional subset with individual binders. Constructor bodies run later
+when a connection needs its service. External side effects in custom binders
+cannot be rolled back. Complete registration before starting the host.
+
 ## Generator Maintainability
 
 Generators are allowed to hide runtime glue from user projects, but they must

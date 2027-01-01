@@ -40,18 +40,88 @@ public delegate ValueTask RpcRawWriterHandler(
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class RpcServiceRegistry
 {
-    private readonly ConcurrentDictionary<(int serviceId, int methodId), RpcServiceRegistryEntry> _entries = new();
-    private readonly ConcurrentDictionary<int, object> _serviceRegistrations = new();
+    private sealed class Registrations
+    {
+        internal ConcurrentDictionary<(int, int), RpcServiceRegistryEntry> Entries { get; }
+        internal ConcurrentDictionary<(int, int), string> Notifications { get; }
+        internal HashSet<int> ScopedServices { get; }
 
-    private readonly ConcurrentDictionary<(int serviceId, int methodId), string> _notificationNames = new();
+        internal Registrations()
+        {
+            Entries = new();
+            Notifications = new();
+            ScopedServices = [];
+        }
 
-    internal void RegisterNotificationName(int serviceId, int methodId, string name) =>
-        _notificationNames[(serviceId, methodId)] = name;
+        internal Registrations(Registrations source)
+        {
+            Entries = new(source.Entries);
+            Notifications = new(source.Notifications);
+            ScopedServices = new(source.ScopedServices);
+        }
+    }
+
+    private readonly object _gate = new();
+    private volatile Registrations _registrations;
+    private long _revision;
+    private bool _sealed;
+
+    public RpcServiceRegistry() : this(new Registrations()) { }
+    private RpcServiceRegistry(Registrations registrations) => _registrations = registrations;
+
+    /// <summary>
+    /// Runs a synchronous generated binder against a private snapshot. All registrations
+    /// become visible together on success. Do not retain the supplied registry.
+    /// </summary>
+    public void RegisterBatch(Action<RpcServiceRegistry> bind)
+    {
+        ArgumentNullException.ThrowIfNull(bind);
+        RpcServiceRegistry staged;
+        long revision;
+        lock (_gate)
+        {
+            EnsureWritable();
+            revision = _revision;
+            staged = new RpcServiceRegistry(new Registrations(_registrations));
+        }
+        try
+        {
+            bind(staged);
+        }
+        finally
+        {
+            lock (staged._gate) staged._sealed = true;
+        }
+        lock (_gate)
+        {
+            EnsureWritable();
+            if (revision != _revision)
+                throw new InvalidOperationException("RPC registrations changed while binding generated services.");
+            _registrations = staged._registrations;
+            _revision++;
+        }
+    }
+
+    private void EnsureWritable()
+    {
+        if (_sealed)
+            throw new InvalidOperationException("The generated RPC registration batch has ended.");
+    }
+
+    internal void RegisterNotificationName(int serviceId, int methodId, string name)
+    {
+        lock (_gate)
+        {
+            EnsureWritable();
+            _registrations.Notifications[(serviceId, methodId)] = name;
+            _revision++;
+        }
+    }
 
     internal string ResolveNotificationName(int serviceId, int methodId) =>
-        _notificationNames.TryGetValue((serviceId, methodId), out var name) ? name : $"{serviceId}:{methodId}";
+        _registrations.Notifications.TryGetValue((serviceId, methodId), out var name) ? name : $"{serviceId}:{methodId}";
 
-    public bool IsEmpty => _entries.IsEmpty;
+    public bool IsEmpty => _registrations.Entries.IsEmpty;
 
     internal void Register(
         int serviceId,
@@ -66,10 +136,12 @@ public sealed class RpcServiceRegistry
         var entry = new RpcServiceRegistryEntry(
             handler,
             new RpcMethodDescriptor(serviceId, methodId, serviceName, methodName), typedRequest);
-        if (!_entries.TryAdd(key, entry))
+        lock (_gate)
         {
-            throw new InvalidOperationException(
-                $"RPC method {serviceId}:{methodId} is already registered.");
+            EnsureWritable();
+            if (!_registrations.Entries.TryAdd(key, entry))
+                throw new InvalidOperationException($"RPC method {serviceId}:{methodId} is already registered.");
+            _revision++;
         }
     }
 
@@ -90,10 +162,12 @@ public sealed class RpcServiceRegistry
                 current => factory(
                     current.ConnectionInfo,
                     new RpcNotificationChannel(current))));
-        if (!_serviceRegistrations.TryAdd(serviceId, registration))
+        lock (_gate)
         {
-            throw new InvalidOperationException(
-                $"RPC service {serviceId} is already registered.");
+            EnsureWritable();
+            if (!_registrations.ScopedServices.Add(serviceId))
+                throw new InvalidOperationException($"RPC service {serviceId} is already registered.");
+            _revision++;
         }
 
         return registration;
@@ -170,7 +244,7 @@ public sealed class RpcServiceRegistry
 
     internal bool TryGetHandler(int serviceId, int methodId, out RpcSessionHandler handler)
     {
-        if (_entries.TryGetValue((serviceId, methodId), out var entry))
+        if (_registrations.Entries.TryGetValue((serviceId, methodId), out var entry))
         {
             handler = entry.Handler;
             return true;
@@ -182,7 +256,7 @@ public sealed class RpcServiceRegistry
 
     public bool TryGetDescriptor(int serviceId, int methodId, out RpcMethodDescriptor descriptor)
     {
-        if (_entries.TryGetValue((serviceId, methodId), out var entry))
+        if (_registrations.Entries.TryGetValue((serviceId, methodId), out var entry))
         {
             descriptor = entry.Descriptor;
             return true;
@@ -193,10 +267,10 @@ public sealed class RpcServiceRegistry
     }
 
     internal bool IsTypedRequest(int serviceId, int methodId) =>
-        _entries.TryGetValue((serviceId, methodId), out var entry) && entry.TypedRequest;
+        _registrations.Entries.TryGetValue((serviceId, methodId), out var entry) && entry.TypedRequest;
 
     internal string ResolveDisplayName(int serviceId, int methodId) =>
-        _entries.TryGetValue((serviceId, methodId), out var entry) ? entry.DisplayName : $"{serviceId}:{methodId}";
+        _registrations.Entries.TryGetValue((serviceId, methodId), out var entry) ? entry.DisplayName : $"{serviceId}:{methodId}";
 
     private sealed record RpcServiceRegistryEntry(
         RpcSessionHandler Handler,

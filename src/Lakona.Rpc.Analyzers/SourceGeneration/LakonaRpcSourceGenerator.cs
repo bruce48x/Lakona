@@ -52,7 +52,7 @@ public sealed partial class LakonaRpcSourceGenerator : ISourceGenerator
                 EmitClient(context, services, options);
 
             if (options.GenerateServer)
-                EmitServer(context, services, options.ServerNamespace);
+                EmitServer(context, services, options);
         }
         catch (RpcDeclarationException error)
         {
@@ -97,8 +97,9 @@ public sealed partial class LakonaRpcSourceGenerator : ISourceGenerator
         }
     }
 
-    private static void EmitServer(GeneratorExecutionContext context, List<RpcServiceModel> services, string generatedNamespace)
+    private static void EmitServer(GeneratorExecutionContext context, List<RpcServiceModel> services, GeneratorOptions options)
     {
+        var generatedNamespace = options.ServerNamespace;
         foreach (var service in services)
         {
             context.AddSource(
@@ -115,6 +116,6 @@ public sealed partial class LakonaRpcSourceGenerator : ISourceGenerator
 
         context.AddSource(
             "AllServicesBinder.g.cs",
-            SourceText.From(ServerSourceEmitter.GenerateAllServicesBinder(services, generatedNamespace), Encoding.UTF8));
+            SourceText.From(ServerSourceEmitter.GenerateAllServicesBinder(services, options), Encoding.UTF8));
     }
 }

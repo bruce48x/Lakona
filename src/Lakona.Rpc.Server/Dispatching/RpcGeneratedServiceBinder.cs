@@ -16,8 +16,11 @@ public static class RpcGeneratedServiceBinder
                 $"No generated RPC service binder was found in assembly '{assembly.GetName().Name}'.");
         }
 
-        foreach (var bindMethod in bindMethods)
-            bindMethod.Invoke(null, [registry]);
+        registry.RegisterBatch(staged =>
+        {
+            foreach (var bindMethod in bindMethods)
+                bindMethod.Invoke(null, [staged]);
+        });
     }
 
     private static IEnumerable<MethodInfo> ResolveBindMethods(Assembly assembly)

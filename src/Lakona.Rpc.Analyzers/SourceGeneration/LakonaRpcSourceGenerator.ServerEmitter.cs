@@ -156,70 +156,31 @@ public sealed partial class LakonaRpcSourceGenerator
             return writer.ToString();
         }
 
-        public static string GenerateAllServicesBinder(List<RpcServiceModel> services, string generatedNamespace)
+        public static string GenerateAllServicesBinder(List<RpcServiceModel> services, GeneratorOptions options)
         {
             var writer = new SourceWriter();
             writer.Header();
-            writer.Line("using System;");
-            writer.Line("using System.Linq;");
-            writer.Line("using System.Reflection;");
             writer.Line($"using {ServerRuntimeUsing};");
             writer.Line();
-            writer.Line($"[assembly: RpcGeneratedServicesBinder(typeof({generatedNamespace}.AllServicesBinder))]");
+            writer.Line($"[assembly: RpcGeneratedServicesBinder(typeof({options.ServerNamespace}.AllServicesBinder))]");
             writer.Line();
-            writer.OpenBlock($"namespace {generatedNamespace}");
+            writer.OpenBlock($"namespace {options.ServerNamespace}");
             writer.OpenBlock("public static class AllServicesBinder");
             writer.OpenBlock("public static void BindAll(RpcServiceRegistry registry)");
+            var proxies = options.GenerateClient
+                ? string.Concat(services.Select(service => $", typeof(global::{options.ClientNamespace}.{Naming.GetClientTypeName(service.InterfaceName)})"))
+                : string.Empty;
+            writer.Line($"var factories = new RpcServiceFactories(typeof(AllServicesBinder).Assembly{proxies});");
+            writer.OpenBlock("registry.RegisterBatch(staged =>");
             foreach (var service in services)
             {
                 var binder = Naming.GetBinderTypeName(service.InterfaceName);
                 if (service.HasNotificationContract)
-                    writer.Line($"{binder}.Bind(registry, CreateNotificationServiceFactory<{service.FullName}, {service.NotificationContractFullName}>());");
+                    writer.Line($"{binder}.Bind(staged, factories.Create<{service.FullName}, {service.NotificationContractFullName}>());");
                 else
-                    writer.Line($"{binder}.BindFactory(registry, CreateServiceFactory<{service.FullName}>());");
+                    writer.Line($"{binder}.BindFactory(staged, factories.Create<{service.FullName}>());");
             }
-            writer.CloseBlock();
-            writer.Line();
-            writer.OpenBlock("private static Func<RpcConnectionInfo, TService> CreateServiceFactory<TService>()");
-            writer.Line("var implType = ResolveImplementationType(typeof(TService));");
-            writer.Line("var ctor = implType.GetConstructor(Type.EmptyTypes);");
-            writer.OpenBlock("if (ctor is null)");
-            writer.Line("throw new InvalidOperationException($\"No public parameterless constructor found for service implementation '{implType.FullName}'.\");");
-            writer.CloseBlock();
-            writer.Line("return _ => (TService)ctor.Invoke(Array.Empty<object?>());");
-            writer.CloseBlock();
-            writer.Line();
-            writer.OpenBlock("private static Func<TNotificationContract, TService> CreateNotificationServiceFactory<TService, TNotificationContract>()");
-            writer.Line("var implType = ResolveImplementationType(typeof(TService));");
-            writer.Line("var notificationContractType = typeof(TNotificationContract);");
-            writer.Line("var notificationCtor = implType.GetConstructors(BindingFlags.Public | BindingFlags.Instance)");
-            writer.Line("    .SingleOrDefault(static ctor =>");
-            writer.Line("    {");
-            writer.Line("        var parameters = ctor.GetParameters();");
-            writer.Line("        return parameters.Length == 1 && parameters[0].ParameterType.IsAssignableFrom(typeof(TNotificationContract));");
-            writer.Line("    });");
-            writer.OpenBlock("if (notificationCtor is not null)");
-            writer.Line("return notifications => (TService)notificationCtor.Invoke(new object?[] { notifications });");
-            writer.CloseBlock();
-            writer.Line("var defaultCtor = implType.GetConstructor(Type.EmptyTypes);");
-            writer.OpenBlock("if (defaultCtor is not null)");
-            writer.Line("return _ => (TService)defaultCtor.Invoke(Array.Empty<object?>());");
-            writer.CloseBlock();
-            writer.Line("throw new InvalidOperationException($\"No suitable public constructor found for service implementation '{implType.FullName}'. Expected either a parameterless constructor or one accepting '{notificationContractType.FullName}'.\");");
-            writer.CloseBlock();
-            writer.Line();
-            writer.OpenBlock("private static Type ResolveImplementationType(Type serviceType)");
-            writer.Line("var implementations = typeof(AllServicesBinder).Assembly.GetTypes()");
-            writer.Line("    .Where(type => !type.IsAbstract && !type.IsInterface && !type.IsNested && serviceType.IsAssignableFrom(type))");
-            writer.Line("    .ToArray();");
-            writer.OpenBlock("if (implementations.Length == 1)");
-            writer.Line("return implementations[0];");
-            writer.CloseBlock();
-            writer.OpenBlock("if (implementations.Length == 0)");
-            writer.Line("throw new InvalidOperationException($\"No service implementation found for '{serviceType.FullName}' in assembly '{typeof(AllServicesBinder).Assembly.GetName().Name}'.\");");
-            writer.CloseBlock();
-            writer.Line("var names = string.Join(\", \", implementations.Select(static type => type.FullName));");
-            writer.Line("throw new InvalidOperationException($\"Multiple service implementations found for '{serviceType.FullName}': {names}. Use individual generated binders when you need explicit service instances or factories instead.\");");
+            writer.CloseBlock(");");
             writer.CloseBlock();
             writer.CloseBlock();
             writer.CloseBlock();
