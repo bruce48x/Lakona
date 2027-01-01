@@ -8,6 +8,7 @@ successful graceful shutdown.
 
 import argparse
 import concurrent.futures
+from contextlib import contextmanager
 import ctypes
 import hashlib
 import json
@@ -28,6 +29,37 @@ import uuid
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+def owner_key(value):
+    return value["Node"], value["Incarnation"]
+
+
+def views_match(expected, active_views, table):
+    committed = sorted(owner_key(row) for row in table if row["Status"] == "Active")
+    return committed == expected and all(sorted(map(owner_key, view)) == expected for view in active_views)
+
+
+def audit_requests(events, expected):
+    """Journal outcomes and HTTP outcomes are deliberately independent."""
+    phases = {"completed": ["execute-enter", "execute-exit"],
+              "completed-no-reply": ["execute-enter", "execute-exit"],
+              "interrupted": ["execute-enter"], "rejected": []}
+    observed = {request: [] for request in expected}
+    for event in events:
+        if event["Kind"] not in ("execute-enter", "execute-exit"):
+            continue
+        value = event["Value"]
+        request = value["RequestId"]
+        require(request in expected, f"Unrequested execution: {event}")
+        owner, _ = expected[request]
+        require(event["Pid"] == owner["Pid"] and owner_key(value) == owner_key(owner)
+                and value["Activation"] == owner["Activation"],
+                f"Execution moved: {event}, expected {owner}")
+        observed[request].append(event["Kind"])
+    for request, (_, outcome) in expected.items():
+        require(observed[request] == phases[outcome],
+                f"{request}: expected {outcome}, observed {observed[request]}")
 
 
 def eventually(check, description, timeout=30):
@@ -72,7 +104,7 @@ def windows_signal(pid):
 
 
 class Node:
-    def __init__(self, run, name, role, connection, suffix="", host_deadline=None):
+    def __init__(self, run, name, role, connection, suffix="", host_deadline=None, *, wait_ready=True):
         self.name = name
         self.root = run.root / (name + suffix)
         self.root.mkdir()
@@ -130,13 +162,19 @@ class Node:
             cwd=self.app, env=env, stdout=self.out, stderr=self.err, **options)
         self.interrupted = False
         run.nodes.append(self)
-        eventually(self.ready, f"{name} Ready", 60)
-        self.identity = self.request("status")
+        if wait_ready:
+            self.await_ready(run)
+
+    def await_ready(self, run):
+        eventually(self.ready, f"{self.name} Ready", 60)
+        self.identity = self.request("view")
+        require(self.identity["Pid"] == self.process.pid and self.identity["Node"] == self.name,
+                f"Probe answered by the wrong process: {self.identity}")
         run.result["processes"].append({
-            "node": name, "pid": self.process.pid, "incarnation": self.identity["Incarnation"],
+            "node": self.name, "pid": self.process.pid, "incarnation": self.identity["Incarnation"],
             "http": self.http, "health": self.health, "tcp": self.cluster,
         })
-        print(f"Ready {name} pid={self.process.pid} incarnation={self.identity['Incarnation']}", flush=True)
+        print(f"Ready {self.name} pid={self.process.pid} incarnation={self.identity['Incarnation']}", flush=True)
 
     def alive(self):
         require(self.process.poll() is None,
@@ -179,7 +217,7 @@ class Node:
         send_interrupt(self.process.pid)
         self.interrupted = True
 
-    def stopped(self):
+    def stopped(self, *, expect_clean_logs=True):
         code = self.process.wait(timeout=60)
         self.out.flush()
         self.err.flush()
@@ -191,8 +229,20 @@ class Node:
         require(not (self.root / "stderr.log").read_text(encoding="utf-8").strip(),
                 f"{self.name} wrote stderr")
         stdout = (self.root / "stdout.log").read_text(encoding="utf-8")
-        require("fail:" not in stdout and "warn:" not in stdout,
-                f"{self.name} logged a warning/error; see stdout.log")
+        if expect_clean_logs:
+            require("fail:" not in stdout and "warn:" not in stdout,
+                    f"{self.name} logged a warning/error; see stdout.log")
+
+    def fenced(self, expected_reason):
+        code = self.process.wait(timeout=60)
+        reason, = self.events("shutdown-reason")
+        withdrawal, = self.events("withdrawal-result")
+        require(code == 0 and reason["Value"]["Reason"] == expected_reason,
+                f"Expected self-stop after {expected_reason}: exit={code}, reason={reason}")
+        require(withdrawal["Value"] == {"AdmissionClosed": True, "Drain": "Completed",
+                                        "Stopping": "NotAttempted", "Dead": "NotAttempted"},
+                f"Incorrect withdrawal after loss of membership: {withdrawal}")
+        return {"pid": self.process.pid, "reason": reason, "withdrawal": withdrawal, "exit_code": code}
 
 
 class Run:
@@ -204,21 +254,23 @@ class Run:
         self.app = base / "build/bin/Lakona.Game.ProcessTests.App/release"
         self.hotfix = base / "build/bin/Lakona.Game.ProcessTests.Hotfix/release"
         self.nodes = []
-        self.container = "lakona-shutdown-process-" + uuid.uuid4().hex[:10]
-        self.container_started = False
+        self.container_name = "lakona-shutdown-process-" + uuid.uuid4().hex
+        self.container = None
+        self.expected = {}
         self.result = {"passed": False, "processes": [], "handoffs": [], "traffic": [],
                        "signal": "CTRL_C_EVENT" if os.name == "nt" else "SIGINT"}
         self.result["server_dll_sha256"] = hashlib.sha256((self.app / "Lakona.Game.Server.dll").read_bytes()).hexdigest()
 
     def start_database(self):
         schema = self.repo / "src/Lakona.Game.Clustering.Postgres/database/postgresql/membership.sql"
-        subprocess.run([
-            "docker", "run", "-d", "--rm", "--name", self.container,
+        self.container = subprocess.run([
+            "docker", "run", "-d", "--rm", "--name", self.container_name,
+            "--label", f"lakona.process-test={self.container_name}",
             "-p", "127.0.0.1::5432", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
             "-e", "POSTGRES_USER=lakona", "-e", "POSTGRES_DB=shutdown",
             "--mount", f"type=bind,source={schema},target=/docker-entrypoint-initdb.d/membership.sql,readonly",
-            "postgres:18-alpine"], check=True, capture_output=True, text=True, timeout=60)
-        self.container_started = True
+            "postgres:18-alpine"], check=True, capture_output=True, text=True, timeout=180).stdout.strip()
+        self.verify_database_owner()
         endpoint = subprocess.check_output(["docker", "port", self.container, "5432/tcp"], text=True).strip()
         port = int(endpoint.rsplit(":", 1)[1])
         eventually(lambda: subprocess.run([
@@ -227,12 +279,61 @@ class Run:
             "PostgreSQL schema initialization", 45)
         return f"Host=127.0.0.1;Port={port};Database=shutdown;Username=lakona"
 
+    def verify_database_owner(self):
+        details, = json.loads(subprocess.check_output(["docker", "inspect", self.container], timeout=10))
+        require(details["Id"] == self.container and
+                details["Config"]["Labels"].get("lakona.process-test") == self.container_name,
+                "Refusing to operate on a database outside this process-test run")
+
+    def database_command(self, database, statement):
+        self.verify_database_owner()
+        return subprocess.check_output([
+            "docker", "exec", self.container, "psql", "-X", "-v", "ON_ERROR_STOP=1",
+            "-U", "lakona", "-d", database, "-tAc", statement], text=True, timeout=15)
+
+    def membership_rows(self):
+        return json.loads(self.database_command("shutdown", """
+            SELECT coalesce(json_agg(json_build_object(
+                'node', node_id, 'incarnation', node_incarnation, 'status', status)), '[]'::json)
+            FROM lakona_membership_member
+        """))
+
+    @contextmanager
+    def unavailable_membership(self):
+        # Only disconnect this run's dedicated database. Peer TCP stays up.
+        try:
+            self.database_command("postgres", "ALTER DATABASE shutdown ALLOW_CONNECTIONS false")
+            self.database_command("postgres", """
+                SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'shutdown'
+            """)
+            yield
+        finally:
+            self.database_command("postgres", "ALTER DATABASE shutdown ALLOW_CONNECTIONS true")
+
     def converge(self, nodes):
-        expected = sorted(node.name for node in nodes)
+        expected = sorted(owner_key(node.identity) for node in nodes)
+
         def converged():
-            snapshots = [node.request("status") for node in nodes]
-            return snapshots if all(sorted(item["Active"]) == expected for item in snapshots) else None
-        return eventually(converged, "all process membership views converge")
+            snapshots = [node.request("view") for node in nodes]
+            table = nodes[0].request("table")["Table"]
+            if views_match(expected, [item["Active"] for item in snapshots], table):
+                return {"views": snapshots, "table": table}
+
+        evidence = eventually(converged, f"all process views and committed membership converge on {expected}", 60)
+        self.result.setdefault("convergence", []).append(evidence)
+        return evidence["table"]
+
+    def expect(self, request, claim, outcome="completed"):
+        require(request not in self.expected, f"Duplicate request id {request}")
+        owner, = [node for node in self.nodes if owner_key(node.identity) == owner_key(claim)]
+        self.expected[request] = ({**claim, "Pid": owner.process.pid}, outcome)
+
+    def check_journal(self):
+        events = sorted([event for node in self.nodes for event in node.events()], key=lambda item: item["Ticks"])
+        (self.root / "merged-events.json").write_text(json.dumps(events, indent=2), encoding="utf-8")
+        (self.root / "expected.json").write_text(json.dumps(self.expected, indent=2), encoding="utf-8")
+        audit_requests(events, self.expected)
+        self.result["verified_requests"] = len(self.expected)
 
     def lookup(self, nodes, expected):
         observed = [node.request("lookup") for node in nodes]
@@ -241,11 +342,13 @@ class Run:
 
     def traffic(self, callers, expected, label, count=96):
         requests = [f"{label}-{i}" for i in range(count)]
+        for request in requests:
+            self.expect(request, expected)
         with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
             futures = [pool.submit(callers[i % len(callers)].request, "call", requestId=request)
                        for i, request in enumerate(requests)]
             replies = [future.result() for future in futures]
-        require({reply["RequestId"] for reply in replies} == set(requests), "Missing or repeated reply ids")
+        require([reply["RequestId"] for reply in replies] == requests, "Reply ids did not match their requests")
         require(all(all(reply[key] == expected[key] for key in ("Node", "Incarnation", "Activation"))
                     for reply in replies), "Traffic executed on a different activation")
         counts = sorted(reply["Count"] for reply in replies)
@@ -260,6 +363,8 @@ class Run:
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
             if hold_call:
+                self.expect(label + "-held", initial)
+                self.expect(label + "-rejected", initial, "rejected")
                 held = pool.submit(gateway.request, "call", requestId=label + "-held", hold=True)
                 eventually(lambda: any(event["Value"]["RequestId"] == label + "-held"
                                        for event in old.events("execute-enter")), "in-flight call entered")
@@ -268,7 +373,7 @@ class Run:
                 # Observe NotReady while the call is still blocked. Membership
                 # must remain Active until admitted work has drained.
                 eventually(lambda: not old.ready(), "old node closed readiness")
-                snapshot = gateway.request("status")
+                snapshot = gateway.request("table")
                 require(any(entry["Node"] == old.name and entry["Incarnation"] == initial["Incarnation"]
                             and entry["Status"] == "Active" for entry in snapshot["Table"]),
                         "Stopping was published before admitted work drained")
@@ -287,10 +392,11 @@ class Run:
                     raise AssertionError("Old node accepted new work after shutdown began")
                 old.release("call")
                 reply = held.result(timeout=15)
-                require(reply["Activation"] == initial["Activation"], "Held call moved activation")
+                require(reply["RequestId"] == label + "-held" and owner_key(reply) == owner_key(initial)
+                        and reply["Activation"] == initial["Activation"], "Held call moved activation")
             eventually(lambda: old.events("stop-enter"), "old ActorStop barrier")
             self.converge([gateway, survivor])
-            snapshot = gateway.request("status")
+            snapshot = gateway.request("table")
             require(any(entry["Node"] == old.name and entry["Incarnation"] == initial["Incarnation"]
                         and entry["Status"] == "Stopping" for entry in snapshot["Table"]),
                     "Old incarnation was not committed Stopping")
@@ -363,7 +469,126 @@ class Run:
             "overlapping_executions": 0, "duplicate_executions": 0,
             "actor_stop_count": len(stops),
         }
-        (self.root / "merged-events.json").write_text(json.dumps(events, indent=2), encoding="utf-8")
+
+    def start_cluster(self, connection, suffix=""):
+        nodes = [Node(self, name, role, connection, suffix) for name, role in (
+            ("gateway", "gateway"), ("worker-a", "worker"), ("worker-b", "worker"))]
+        self.converge(nodes)
+        return nodes
+
+    @staticmethod
+    def stop_after_fault(nodes):
+        for node in nodes:
+            node.interrupt()
+            # Surviving processes may have logged the injected peer/database failure.
+            node.stopped(expect_clean_logs=False)
+
+    def replace_owner(self, *, crash):
+        connection = self.start_database()
+        gateway, old, other = self.start_cluster(connection)
+        initial = gateway.request("ensure")
+        require(owner_key(initial) == owner_key(old.identity), f"Wrong initial owner {initial}")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            held = pool.submit(gateway.request, "call", requestId="old-held", hold=True)
+            try:
+                eventually(lambda: old.events("execute-enter"), "old process entered the held call")
+                if crash:
+                    # This exact child belongs to the fixture. Its death must never
+                    # count as a confirmed drain, ActorStop or a successful reply.
+                    old.process.kill()
+                    require(old.process.wait(timeout=15) != 0, "Fault injection failed")
+                    require(not old.events("stop-enter") and not old.events("withdrawal-result"),
+                            "Crash unexpectedly went through graceful shutdown")
+                    try:
+                        held.result(timeout=20)
+                    except urllib.error.HTTPError as error:
+                        failure = json.load(error)
+                        require(error.code == 503 and failure.get("Error") == "NodeUnavailableException",
+                                f"Unexpected interrupted response {error.code}: {failure}")
+                        self.result["interrupted"] = failure
+                        self.expect("old-held", initial, "interrupted")
+                    else:
+                        raise AssertionError("Interrupted request returned success")
+                    active = [gateway, other]
+                    target = other
+                else:
+                    target = Node(self, old.name, "worker", connection, "-restart")
+                    active = [gateway, other, target]
+
+                table = self.converge(active)
+                require(any(owner_key(row) == owner_key(initial) and row["Status"] == "Dead" for row in table),
+                        f"Original owner still authoritative: {table}")
+                if not crash:
+                    eventually(lambda: not old.ready(), "superseded process fenced while call remained in flight")
+                replacement = gateway.request("ensure")
+                require(owner_key(replacement) == owner_key(target.identity)
+                        and initial["Activation"] != replacement["Activation"], f"Invalid new claim {replacement}")
+                self.traffic([gateway, other], replacement, "new-owner", 24)
+                if crash:
+                    restarted = Node(self, old.name, "worker", connection, "-restart")
+                    active.append(restarted)
+                    self.converge(active)
+                    require(restarted.request("ensure") == replacement, "Restart stole live survivor claim")
+                else:
+                    old.alive()
+                    require(not held.done() and not old.events("execute-exit"),
+                            "Old call was no longer held when the new owner served traffic")
+                    old.release("call")
+                    reply = held.result(timeout=20)
+                    require(owner_key(reply) == owner_key(initial) and reply["Activation"] == initial["Activation"]
+                            and reply["RequestId"] == "old-held", f"Old request was replayed: {reply}")
+                    self.expect("old-held", initial)
+                    self.result["superseded"] = old.fenced("IdentityLost")
+                    release, = old.events("release-exit")
+                    require(release["Value"]["Released"] is False, "Old shutdown removed the new claim")
+            finally:
+                old.release("call")
+        require(gateway.request("release", claim=initial)["Released"] is False,
+                "A retired owner removed the replacement")
+        self.lookup(active, replacement)
+        self.traffic(active, replacement, "after-restart", 12)
+        self.stop_after_fault(active)
+
+    def membership_outage(self):
+        connection = self.start_database()
+        original = self.start_cluster(connection)
+        gateway, old, _ = original
+        initial = gateway.request("ensure")
+        self.traffic([gateway], initial, "warm", 1)
+        with self.unavailable_membership():
+            # Wait for real maintenance failures, not a fixed sleep that might
+            # end before the first refresh. Keep the route warm within grace.
+            def observed_failure(node):
+                return "Membership refresh failed" in (node.root / "stdout.log").read_text(encoding="utf-8")
+
+            eventually(lambda: all(observed_failure(node) for node in original), "all observers saw table outage")
+            reply = gateway.request("call", requestId="during-outage")
+            self.expect("during-outage", initial)
+            require(owner_key(reply) == owner_key(initial) and reply["Activation"] == initial["Activation"]
+                    and reply["RequestId"] == "during-outage", f"Cached route changed during outage: {reply}")
+        self.converge(original)
+        self.traffic([gateway], initial, "after-short-outage", 2)
+        with self.unavailable_membership():
+            self.result["fenced"] = [node.fenced("SafetyWindowExpired") for node in original]
+        rows = self.membership_rows()
+        self.result["before_cold_restart"] = rows
+        require(len(rows) == len(original) and all(row["status"] == 1 for row in rows),
+                f"Unavailable table recorded graceful withdrawal: {rows}")
+
+        # All three stale Active rows must be superseded before startup's
+        # two-way connectivity test can complete. Launch before waiting.
+        restarted = [Node(self, node.name, role, connection, "-new", wait_ready=False)
+                     for node, role in ((old, "worker"), (original[2], "worker"), (gateway, "gateway"))]
+        for node in restarted:
+            node.await_ready(self)
+        table = self.converge(restarted)
+        require({owner_key(row) for row in table if row["Status"] == "Dead"} ==
+                {owner_key(node.identity) for node in original}, f"Retired identities not fenced: {table}")
+        recovered = restarted[-1].request("ensure")
+        require(owner_key(recovered) == owner_key(restarted[0].identity)
+                and recovered["Activation"] != initial["Activation"], f"Stale claim reused: {recovered}")
+        self.traffic(restarted, recovered, "cold-recovery", 12)
+        self.stop_after_fault(restarted)
 
     def expired_drain(self):
         connection = self.start_database()
@@ -376,10 +601,11 @@ class Run:
         self.lookup([gateway, other], initial)
 
         def read_owner():
-            return next(row for row in gateway.request("status")["Table"]
+            return next(row for row in gateway.request("table")["Table"]
                         if row["Incarnation"] == initial["Incarnation"] and row["Node"] == old.name)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            self.expect("timeout-rejected", initial, "rejected")
             held = pool.submit(gateway.request, "call", requestId="timeout-held", hold=True)
             try:
                 eventually(lambda: old.events("execute-enter"), "method entered on the retiring process")
@@ -409,12 +635,15 @@ class Run:
                 old.release("call")
             try:
                 reply = held.result(timeout=15)
-                require(reply["Activation"] == initial["Activation"], "Held call moved to another activation")
+                require(reply["RequestId"] == "timeout-held" and owner_key(reply) == owner_key(initial)
+                        and reply["Activation"] == initial["Activation"], "Held call moved to another activation")
+                self.expect("timeout-held", initial)
             except urllib.error.HTTPError as error:
                 late = json.load(error)
                 require(error.code == 503 and late.get("Error") == "ActorCallTimeoutException",
                         f"Unexpected held request failure: {error.code}, {late}")
                 self.result["drain_timeout"]["late_reply"] = late
+                self.expect("timeout-held", initial, "completed-no-reply")
 
         code = old.process.wait(timeout=45)
         stderr = (old.root / "stderr.log").read_text(encoding="utf-8")
@@ -444,7 +673,6 @@ class Run:
         for node in [gateway, other, restarted]:
             node.interrupt()
             node.stopped()
-        self.result["passed"] = True
         print("PASS expired drain: held work retained ownership until exit and replacement", flush=True)
 
     def execute(self):
@@ -489,15 +717,10 @@ class Run:
                 "Last Active node did not finish its exact release on the empty ring")
         self.result["last_active_release"] = last_releases[0]
         self.audit()
-        # All hosts stopped before the isolated database is touched.
-        rows = subprocess.check_output([
-            "docker", "exec", self.container, "psql", "-U", "lakona", "-d", "shutdown", "-tAc",
-            "select coalesce(json_agg(json_build_object('node',node_id,'incarnation',node_incarnation,'status',status)), '[]'::json) from lakona_membership_member"
-        ], text=True)
-        self.result["final_membership"] = json.loads(rows)
+        # Read the final committed state after all hosts have exited.
+        self.result["final_membership"] = self.membership_rows()
         require(len(self.result["final_membership"]) == 4 and all(row["status"] == 3 for row in self.result["final_membership"]),
                 "Not all process incarnations committed Dead")
-        self.result["passed"] = True
 
     def cleanup(self):
         errors = []
@@ -515,11 +738,19 @@ class Run:
             node.out.close()
             node.err.close()
         # Keep dependencies alive if a shutdown is stuck, and report it as a failure.
-        if self.container_started and all(node.process.poll() is not None for node in self.nodes):
-            logs = subprocess.check_output(["docker", "logs", self.container], stderr=subprocess.STDOUT)
-            (self.root / "postgres.log").write_bytes(logs)
-            subprocess.run(["docker", "stop", self.container], check=True, capture_output=True, timeout=30)
-            self.result["database_removed_after_hosts_exited"] = True
+        if self.container and all(node.process.poll() is not None for node in self.nodes):
+            try:
+                self.verify_database_owner()
+                try:
+                    logs = subprocess.check_output(["docker", "logs", self.container], stderr=subprocess.STDOUT)
+                    (self.root / "postgres.log").write_bytes(logs)
+                    if "final_membership" not in self.result:
+                        self.result["final_membership"] = self.membership_rows()
+                finally:
+                    subprocess.run(["docker", "stop", self.container], check=True, capture_output=True, timeout=30)
+                    self.result["database_removed_after_hosts_exited"] = True
+            except Exception as error:
+                errors.append(f"PostgreSQL cleanup: {error}")
         if errors:
             self.result["passed"] = False
             self.result["cleanup_errors"] = errors
@@ -528,25 +759,35 @@ class Run:
         print(f"Evidence: {self.root}", flush=True)
 
 
+SCENARIOS = {
+    "graceful": Run.execute,
+    "timeout": Run.expired_drain,
+    "crash": lambda run: run.replace_owner(crash=True),
+    "replacement": lambda run: run.replace_owner(crash=False),
+    "outage": Run.membership_outage,
+}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path)
     parser.add_argument("--signal", type=int)
-    parser.add_argument("--scenario", choices=["all", "graceful", "timeout"], default="all")
+    parser.add_argument("--scenario", choices=["all", *SCENARIOS], default="all")
     args = parser.parse_args()
     if args.signal:
         windows_signal(args.signal)
         return 0
     success = True
-    for scenario in (["graceful", "timeout"] if args.scenario == "all" else [args.scenario]):
+    for scenario in (SCENARIOS if args.scenario == "all" else [args.scenario]):
         run = Run(args.repository.resolve())
         run.result["scenario"] = scenario
         try:
-            if scenario == "timeout":
-                run.expired_drain()
-            else:
-                run.execute()
+            SCENARIOS[scenario](run)
+            run.check_journal()
+            run.result["passed"] = True
+            print(f"PASS {scenario}: verified {len(run.expected)} request outcomes", flush=True)
         except Exception:
+            run.result["passed"] = False
             run.result["error"] = traceback.format_exc()
             print(run.result["error"], file=sys.stderr, flush=True)
         finally:

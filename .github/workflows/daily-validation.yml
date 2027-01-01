@@ -125,6 +125,38 @@ jobs:
           -Project tests/Lakona.Game.Server.Tests/Lakona.Game.Server.Tests.csproj
           -Suite Actors -ArtifactsPath artifacts/test
 
+  actor-process-recovery:
+    name: Verify Actor recovery across processes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Check stale views and mismatched execution evidence
+        run: python3 -B -m unittest discover -s scripts/game/ci -p test_actor_shutdown_processes.py
+
+      - name: Run handoff and recovery scenarios
+        shell: pwsh
+        run: ./scripts/game/ci/test-actor-shutdown-processes.ps1 -Python python3 -Scenario all
+
+      - name: Retain process logs and membership evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: actor-process-recovery
+          path: |
+            artifacts/shutdown-processes/**/*.log
+            artifacts/shutdown-processes/*/result.json
+            artifacts/shutdown-processes/*/expected.json
+            artifacts/shutdown-processes/*/merged-events.json
+            artifacts/shutdown-processes/*/*/events.jsonl
+
   godot-generated-project:
     name: Verify Godot three-node cluster (${{ matrix.transport }} + ${{ matrix.serializer }})
     runs-on: ubuntu-latest

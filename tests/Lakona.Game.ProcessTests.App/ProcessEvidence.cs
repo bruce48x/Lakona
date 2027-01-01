@@ -50,6 +50,8 @@ internal sealed class ObservedShutdown(ClusterShutdownStatus shutdown) : IHosted
     private Task Record(string name)
     {
         var result = shutdown.Current;
+        if (name == "withdrawal-result")
+            ProcessEvidence.Write("shutdown-reason", new { Reason = result.Reason.ToString() });
         ProcessEvidence.Write(name, new
         {
             result.AdmissionClosed,

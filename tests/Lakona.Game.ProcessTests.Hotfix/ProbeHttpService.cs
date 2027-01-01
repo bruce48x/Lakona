@@ -25,16 +25,24 @@ public sealed class ProbeHttpService(
         var token = call.CancellationToken;
         switch (action)
         {
-            case "status":
+            case "view":
                 var snapshot = membership.Current;
-                var committed = await table.ReadOrCreateAsync(token);
                 return LakonaHttpResponse.Json(new
                 {
                     Node = local.NodeId.Value, Pid = Environment.ProcessId,
                     Incarnation = local.Reference!.Incarnation.Value.ToString("N"),
                     View = snapshot.View.Value,
                     Active = snapshot.Members.Where(member => member.State == ClusterMemberState.Active)
-                        .Select(member => member.Reference.Node.Value).ToArray(),
+                        .Select(member => new
+                        {
+                            Node = member.Reference.Node.Value,
+                            Incarnation = member.Reference.Incarnation.Value.ToString("N")
+                        }).ToArray()
+                });
+            case "table":
+                var committed = await table.ReadOrCreateAsync(token);
+                return LakonaHttpResponse.Json(new
+                {
                     Table = committed.Entries.Select(entry => new
                     {
                         Node = entry.Reference.Node.Value,

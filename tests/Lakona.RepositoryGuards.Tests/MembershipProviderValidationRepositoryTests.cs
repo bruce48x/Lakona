@@ -1,10 +1,44 @@
 using Xunit;
+using YamlDotNet.RepresentationModel;
 
 namespace Lakona.RepositoryGuards.Tests;
 
 public sealed class MembershipProviderValidationRepositoryTests
 {
     private const string RequiredEnvironmentVariable = "LAKONA_REQUIRE_MEMBERSHIP_PROVIDER_TESTS";
+
+    [Fact]
+    public void DailyValidation_RunsTheCompleteProcessFixtureOnceOutsideMatrices()
+    {
+        var workflows = Path.Combine(RepositoryRoot.Find(), ".github", "workflows");
+        var commands = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(workflows)
+                     .Where(path => Path.GetExtension(path) is ".yml" or ".yaml"))
+        {
+            using var reader = File.OpenText(file);
+            var yaml = new YamlStream();
+            yaml.Load(reader);
+            var jobs = (YamlMappingNode)Assert.Single(yaml.Documents).RootNode["jobs"];
+            foreach (var job in jobs.Children.Values.Cast<YamlMappingNode>())
+            {
+                if (!job.Children.TryGetValue("steps", out var steps)) continue;
+                foreach (var step in ((YamlSequenceNode)steps).Children.Cast<YamlMappingNode>())
+                {
+                    if (!step.Children.TryGetValue("run", out var run)) continue;
+                    foreach (var command in run.ToString().Split('\n'))
+                    {
+                        if (!command.Contains("test-actor-shutdown-processes.ps1", StringComparison.Ordinal)) continue;
+                        Assert.Equal("daily-validation.yml", Path.GetFileName(file));
+                        Assert.False(job.Children.ContainsKey("strategy"));
+                        Assert.False(step.Children.ContainsKey("continue-on-error"));
+                        commands.Add(command);
+                    }
+                }
+            }
+        }
+
+        Assert.Contains("-Scenario all", Assert.Single(commands), StringComparison.Ordinal);
+    }
 
     [Fact]
     public void DailyValidation_RunsEveryMembershipProviderAgainstTheSharedContract()

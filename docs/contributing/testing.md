@@ -277,15 +277,30 @@ A second run holds a real method beyond the framework drain deadline with a
 longer host stop budget. It requires an explicit timeout decision, a rejected
 new request, one uninterrupted owner, no graceful Membership writes and a
 nonzero exit caused by the drain failure. Only after the old process exits may
-a new incarnation recover the Actor. Use `-Scenario graceful` or
-`-Scenario timeout` to rerun one case. Both run by default.
+a new incarnation recover the Actor.
+
+The daily and manual `Daily Validation` process job runs these cases once
+alongside three failure scenarios. Select a single case with `-Scenario`.
+
+| Scenario | Required outcome |
+| --- | --- |
+| `graceful` | Ordered drain, handoff and final cleanup described above. |
+| `timeout` | Preserve the failed drain through host shutdown and restart. |
+| `crash` | Kill only the held test worker. Record one execution entry with no exit and an unavailable response. A surviving worker takes over before the crashed name rejoins. |
+| `replacement` | Start a new process with the same name while the original call is in flight. Only the new identity owns the current claim. The admitted old call may finish. Its cleanup cannot erase that claim. |
+| `outage` | Temporarily deny connections to the run's own PostgreSQL database. Confirm warm routing during a short outage. During a sustained outage all three processes must close admission and exit before cold recovery. |
+
+Each convergence check compares the local views and an independent table
+read by node and incarnation. The driver checks each request ID against
+its intended process, incarnation and activation, including calls that never
+entered, entered without a recorded exit or finished without a confirmed reply.
 
 Logs, identities, exit codes, merged journals and `result.json` are retained
 under `artifacts/shutdown-processes/<run>/`. A timed-out or forcibly killed node
 is never counted as a passing shutdown. The database is stopped only after all
 test processes exit; if cleanup is stuck, the script reports failure and leaves
-the dependency available for diagnosis. The controlled handoff and timeout
-scenarios do not establish arbitrary partition or database-outage safety.
+the dependency available for diagnosis. These scenarios do not establish
+arbitrary network partition safety or guarantee protection of external writes.
 
 ### Scheduled and sample validation
 

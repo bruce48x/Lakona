@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Runs deterministic Actor handoffs during graceful shutdown over real TCP and PostgreSQL.
+Verifies Actor handoff and failure recovery over real TCP and PostgreSQL.
 .DESCRIPTION
 Requires .NET 10, Docker and Python 3.10+. Uses an isolated temporary PostgreSQL
 container and hidden child consoles on Windows. No force-kill is used to pass
@@ -11,7 +11,7 @@ shutdown assertions. Evidence is retained beneath artifacts/shutdown-processes.
 param(
     [string]$Python = "python",
     [switch]$SkipBuild,
-    [ValidateSet('all', 'graceful', 'timeout')] [string]$Scenario = 'all'
+    [ValidateSet('all', 'graceful', 'timeout', 'crash', 'replacement', 'outage')] [string]$Scenario = 'all'
 )
 
 $ErrorActionPreference = "Stop"
