@@ -23,6 +23,7 @@ namespace Shared.Contracts
         {
             public const int BindAsync = 1;
             public const int SendAsync = 2;
+            public const int ReadAsync = 3;
         }
 
         public static class ChatNotifications

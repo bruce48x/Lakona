@@ -40,7 +40,7 @@ namespace Server.Hotfix.Chat
                             call.Request.OwnerKey,
                             call.Request.SessionId)
                     });
-            if (result is not null)
+            if (result.Recipients.Count > 0)
             {
                 _notifications.UserLeft(result.Recipients, result.Name);
             }

@@ -28,6 +28,9 @@ namespace Client.Chat
             await _chatService.BindAsync(new ChatBindRequest());
         }
 
+        public ValueTask<ChatRoomUpdate> ReadAsync(long afterSequence) =>
+            _chatService.ReadAsync(new ChatReadRequest { AfterSequence = afterSequence });
+
         public async Task SendAsync(string text)
         {
             await _chatService.SendAsync(new ChatSendRequest { Text = text });

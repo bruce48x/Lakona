@@ -12,6 +12,7 @@ namespace Server.App.Chat
     {
         internal const int MaxRecentMessages = 100;
         internal readonly Dictionary<GameSessionKey, ChatRoomMember> Members = new();
+        internal long LastMessageSequence;
         internal readonly Queue<ChatMessage> RecentMessages = new();
     }
 

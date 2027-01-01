@@ -8,7 +8,8 @@
     console client harness from the sample's LoginClient.cs and ChatClient.cs,
     sends real WebSocket/MemoryPack RPC requests, verifies the login response,
     checks pushes and recovery with two clients, and stops the server.
-    -VerifyHotfixWatcher changes only this run's copy of the sample.
+    -VerifyHotfixWatcher and -VerifyBackpressure change only this run's copy.
+    The pressure check fills one session queue and reconciles a rejected echo.
     -TimeoutSeconds bounds server readiness and each client push or phase wait.
 #>
 
@@ -23,6 +24,8 @@ param(
     [string]$MessageText = "E2E-GodotChat message",
 
     [switch]$VerifyHotfixWatcher,
+
+    [switch]$VerifyBackpressure,
 
     [switch]$KeepArtifacts
 )
@@ -153,6 +156,49 @@ function Copy-ChatSample([string]$Source, [string]$Destination) {
     }
 }
 
+function Enable-ChatAdmissionProbe {
+    # Only the isolated server is changed. Pause the real queue worker after
+    # admission and before assigning a reliable push sequence.
+    $settings = Join-Path $artifactsRoot 'Server/App/appsettings.json'
+    $config = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json -AsHashtable
+    $config.Lakona.Notifications = @{ MaximumPendingPerSession = 1 }
+    $config | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $settings -Encoding UTF8
+    $program = Join-Path $artifactsRoot 'Server/App/Program.cs'
+    $source = [IO.File]::ReadAllText($program)
+    $marker = 'new MemoryPackRpcSerializer()'
+    if (!$source.Contains($marker)) { throw 'Chat serializer registration changed.' }
+    $probe = @'
+using System.Buffers;
+using Lakona.Rpc.Core;
+using Lakona.Rpc.Serializer.MemoryPack;
+using Shared.Contracts.Chat;
+
+internal sealed class AdmissionProbe : IRpcSerializer
+{
+    private readonly IRpcSerializer _inner = new MemoryPackRpcSerializer();
+    private static readonly string Root = __RUN_DIRECTORY__;
+
+    public void Serialize<T>(IBufferWriter<byte> destination, T value)
+    {
+        if (value is ChatMessage message && message.Text == Path.GetFileName(Root))
+        {
+            File.WriteAllText(Path.Combine(Root, "entered"), "ready");
+            if (!SpinWait.SpinUntil(() => File.Exists(Path.Combine(Root, "release")), TimeSpan.FromSeconds(__TIMEOUT__)))
+                throw new TimeoutException("The test did not release the Chat queue.");
+        }
+        _inner.Serialize(destination, value);
+    }
+
+    public T Deserialize<T>(ReadOnlySpan<byte> source) => _inner.Deserialize<T>(source);
+    public T Deserialize<T>(ReadOnlyMemory<byte> source) => _inner.Deserialize<T>(source);
+}
+'@
+    $probe = $probe.Replace('__RUN_DIRECTORY__', ($artifactsRoot | ConvertTo-Json -Compress))
+    $probe = $probe.Replace('__TIMEOUT__', [string]$TimeoutSeconds)
+    Set-Content -LiteralPath (Join-Path $artifactsRoot 'Server/App/AdmissionProbe.cs') -Value $probe -Encoding UTF8
+    [IO.File]::WriteAllText($program, $source.Replace($marker, 'new AdmissionProbe()'))
+}
+
 function Set-ChatServiceWatcherLog {
     param([string]$Token)
 
@@ -177,6 +223,7 @@ function Write-HarnessProject {
 
     $sharedProject = Join-Path $artifactsRoot "Shared/Shared.csproj"
     $loginClientSource = Join-Path $sampleRoot "Client/Scripts/Login/LoginClient.cs"
+    $historySource = Join-Path $sampleRoot "Client/Scripts/Chat/ChatHistory.cs"
     $chatClientSource = Join-Path $sampleRoot "Client/Scripts/Chat/ChatClient.cs"
     $coreProject = Join-Path $repoRoot "src/Lakona.Rpc.Core/Lakona.Rpc.Core.csproj"
     $rpcClientProject = Join-Path $repoRoot "src/Lakona.Rpc.Client/Lakona.Rpc.Client.csproj"
@@ -203,6 +250,7 @@ function Write-HarnessProject {
 
   <ItemGroup>
     <Compile Include="$loginClientSource" Link="Client/Login/LoginClient.cs" />
+    <Compile Include="$historySource" Link="Client/Chat/ChatHistory.cs" />
     <Compile Include="$chatClientSource" Link="Client/Chat/ChatClient.cs" />
   </ItemGroup>
 
@@ -327,6 +375,65 @@ if (received.Text != messageText || received.SenderName != playerName)
     throw new InvalidOperationException("Received chat push did not match the sent message.");
 }
 
+var history = new ChatHistory();
+var displayed = new List<string>();
+void Display(string _, string text) => displayed.Add(text);
+void NoGap(long count) => throw new InvalidOperationException($"Lost {count} retained messages.");
+history.Merge(loginReply.RecentMessages, Display, null);
+var initial = await chatClient.ReadAsync(history.Sequence);
+history.Merge(initial.Messages, Display, NoGap);
+if (history.Sequence != received.RoomSequence || initial.MemberCount != loginReply.Members.Count ||
+    history.TryAdvance(received.RoomSequence))
+    throw new InvalidOperationException("Room history and the first live push disagreed.");
+
+string? rejected = null;
+if (args.Length > 4)
+{
+    var root = args[4];
+    if (args.Length != 5 || !Path.IsPathFullyQualified(root) || !Directory.Exists(root))
+        throw new ArgumentException("Expected one absolute admission probe directory.");
+    var blocked = Path.GetFileName(root);
+    rejected = blocked + "-rejected";
+    var next = blocked + "-next";
+    var first = chatClient.SendAsync(blocked);
+    try
+    {
+        using var limit = new CancellationTokenSource(timeout);
+        while (!File.Exists(Path.Combine(root, "entered"))) await Task.Delay(10, limit.Token);
+        await chatClient.SendAsync(rejected).WaitAsync(limit.Token);
+        if (first.IsCompleted) throw new InvalidOperationException("First message was not held in the queue.");
+        // The last message can be discovered even without a subsequent push.
+        var pending = await chatClient.ReadAsync(history.Sequence).AsTask().WaitAsync(limit.Token);
+        if (!pending.Messages.Select(m => m.Text).SequenceEqual(new[] { blocked, rejected }))
+            throw new InvalidOperationException("A rejected echo must remain committed exactly once.");
+    }
+    finally { File.WriteAllText(Path.Combine(root, "release"), "done"); }
+
+    await first.WaitAsync(timeout);
+    var a = await WaitForPushAsync(playerName, blocked, "held push");
+    if (!history.TryAdvance(a.RoomSequence)) throw new InvalidOperationException("Initial room order changed.");
+    await chatClient.SendAsync(next);
+    var c = await WaitForPushAsync(playerName, next, "next admitted push");
+    if (c.RoomSequence != a.RoomSequence + 2 || history.TryAdvance(c.RoomSequence))
+        throw new InvalidOperationException("The client advanced across a room gap.");
+    var update = await chatClient.ReadAsync(history.Sequence);
+    history.Merge(update.Messages, Display, NoGap);
+    history.Merge(update.Messages, Display, NoGap);
+    if (!displayed.TakeLast(2).SequenceEqual(new[] { rejected, next }) ||
+        displayed.Count(text => text == rejected) != 1 || history.TryAdvance(c.RoomSequence))
+        throw new InvalidOperationException("Room update duplicated or skipped the rejected message.");
+    for (var index = 0; index < 101; index++)
+        await chatClient.SendAsync($"window-{index}").WaitAsync(timeout);
+    var retained = await chatClient.ReadAsync(history.Sequence);
+    long missing = 0;
+    var suffix = new List<string>();
+    history.Merge(retained.Messages, (_, text) => suffix.Add(text), count => missing += count);
+    if (missing != 1 || !suffix.SequenceEqual(Enumerable.Range(1, 100).Select(i => $"window-{i}")))
+        throw new InvalidOperationException("Room history must report the gap and keep exactly the latest 100 messages.");
+    Console.WriteLine("[E2E] History truncation verified. One unavailable and 100 recovered.");
+    Console.WriteLine("[E2E] Backpressure verified. Rejected echo recovered once from room history.");
+}
+
 var peerName = playerName + "-peer";
 await using var peer = new LoginClient(new LakonaGameClientOptions(
     () => new WsTransport(endpoint),
@@ -361,6 +468,9 @@ if (replayedOne.Text != offlineOne || replayedTwo.Text != offlineTwo)
 var postRecovery = messageText + " after-recovery";
 await chatClient.SendAsync(postRecovery);
 await WaitForPushAsync(playerName, postRecovery, "post-recovery push through held proxy");
+
+if (rejected is not null && pushCounts.ContainsKey(playerName + "\n" + rejected))
+    throw new InvalidOperationException("Rejected echo incorrectly entered live delivery or reliable replay.");
 
 if (pushCounts.GetValueOrDefault(peerName + "\n" + offlineOne) != 1 ||
     pushCounts.GetValueOrDefault(peerName + "\n" + offlineTwo) != 1)
@@ -468,7 +578,9 @@ function Invoke-ClientFlow {
         [string]$Text
     )
 
-    $clientOutput = & dotnet run --project $harnessProject --no-build -- $endpoint $PlayerName $Text $TimeoutSeconds 2>&1
+    $probe = @()
+    if ($VerifyBackpressure -and $Label -eq "baseline") { $probe += $artifactsRoot }
+    $clientOutput = & dotnet run --project $harnessProject --no-build -- $endpoint $PlayerName $Text $TimeoutSeconds @probe 2>&1
     $clientExitCode = $LASTEXITCODE
     Add-Content -LiteralPath $clientOut -Value ""
     Add-Content -LiteralPath $clientOut -Value "== $Label =="
@@ -517,6 +629,7 @@ try {
     Assert-PortAvailable -HostName "127.0.0.1" -HostPort $Port
     Write-Host "Run directory: $artifactsRoot"
     Copy-ChatSample $sampleRoot $artifactsRoot
+    if ($VerifyBackpressure) { Enable-ChatAdmissionProbe }
 
     $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = "1"
 
@@ -552,6 +665,9 @@ try {
 
     Write-Step "Run real client RPC flow"
     Invoke-ClientFlow -Label "baseline" -Text $MessageText
+    if ($VerifyBackpressure -and !(Wait-FileContains -Path $serverOut -Text "Backpressure=1" -Seconds 5 -Process $serverProcess)) {
+        throw "No Chat admission warning was recorded. See $serverOut"
+    }
 
     if ($VerifyHotfixWatcher) {
         Invoke-HotfixWatcherVerification

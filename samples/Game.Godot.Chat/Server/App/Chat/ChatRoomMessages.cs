@@ -51,6 +51,16 @@ namespace Server.App.Chat
     }
 
     [MemoryPackable(GenerateType.VersionTolerant)]
+    public sealed partial class ChatRoomReadRequest
+    {
+        [MemoryPackOrder(0)]
+        public GameSessionKey Session { get; set; }
+
+        [MemoryPackOrder(1)]
+        public long AfterSequence { get; set; }
+    }
+
+    [MemoryPackable(GenerateType.VersionTolerant)]
     public sealed partial class ChatRoomLeaveRequest
     {
         [MemoryPackOrder(0)]

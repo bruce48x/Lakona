@@ -46,10 +46,24 @@ namespace Server.Hotfix.Chat
                         Session = session,
                         Text = FilterMessage(text)
                     });
-            if (result is not null)
-            {
-                _notifications.Message(result.Recipients, result.Message);
-            }
+
+            // The room has committed this message. A rejected notification
+            // is repaired by reading room history, never by sending it again.
+            _notifications.Message(result.Recipients, result.Message);
+        }
+
+        public ValueTask<ChatRoomUpdate> ReadAsync(ChatServiceCall<ChatReadRequest> call)
+        {
+            var session = call.CurrentSession
+                ?? throw new InvalidOperationException("Chat history requires an active Game Session.");
+            return _actors.Startup<ChatRoomActor>(ChatRoomIds.Global)
+                .CallAsync(
+                    static behavior => behavior.ReadAsync,
+                    new ChatRoomReadRequest
+                    {
+                        Session = session,
+                        AfterSequence = call.Request.AfterSequence
+                    });
         }
 
         private static string FilterMessage(string text)

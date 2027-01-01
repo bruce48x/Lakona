@@ -3,7 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Godot;
 using Shared.Contracts.Chat;
-using Client.Chat;
+using Lakona.Game.Client.Sessions;
 using Client.Login;
 
 namespace Client.Chat
@@ -18,6 +18,12 @@ namespace Client.Chat
         private RichTextLabel? _messageLog;
         private Label? _onlineCount;
         private bool _isSending;
+        private readonly ChatHistory _history = new();
+        private bool _bound;
+        private bool _reading;
+        private bool _readFailed;
+        private double _untilRead;
+        [Export(PropertyHint.Range, "1,60,1")] private double _refreshSeconds = 5;
 
         public override void _Ready()
         {
@@ -43,18 +49,15 @@ namespace Client.Chat
             _loginClient = loginClient;
             _client = new ChatClient(loginClient);
 
-            _client.OnMessageReceived += msg => CallDeferred(nameof(AppendMessageDeferred), msg.SenderName, msg.Text);
-            loginClient.OnUserJoined += member => CallDeferred(nameof(AppendSystemMessageDeferred), $"{member.Name} joined.");
-            loginClient.OnUserLeft += memberName => CallDeferred(nameof(AppendSystemMessageDeferred), $"{memberName} left.");
-            loginClient.OnDisconnected += () => CallDeferred(nameof(AppendSystemMessageDeferred), "Disconnected from server.");
+            _client.OnMessageReceived += ReceiveMessage;
+            loginClient.OnUserJoined += UserJoined;
+            loginClient.OnUserLeft += UserLeft;
+            loginClient.OnDisconnected += Disconnected;
 
             AppendSystemMessage($"Connected. {loginReply.Members.Count} online.");
             SetOnlineCount(loginReply.Members.Count);
 
-            foreach (var msg in loginReply.RecentMessages)
-            {
-                AppendMessageText(msg.SenderName, msg.Text);
-            }
+            _history.Merge(loginReply.RecentMessages, AppendMessageText, missing: null);
 
             SetSendBusy(true);
             _ = BindChatAsync(loginReply);
@@ -89,6 +92,7 @@ namespace Client.Chat
             try
             {
                 await _client.SendAsync(text);
+                if (_cts.IsCancellationRequested) return;
                 if (_messageField != null)
                 {
                     _messageField.Text = string.Empty;
@@ -96,22 +100,74 @@ namespace Client.Chat
             }
             catch (Exception ex)
             {
-                AppendSystemMessage($"Send failed: {ex.Message}");
+                if (!_cts.IsCancellationRequested) AppendSystemMessage($"Send status unknown. Checking room history. {ex.Message}");
             }
             finally
             {
-                SetSendBusy(false);
+                if (!_cts.IsCancellationRequested)
+                {
+                    _untilRead = 0;
+                    SetSendBusy(false);
+                }
             }
         }
 
-        public void AppendMessageDeferred(string senderName, string text)
+        private void ReceiveMessage(ChatMessage message) =>
+            CallDeferred(nameof(ReceiveDeferred), message.RoomSequence, message.SenderName, message.Text);
+        private void UserJoined(ChatMember member) => CallDeferred(nameof(PresenceDeferred), $"{member.Name} joined.");
+        private void UserLeft(string name) => CallDeferred(nameof(PresenceDeferred), $"{name} left.");
+        private void Disconnected() => CallDeferred(nameof(AppendSystemMessageDeferred), "Disconnected from server.");
+
+        public void ReceiveDeferred(long sequence, string senderName, string text)
         {
-            AppendMessageText(senderName, text);
+            if (_cts.IsCancellationRequested) return;
+            if (_history.TryAdvance(sequence)) AppendMessageText(senderName, text);
+            else if (sequence > _history.Sequence) _untilRead = 0;
+        }
+
+        public void PresenceDeferred(string text)
+        {
+            if (_cts.IsCancellationRequested) return;
+            AppendSystemMessage(text);
+            _untilRead = 0;
+        }
+
+        public override void _Process(double delta)
+        {
+            // A rejected final event has no later push to expose the gap.
+            if (!_bound || _reading || _client == null || _cts.IsCancellationRequested) return;
+            _untilRead -= delta;
+            if (_untilRead > 0) return;
+            _untilRead = Math.Max(1, _refreshSeconds);
+            if (_loginClient?.GameClient.Snapshot.Phase == ClientSessionPhase.Active)
+                _ = RefreshAsync(_client);
+        }
+
+        private async Task RefreshAsync(ChatClient client)
+        {
+            _reading = true;
+            try
+            {
+                var update = await client.ReadAsync(_history.Sequence);
+                if (_cts.IsCancellationRequested) return;
+                _history.Merge(update.Messages, AppendMessageText, count =>
+                    AppendSystemMessage($"{count} earlier messages are no longer available."));
+                SetOnlineCount(update.MemberCount);
+                _readFailed = false;
+            }
+            catch (Exception)
+            {
+                if (_cts.IsCancellationRequested) return;
+                if (!_readFailed) AppendSystemMessage("Room history unavailable. Retrying.");
+                _readFailed = true;
+                _untilRead = Math.Max(1, _refreshSeconds);
+            }
+            finally { _reading = false; }
         }
 
         public void AppendSystemMessageDeferred(string text)
         {
-            AppendSystemMessage(text);
+            if (!_cts.IsCancellationRequested) AppendSystemMessage(text);
         }
 
         private void AppendMessageText(string senderName, string text)
@@ -157,22 +213,27 @@ namespace Client.Chat
             try
             {
                 await _client.BindAsync(loginReply);
-                CallDeferred(nameof(SetSendBusyDeferred), false);
+                if (_cts.IsCancellationRequested) return;
+                _bound = true;
+                _untilRead = 0;
+                SetSendBusy(false);
             }
             catch (Exception ex)
             {
-                CallDeferred(nameof(AppendSystemMessageDeferred), $"Chat bind failed: {ex.Message}");
+                if (!_cts.IsCancellationRequested) AppendSystemMessage($"Chat bind failed: {ex.Message}");
             }
-        }
-
-        public void SetSendBusyDeferred(bool isBusy)
-        {
-            SetSendBusy(isBusy);
         }
 
         public override void _ExitTree()
         {
             _cts.Cancel();
+            if (_client != null) _client.OnMessageReceived -= ReceiveMessage;
+            if (_loginClient != null)
+            {
+                _loginClient.OnUserJoined -= UserJoined;
+                _loginClient.OnUserLeft -= UserLeft;
+                _loginClient.OnDisconnected -= Disconnected;
+            }
             var session = GetNode<ChatSession>("/root/ChatSession");
             if (session?.LoginClient is not null)
             {

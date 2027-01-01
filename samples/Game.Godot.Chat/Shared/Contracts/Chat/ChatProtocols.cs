@@ -12,6 +12,9 @@ namespace Shared.Contracts.Chat
 
         [RpcMethod(RpcContractIds.ChatServiceMethods.SendAsync)]
         ValueTask SendAsync(ChatSendRequest req);
+
+        [RpcMethod(RpcContractIds.ChatServiceMethods.ReadAsync)]
+        ValueTask<ChatRoomUpdate> ReadAsync(ChatReadRequest req);
     }
 
     [RpcNotificationContract]
