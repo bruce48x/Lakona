@@ -14,6 +14,43 @@ namespace Lakona.Game.Server.Tests;
 public sealed partial class ActorTimerTests
 {
     [Theory]
+    [InlineData(true, 1)]
+    [InlineData(true, -1)]
+    [InlineData(false, 1)]
+    [InlineData(false, -1)]
+    public async Task Utc_jump_during_registration_does_not_shift_the_first_or_periodic_deadline(
+        bool withArguments, int hours)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var time = new LakonaTimerSchedulerTests.ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        await using var fixture = new Fixture(time: time);
+        var owner = await fixture.CreateActorAsync("clock-jump");
+        var due = TimeSpan.FromSeconds(10);
+        var period = TimeSpan.FromSeconds(3);
+        time.JumpAfterNextUtcRead(TimeSpan.FromHours(hours));
+        await fixture.Catalog.AskAsync<TimerActor, TimerId>(owner.Context.Id, (self, _) =>
+        {
+            using var lease = fixture.AcquireCurrent();
+            using var scope = LakonaTimerRuntime.Enter(fixture.Backend, lease);
+            return new ValueTask<TimerId>(withArguments
+                ? self.CreatePeriodicTimer(static (TimerBehavior behavior) => behavior.TickAsync, due, period, 1)
+                : self.CreatePeriodicTimer(static (TimerBehavior behavior) => behavior.TickWithoutArgsAsync, due, period));
+        }, token);
+
+        await fixture.StartAsync();
+        await time.WaitForDeadlineAsync(time.GetUtcNow() + due, token);
+        Assert.Empty(fixture.Probe.Calls);
+        time.AdvanceMonotonic(due);
+        await fixture.Probe.NextAsync();
+        time.JumpUtc(TimeSpan.FromHours(-hours));
+        await time.WaitForDeadlineAsync(time.GetUtcNow() + period, token);
+        Assert.Single(fixture.Probe.Calls);
+        time.AdvanceMonotonic(period);
+        await fixture.Probe.NextAsync();
+        Assert.Equal(2, fixture.Probe.Calls.Count);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Argument_free_timer_registers_without_a_payload(bool periodic)

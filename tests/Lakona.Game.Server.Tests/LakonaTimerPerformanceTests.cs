@@ -515,7 +515,7 @@ public sealed class LakonaTimerPerformanceTests(ITestOutputHelper output)
                     serialized.JsonPayload,
                     DateTimeOffset.UtcNow.Add(period),
                     period,
-                    runtimeAccessor.Current.DispatchTable!.Version)));
+                    runtimeAccessor.Current.DispatchTable!.Version)), period);
                 return timerId;
             }
 

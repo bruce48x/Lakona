@@ -70,7 +70,7 @@ public sealed partial class LakonaTimerSchedulerTests
         try
         {
             await started.Task.WaitAsync(FailureDeadline, ct);
-            scheduler.Add(Assert.Single(source.Scheduler.Descriptors));
+            scheduler.Add(Assert.Single(source.Scheduler.Descriptors), TimeSpan.FromHours(1));
             Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => run.WaitAsync(FailureDeadline, ct)));
             Assert.True(lifetime.ApplicationStopping.IsCancellationRequested);
             Assert.False(failure.Data.Contains("Lakona.HostDisposalFailure"));

@@ -976,7 +976,7 @@ public sealed partial class LakonaTimerSchedulerTests : IDisposable
                 serialized.JsonPayload,
                 dueAtUtc,
                 period,
-                runtimeAccessor.Current.DispatchTable!.Version), owner));
+                runtimeAccessor.Current.DispatchTable!.Version), owner), dueAtUtc - Scheduler.GetUtcNow());
             return timerId;
         }
 
@@ -1257,11 +1257,21 @@ public sealed partial class LakonaTimerSchedulerTests : IDisposable
 
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
+        private TimeSpan nextJump;
+
+        public void JumpAfterNextUtcRead(TimeSpan offset)
+        {
+            lock (gate) nextJump = offset;
+        }
+
         public override DateTimeOffset GetUtcNow()
         {
             lock (gate)
             {
-                return utcNow;
+                var current = utcNow;
+                utcNow += nextJump;
+                nextJump = default;
+                return current;
             }
         }
 

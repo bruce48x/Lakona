@@ -628,7 +628,7 @@ public sealed class LakonaTimerIntegrationTests
         };
         foreach (var descriptor in cases)
         {
-            schedulerFixture.Scheduler.Add(TestTimer.WithOwner(descriptor));
+            schedulerFixture.Scheduler.Add(TestTimer.WithOwner(descriptor), dueAt - time.GetUtcNow());
         }
 
         await schedulerFixture.StartAsync(TestContext.Current.CancellationToken);
@@ -702,7 +702,7 @@ public sealed class LakonaTimerIntegrationTests
         };
         foreach (var descriptor in oneShots.Concat(periodic))
         {
-            schedulerFixture.Scheduler.Add(TestTimer.WithOwner(descriptor));
+            schedulerFixture.Scheduler.Add(TestTimer.WithOwner(descriptor), dueAt - time.GetUtcNow());
         }
 
         await schedulerFixture.StartAsync(TestContext.Current.CancellationToken);

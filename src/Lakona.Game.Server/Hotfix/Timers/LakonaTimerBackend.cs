@@ -34,7 +34,7 @@ internal sealed class LakonaTimerBackend : ILakonaTimerBackend
             callback.MethodName, callback.MethodId, typeof(void).Assembly.GetName().Name!,
             typeof(void).FullName!, "none", ReadOnlyMemory<byte>.Empty,
             scheduler.GetUtcNow().Add(dueTime), period, lease.Snapshot.DispatchTable.Version) { Owner = owner };
-        scheduler.Add(descriptor);
+        scheduler.Add(descriptor, dueTime);
         return descriptor.TimerId;
     }
 
@@ -46,7 +46,7 @@ internal sealed class LakonaTimerBackend : ILakonaTimerBackend
         where TActor : Actors.Actor where TBehavior : class
     {
         var descriptor = CreateActorDescriptor(actor, selector, dueTime, period, args);
-        scheduler.Add(descriptor);
+        scheduler.Add(descriptor, dueTime);
         return descriptor.TimerId;
     }
 

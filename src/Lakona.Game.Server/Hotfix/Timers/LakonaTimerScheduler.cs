@@ -116,13 +116,18 @@ internal sealed partial class LakonaTimerScheduler : IHostedService, IAsyncDispo
         }
     }
 
-    internal void Add(LakonaTimerDescriptor descriptor)
+    internal void Add(LakonaTimerDescriptor descriptor, TimeSpan dueTime)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
         ThrowIfUnavailable();
         ArgumentNullException.ThrowIfNull(descriptor.Owner);
         descriptor.Owner.Stopping.ThrowIfCancellationRequested();
-        var registration = new LakonaTimerRegistration(descriptor);
+        // A UTC correction during registration must never change the delay.
+        // Capture the monotonic deadline before waiting for the heap lock.
+        var registration = new LakonaTimerRegistration(descriptor)
+        {
+            NextDueTimestamp = AddTimestampDelta(timeProvider.GetTimestamp(), GetTimestampDelta(dueTime))
+        };
         try
         {
             var capacityExceeded = false;
@@ -142,7 +147,6 @@ internal sealed partial class LakonaTimerScheduler : IHostedService, IAsyncDispo
                         replaced.Destroy();
                     }
 
-                    registration.NextDueTimestamp = GetDueTimestamp(descriptor.NextDueAtUtc);
                     registrations[descriptor.TimerId] = registration;
                     EnqueueHeap(registration);
                     CompactHeapIfNeeded();
@@ -620,12 +624,6 @@ internal sealed partial class LakonaTimerScheduler : IHostedService, IAsyncDispo
                 heap.Count,
                 staleHeapEntryCount);
         }
-    }
-
-    private long GetDueTimestamp(DateTimeOffset dueAtUtc)
-    {
-        var delay = dueAtUtc - timeProvider.GetUtcNow();
-        return AddTimestampDelta(timeProvider.GetTimestamp(), GetTimestampDelta(delay));
     }
 
     private TimeSpan GetDelayUntilTimestamp(long dueTimestamp)

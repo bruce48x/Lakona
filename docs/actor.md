@@ -754,6 +754,11 @@ An asynchronous callback can create or cancel timers after an `await`.
 Its Hotfix scope remains active until the returned `ValueTask` completes,
 faults, or is canceled.
 
+The scheduler uses the requested relative delay and its monotonic clock for
+the first deadline, with or without timer arguments. UTC due times are for
+diagnostics. Correcting the wall clock during registration or between ticks
+does not move the scheduled deadline.
+
 Each timer has at most one pending or running callback. For a periodic timer,
 the next due time is `max(actualStart + period, completion)` using a monotonic
 clock. Slow callbacks do not build a historical backlog. Queue pressure delays
