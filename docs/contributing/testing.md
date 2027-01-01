@@ -1,46 +1,70 @@
 # Testing
 
-Tests must protect runtime contracts rather than mirror implementation details.
+Choose a test that can observe the contract you changed. A mailbox test
+can establish dispatch order. To verify that a second process can take
+over an Actor after shutdown, exercise the handoff across processes.
 
-Bootstrapper integration tests build through the production `BuildAsync`
-pipeline. They may supply the ServerApp assembly, a temporary Hotfix base
-directory, and endpoint test doubles; do not maintain a second startup or
-readiness composition in production code solely for tests. Hotfix composition
-tests call the shared internal composition boundary or load a real fixture
-through `HotfixManager`, rather than reflecting private manager methods.
+## Validation Scope and Completion
 
-## Validation Scope And Completion
-
-Select validation from the behavior changed, credible failure risks, and existing
-coverage. Reuse relevant tests first; add or update tests only where a changed
-contract or reproduced defect lacks meaningful coverage. A change need not
-modify test files when existing tests already cover the affected behavior.
-For reversible, low-impact edits that do not change behavior, do not add tests
-that merely restate the implementation.
+Start with the changed behavior, the ways it could fail, and the coverage
+you already have. Add or update a test when a changed contract or a
+reproduced defect lacks meaningful coverage. Existing tests may be enough.
+Avoid tests that simply mirror the implementation, especially for reversible
+edits that leave behavior unchanged.
 
 | Change | Default validation | Reason to expand |
 | --- | --- | --- |
-| Text, links, or skill instructions | Relevant document, metadata, link, and diff checks | Changed distribution or rendered output needs the corresponding checks |
+| Text, links, or skill instructions | Relevant [document, metadata, link, and diff checks](#documentation-consistency) | Changed distribution or rendered output needs the corresponding checks |
 | Local behavior | Build the affected dependency graph and run relevant behavioral tests | Missing coverage, a failure, or unresolved integration risk |
 | IDs, DTOs, serializers, or generated APIs | Relevant generator, compatibility, and affected consumer checks | Additional engine, transport, or language compatibility risk |
 | Resource startup, connectivity, or readiness | Relevant failure-path tests and real dependency startup checks | Changed node roles or topology |
-| Process wiring or recovery | The relevant process/container E2E | Explicit full-topology coverage or an applicable gate |
+| Process wiring or recovery | The relevant process or container E2E | Explicit full-topology coverage or an applicable gate |
 
-Treat the coverage table below as a map of contracts to assess, not a demand to
-run every listed scenario whenever any file in that area changes. Preserve
-required evidence for the affected contracts: compilation alone does not prove
-runtime behavior, and in-process tests do not prove process or socket behavior.
+Use the [coverage table](#coverage-by-contract) to identify the contracts
+at risk. A change in one area rarely requires every scenario in its row.
+Compilation alone cannot prove runtime behavior. In-process tests cannot
+establish that processes and sockets work together.
 
-A test command may supply the required build when it covers the same dependency
-graph, targets, and generator configuration. Avoid a separate duplicate build.
-Use `--no-restore` or `--no-build` only when the required inputs and outputs are
-known current. Complete applicable commit, push, CI, and release gates at their
-required stage; local focused validation does not replace those gates.
+A test command can supply the build if it covers the same dependency
+graph, targets, and generator configuration. Avoid duplicate builds.
+Use `--no-restore` or `--no-build` only when you know the inputs and
+outputs are current. Complete the applicable commit, push, CI, and release gates at
+their respective stages.
 
-Once relevant checks and current-stage gates pass, stop verification. Broaden or
-repeat it only after new changes, failures, or a concrete unresolved risk, and
-identify that reason. Report what was checked and any blocked or unverified
-outcomes; do not count a skipped check as a pass.
+Stop once the relevant checks and current-stage gates pass. Repeat or
+expand verification only for a new change, a failure, or a concrete
+unresolved risk. State the reason and report what passed, what failed,
+and what remains blocked or unverified. Report skipped tests separately.
+
+## Coverage by Contract
+
+| Area | Required coverage when changed |
+| --- | --- |
+| Actor messaging | Dispatch, responses, timeout, response validation, dead letters |
+| Actor mailbox | Ordering, non-concurrency, backpressure, stop drain, metrics |
+| Actor lifecycle | Startup, graceful stop, rollback, disposal |
+| Actor tooling | Generated extensions, clients, source shape, diagnostics |
+| RPC runtime | Encoding, dispatch, cleanup, admission, protocol limits |
+| Transports | Cancellation, disconnect, backpressure, framing, security |
+| Serializers | Roundtrips, compatibility, failure behavior |
+| Project tooling | CLI, dependency planning, layout, template output |
+| Game sessions | Resume, cleanup, callbacks, token validation, reliable push |
+| Cluster | Lookup, expiry, dispatch, stale registration, node restart |
+| Hotfix | Dispatch, reload, unload, watching, accessors, fallback |
+| Unity samples | EditMode or PlayMode coverage for runtime behavior and shape |
+
+### Ordering and Backlogs
+
+- Coordinate ordering assertions with explicit phase signals and gates.
+  A notification that a write has started does not freeze the connection
+  until the test resumes.
+- Test protocol deadlines separately. A watchdog bounds a stuck test.
+  A short peer timeout can race an ordering assertion.
+- To create a notification backlog, bind a controlled dispatch context,
+  pause entry, and observe receive or log events. Pump callbacks and check
+  each complete payload identity in order. Synchronously blocking a callback
+  on the runner's ambient context ties the result to unrelated scheduling.
+- Run cleanup even when assertions fail.
 
 ## Workflow selection
 
@@ -62,28 +86,26 @@ and Git, or update the test matcher when introducing new syntax.
 The release guard selects packages and Hub separately from the event filters.
 A matching path can require verification without changing a release identity.
 
-## Coverage By Contract
+## Repository Test Entry Point
 
-Ordering tests should use explicit phase signals and gates rather than racing
-an assertion against a short peer timeout. A signal that a write has started
-does not freeze connection state until the test resumes. Keep protocol deadline
-checks separate from ordering checks; the test watchdog bounds a stuck test,
-not the peer's expected response time. To create notification backlogs, bind a
-controlled dispatch context, pause entry, observe receive/log events, and pump
-callbacks while checking complete ordered payload identities. Synchronously
-blocking a callback on the test runner's ambient context couples the test to
-unrelated test scheduling. Ensure cleanup also runs when an assertion fails.
+When the scope or stage gate requires repository-wide validation, run
+the [test script](../../scripts/test.ps1) from the repository root.
 
-The repository test script builds `tests/Tests.slnx` and its fixtures once.
-To avoid races between test projects, it waits for each project's test run to
-finish before starting the next. The additional Release allocation check builds
-its own Release dependencies. The two ProcessTests projects, the two
+```powershell
+pwsh -NoProfile -File scripts/test.ps1
+```
+
+The script builds `tests/Tests.slnx` and its fixtures once for the selected
+configuration. It runs one project at a time to prevent races, isolates
+outputs by configuration, and keeps failure details and final summaries
+in the console. Find TRX results and hang sequences under
+`artifacts/test/<configuration>/results/<project>`. Five minutes without
+progress aborts the test host. Real dependency-packaging tests also cancel
+their build and run operations after three minutes per case.
+
+The two ProcessTests projects, the two
 Game.Testing fixtures and the Hub installation fixture are build inputs.
 The runner skips test discovery only for those five projects.
-
-The script uses minimal console logging, retaining failure
-details and final summaries, and writes TRX and hang sequences beneath
-`artifacts/test/<configuration>/results/<project>`.
 
 [Invoke-TestSuite.ps1](../../scripts/testing/Invoke-TestSuite.ps1) gives
 each invocation a unique TRX path. The runner checks the exit code, run
@@ -95,89 +117,29 @@ the packaged Windows installation test must execute and pass. Update the
 [selection and required cases](../../scripts/testing/TestEvidence.ps1)
 together when renaming a required test.
 
-Five minutes without test progress aborts the test host, so stalled tests can
-be identified before the CI job timeout. Real dependency-packaging tests also
-cancel their build and run operations after three minutes per case.
+The default Debug run also builds the Release dependencies for the cluster
+client cache-hit tests and runs those tests in Release. Both configurations
+check client reuse. The zero-allocation assertion requires optimized code
+because Debug async state machines are heap objects. Measurements run on
+a dedicated thread outside the test runner's synchronization context.
 
-The default Debug run additionally executes the cluster client cache-hit tests
-in Release. Client reuse is checked in both configurations; the zero-allocation
-contract applies to optimized code, because Debug async state machines are heap
-objects. Allocation measurements run on a dedicated thread, outside the test
-runner's synchronization context.
+Keep this orchestration in `scripts/test.ps1`. For long runs, use a persistent
+process or session and monitor it through completion without restarting it.
+When a source file moves or changes name, update any source-scan tests
+that read it under `src/**`.
 
-| Area | Required coverage when changed |
-| --- | --- |
-| Actor messaging | Dispatch, responses, timeout, response validation, dead letters |
-| Actor mailbox | Ordering, non-concurrency, backpressure, stop drain, metrics |
-| Actor lifecycle | Startup, graceful stop, rollback, disposal |
-| Actor tooling | Generated extensions, clients, source shape, diagnostics |
-| RPC runtime | Encoding, dispatch, cleanup, admission, protocol limits |
-| Transports | Cancellation, disconnect, backpressure, framing, security |
-| Serializers | Roundtrips, compatibility, failure behavior |
-| Starter/tooling | CLI, dependency planning, layout, template output |
-| Game sessions | Resume, cleanup, callbacks, token validation, reliable push |
-| Cluster | Lookup, expiry, dispatch, stale registration, node restart |
-| Hotfix | Dispatch, reload, unload, watching, accessors, fallback |
-| Unity samples | EditMode or PlayMode coverage for runtime behavior and shape |
-
-## RPC sample listeners
-
-After `scripts/rpc/check-generated-code.ps1` builds the four sample servers,
-run `pwsh -NoProfile -File scripts/rpc/test-sample-listeners.ps1` with the
-same `-Configuration`. The test uses the actual sample launcher with
-`-SkipBuild`. It runs the three Unity sample servers on loopback without
-starting the Unity editor, checks duplicate binds and verifies the original
-servers survive. It only stops processes started by this test.
-
-## Local package verification
-
-Run `pwsh -NoProfile -File scripts/run-e2e.ps1 -Feed LocalFeed -FindAvailablePort`
-to build the current packages, install their Tool in a new directory, and
-exercise login and push. The [candidate builder](../../scripts/nuget/ReleaseCandidates.ps1)
-discovers projects below `src` and builds the Release graph once. It checks
-the archive identities, dependencies, and payloads against the project versions
-and evaluated pack inputs. Each run retains `candidates.json` beside the report.
-
-The [restore checks](../../scripts/nuget/CandidateRestore.ps1) compare the
-installed Tool, generated skill files and restored Lakona packages to this
-batch. Use `-DependencySource` to select offline sources for other dependencies.
-Compose checks the published runtime dependencies and assemblies in the final
-image. The daily Godot job verifies the engine client and the server before
-starting the cluster. `ProjectReference` and `NuGetOrg` still run the source Tool.
-
-Both the scaffold matrix and the daily Godot script limit each external
-command to 600 seconds by default. Set `-CommandTimeoutSeconds` for slower
-builds. Readiness checks and the CI job keep their own limits. Each command
-streams stdout and stderr to separate files in the run's `logs` directory.
-On timeout the runner stops the process tree, checks exit and drains both
-streams. Cleanup failures fail the run even after a successful client check.
-For the matrix, inspect the error field in `summary.json` alongside the
-phase results. A failure preserves the scaffold and the original error.
-
-## Extracted server package
-
-Run `python scripts/game/ci/server_package.py --feed artifacts/nuget` after
-packing the release candidates. Use a feed containing the Tool and runtime
-packages selected by the [release workflow](nuget-publishing.md#what-gets-published).
-The workflow first installs the exact Tool in a clean store, compares each
-generated skill file to the repository and verifies server and client restores.
-The separate extraction check compares the installed Tool and restored runtime
-files to the selected archives, generates a Console project, packs its server
-for the current machine and extracts the full package. Four CLI processes concurrently
-install the same new version. Each successful return and a subsequent reinstall
-must preserve the entire verified tree and leave the pointer unchanged. The
-first boot must load the initial version. A live activation then selects the
-new version, which must survive restart. Both starts must report readiness and
-pass the generated client smoke scenario. The test overrides only loopback ports.
-The work directory holds the run's logs. Supply `--dependency-source` for
-each local non-Lakona feed when running offline.
-
-## Full application host tests
+## Full Application Host Tests
 
 Use the public `LakonaGameServer.BuildAsync` entry point (Game.Server 0.56.0+)
 when a test needs production App discovery, full Hotfix DLL scanning/loading,
 component startup, readiness and listeners. Do not reflect into the internal
 bootstrapper or `BuildAsyncForTesting`.
+
+Bootstrapper integration tests may supply a ServerApp assembly, a temporary
+Hotfix base directory, and endpoint doubles. Keep one production startup
+and readiness pipeline. Hotfix composition tests should call the shared
+internal composition boundary or load a real fixture through `HotfixManager`.
+Avoid reflection into private manager methods.
 
 For Game.Server 0.56.1+, assert initial Hotfix contract failures at `BuildAsync`.
 A component registration probe should observe zero calls on failure. Use
@@ -229,23 +191,10 @@ rollback and retry, see
 [BootstrapperLifecycleTests](../../tests/Lakona.Game.Server.Tests/Hosting/BootstrapperLifecycleTests.cs).
 It calls the public builder, loads a real Hotfix artifact, and enters the actual
 Actor mailbox. Use stable lifecycle contracts or external RPC for Hotfix business
-entry points; do not resolve types from a separately loaded copy of the Hotfix DLL.
+entry points. Do not resolve types from a separate copy of the Hotfix DLL.
+Those types have a different identity from the ones the host loaded.
 
-## Multi-node integration tests
-
-Use `Lakona.Game.Testing` when one test needs several independent Lakona hosts
-and the real Membership, Actor Directory, activation catalog, routing, or node
-lifecycle. The package replaces only the infrastructure boundary which would
-otherwise require processes and sockets: all nodes share one in-memory
-Membership Table and use a programmable in-memory cluster network.
-
-The test fixture, not `Lakona.Game.Testing`, owns application databases and
-caches. Start PostgreSQL, MySQL, Redis, or another dependency once per fixture
-and pass its connection details through `ConfigureNodes`. Role checks should
-keep data-only resources out of gateway and battle nodes, just as production
-configuration does.
-
-Keep these layers distinct:
+## Multi-Node Integration Tests
 
 | Test layer | What it proves |
 | --- | --- |
@@ -254,11 +203,20 @@ Keep these layers distinct:
 | Provider contract | The real PostgreSQL or other provider obeys its storage contract. |
 | Process/container E2E | Real sockets, process death, deployment wiring, and application traffic work together. |
 
-An in-process `KillNodeAsync` cancels host shutdown and skips the graceful
-Membership path. It models abrupt framework lifecycle interruption, but it is
-not an operating-system process kill.
+Use `Lakona.Game.Testing` for several independent hosts in one process.
+The hosts run real Membership, Actor Directory, activation catalog, routing,
+and node lifecycle code. They share an in-memory Membership Table and a
+programmable in-memory cluster network. `KillNodeAsync` cancels host
+shutdown and skips the graceful Membership path. This models abrupt
+interruption of the framework lifecycle within the test process. Use a
+process test for operating-system termination.
 
-### Cross-process Actor shutdown
+The fixture owns application databases and caches. Start PostgreSQL,
+MySQL, Redis, or another dependency once per fixture and pass its
+connection details through `ConfigureNodes`. Apply production role checks
+so gateway and battle nodes never receive data-only resources.
+
+### Cross-Process Actor Shutdown
 
 Run `pwsh -NoProfile -File scripts/game/ci/test-actor-shutdown-processes.ps1`
 for the focused Actor shutdown regression. It requires .NET 10, Docker and
@@ -280,7 +238,7 @@ verify that an activation ID cannot authorize cleanup on its own.
 Per-process execution journals are merged using the same machine's monotonic
 clock to reject overlapping or duplicate execution, missing replies, extra
 activations, or missing/duplicate ActorStop. A retiring Actor object may coexist
-with its replacement; that is not permission to accept business work.
+with its replacement. Only the replacement may accept new business work.
 
 A second run holds a real method beyond the framework drain deadline with a
 longer host stop budget. It requires an explicit timeout decision, a rejected
@@ -307,32 +265,102 @@ and selected host during replacement. It checks each request ID against
 its intended process, incarnation and activation, including calls that never
 entered, entered without a recorded exit or finished without a confirmed reply.
 
-Logs, identities, exit codes, merged journals and `result.json` are retained
-under `artifacts/shutdown-processes/<run>/`. A timed-out or forcibly killed node
-is never counted as a passing shutdown. The database is stopped only after all
-test processes exit; if cleanup is stuck, the script reports failure and leaves
-the dependency available for diagnosis. These scenarios do not establish
-arbitrary network partition safety or guarantee protection of external writes.
+Logs, identities, exit codes, merged journals and `result.json` stay under
+`artifacts/shutdown-processes/<run>/`. An unexpected timeout or forced kill
+fails the run. The script stops the database after all test processes exit.
+If cleanup stalls, it reports failure and leaves the database available for
+diagnosis. These scenarios do not establish arbitrary network-partition or
+database-outage safety.
 
-### Scheduled and sample validation
+## RPC Sample Listeners
 
-The scheduled and manually dispatchable `Daily Validation` workflow runs seeded
-multi-node Membership restart scenarios, the Actor Catalog/Directory consistency
-suites, and the complete Membership Table contract against required real
-in-memory, PostgreSQL, Redis, and MySQL providers alongside the Godot generated-project E2E matrix. Its jobs
-remain independent so a failure in one suite does not hide results from the
-other. The provider job supplies `LAKONA_TEST_POSTGRES_CONNECTION`,
-`LAKONA_TEST_REDIS_CONNECTION`, and `LAKONA_TEST_MYSQL_CONNECTION`; a skipped
-provider contract is not a passing daily result.
+After `scripts/rpc/check-generated-code.ps1` builds the four sample servers,
+run `pwsh -NoProfile -File scripts/rpc/test-sample-listeners.ps1` with the
+same `-Configuration`. The test uses the actual sample launcher with
+`-SkipBuild`. It runs the three Unity sample servers on loopback without
+starting the Unity editor, checks duplicate binds and verifies the original
+servers survive. It only stops processes started by this test.
 
-Each provider has an explicit workflow step and runs the shared
-`MembershipTableContractTests` behavior suite. A Repository Guard keeps all
-four concrete test classes, categories, service dependencies, connection
-variables, and workflow filters connected. External-provider tests skip when
-their service is absent unless the workflow step sets
-`LAKONA_REQUIRE_MEMBERSHIP_PROVIDER_TESTS=true`. Mandatory provider steps use
-that switch so a missing connection variable fails instead of silently reducing
-Daily Validation coverage. The InMemory step also provides its verified
+## Local package verification
+
+Run `pwsh -NoProfile -File scripts/run-e2e.ps1 -Feed LocalFeed -FindAvailablePort`
+to build the current packages, install their Tool in a new directory, and
+exercise login and push. The [candidate builder](../../scripts/nuget/ReleaseCandidates.ps1)
+discovers projects below `src` and builds the Release graph once. It checks
+the archive identities, dependencies, and payloads against the project versions
+and evaluated pack inputs. Each run retains `candidates.json` beside the report.
+
+The [restore checks](../../scripts/nuget/CandidateRestore.ps1) compare the
+installed Tool, generated skill files and restored Lakona packages to this
+batch. Use `-DependencySource` to select offline sources for other dependencies.
+Compose checks the published runtime dependencies and assemblies in the final
+image. The daily Godot job verifies the engine client and the server before
+starting the cluster. `ProjectReference` and `NuGetOrg` still run the source Tool.
+
+Both the scaffold matrix and the daily Godot script limit each external
+command to 600 seconds by default. Set `-CommandTimeoutSeconds` for slower
+builds. Readiness checks and the CI job keep their own limits. Each command
+streams stdout and stderr to separate files in the run's `logs` directory.
+On timeout the runner stops the process tree, checks exit and drains both
+streams. Cleanup failures fail the run even after a successful client check.
+For the matrix, inspect the error field in `summary.json` alongside the
+phase results. A failure preserves the scaffold and the original error.
+
+## Extracted Server Package
+
+After [packing the release candidates](nuget-publishing.md#verify-local-packages),
+use the Tool and runtime packages selected by the [release workflow](nuget-publishing.md#what-gets-published).
+The workflow first installs the exact Tool in a clean store, compares each
+generated skill file to the repository and verifies server and client restores.
+
+```powershell
+python scripts/game/ci/server_package.py --feed artifacts/nuget
+```
+
+Supply `--dependency-source` for each local non-Lakona feed when offline.
+The [package test](../../scripts/game/ci/server_package.py) keeps logs in its
+work directory and overrides only loopback ports at startup.
+
+1. **Pack and extract.** The script installs the packaged CLI in isolation,
+   scaffolds a Console project, selects a non-default build tag in
+   `Server/BuildTag.props`, and packs the server for the current machine.
+   It compares the installed Tool and restored packages with the selected
+   archives. Packaging must
+   preserve the project's `appsettings.json` and selected build tag.
+2. **Install without activating.** Four CLI processes install the same new
+   Hotfix version concurrently. Each successful return and a subsequent
+   reinstall must leave a complete, verified version tree. The pointer
+   must still select the initial version.
+3. **Activate and restart.** The first boot must load the initial version.
+   Live activation must move both `currentPointerVersion` and `loadedVersion`
+   to the new version. Restart must load that version again.
+
+Both boots must become ready, report the development watcher off, load
+generated business methods, and pass the generated client smoke scenario.
+The selected `buildTag` must agree across `lakona-server.json`, both
+`hotfix.json` manifests, and the running host's `/hotfix/status` response
+on each boot.
+
+## Scheduled and Sample Validation
+
+### Daily Validation
+
+The scheduled and manually dispatchable [Daily Validation workflow](../../.github/workflows/daily-validation.yml)
+runs seeded multi-node Membership restart scenarios, Actor Catalog and
+Directory consistency tests, and the shared `MembershipTableContractTests`
+suite. The generated Godot project E2E matrix runs independently so a
+failure in one job leaves the other job's results visible.
+
+In-memory, PostgreSQL, Redis, and MySQL each have a mandatory provider step.
+The external steps supply `LAKONA_TEST_POSTGRES_CONNECTION`,
+`LAKONA_TEST_REDIS_CONNECTION`, and `LAKONA_TEST_MYSQL_CONNECTION`
+respectively. Local tests may skip an absent service. Mandatory steps set
+`LAKONA_REQUIRE_MEMBERSHIP_PROVIDER_TESTS=true` so missing connections fail
+the job. A skipped contract cannot satisfy daily validation. A Repository
+Guard checks the four concrete classes, categories, services, connection
+variables, and workflow filters together.
+
+The InMemory step also provides its verified
 TRX to the three external steps in that job. Each step must pass every
 shared case with the same theory arguments plus its selected provider tests.
 A successful local helper test cannot substitute for the storage contract.
@@ -347,11 +375,7 @@ connection variables. Ordinary provider checks do not manage accounts.
 The MySQL preflight lock test takes a write lock on its own temporary
 Membership table. It needs `LOCK TABLES` on the test database.
 
-The local Agar three-node E2E keeps a Unity client in an active match while
-`data-1` is restarted. After the topology change, the client must recover both
-connections, remain in the match, and receive at least ten newer world ticks.
-The test then restarts `gateway-1` separately to verify graceful shutdown and
-exact-incarnation replacement.
+### Unity Samples
 
 Unity tests use NUnit and Unity Test Framework. Use `[UnityTest]` with
 `IEnumerator` for asynchronous Unity tests and alias assertions with
@@ -359,9 +383,10 @@ Unity tests use NUnit and Unity Test Framework. Use `[UnityTest]` with
 
 Run `pwsh -File scripts/unity/restore-samples.ps1 -Check` to verify the five
 [sample manifests](../../samples/Common/README.md) and rebuild the ignored
-caches with Unity closed. The SourceGen Sample Check workflow runs this check,
-repository guards, the four RPC server builds and both game server test suites.
-Agar uses dedicated PostgreSQL and Redis services.
+caches with Unity closed. The [SourceGen Sample Check workflow](../../.github/workflows/sourcegen-sample-check.yml)
+runs this check, repository guards, both game server test suites, the four RPC
+server builds, and the [sample listener checks](#rpc-sample-listeners). Agar
+uses dedicated PostgreSQL and Redis services.
 
 Run `pwsh -File scripts/unity/test-samples.ps1` with an activated Unity 2022.3
 editor to test clean copies without a previous Library or NuGet cache. Set
@@ -377,8 +402,11 @@ It restores the sample dependencies in isolated projects and runs the PlayMode
 tests for WebSocket, TCP and KCP, including a TCP peer that holds its socket
 open without replying.
 
-Source-scan tests that read `src/**` must be updated when source files move or
-are renamed.
+The local Agar three-node E2E keeps a Unity client in an active match while
+`data-1` is restarted. After the topology change, the client must recover both
+connections, remain in the match, and receive at least ten newer world ticks.
+The test then restarts `gateway-1` separately to verify graceful shutdown and
+exact-incarnation replacement.
 
 ## Documentation Consistency
 
@@ -394,24 +422,8 @@ lines within one document, and changelog milestone/release format. It also
 checks selected retired APIs and required authority links. Its regression
 fixtures run through the repository guard suite.
 
-Public skill packaging, metadata, and bundled-reference constraints remain in
-`SkillPublicationRepositoryTests`. Neither guard compiles documentation examples,
-checks remote URLs, detects all forms of duplicated code, or establishes that
-prose matches runtime behavior; retain source-based semantic review and relevant
-build/runtime verification for those claims.
-
-## Repository Test Entry Point
-
-When repository-wide validation is required by the selected scope or stage
-gate, run the unified entry point from the repository root:
-
-```powershell
-pwsh -NoProfile -File scripts/test.ps1
-```
-
-The script already runs projects sequentially, isolates outputs by configuration,
-records TRX results, detects hung tests, and includes the Release allocation
-check in the default Debug run. Keep these behaviors in
-[`scripts/test.ps1`](../../scripts/test.ps1), rather than copying its loop into
-manual commands. For long runs, use the execution environment's persistent
-process/session support and monitor completion without restarting the suite.
+`SkillPublicationRepositoryTests` covers public skill packaging, metadata,
+and constraints on bundled references. Both guards leave example compilation,
+remote URLs, and semantic accuracy to separate checks. They can also miss
+some duplicate code. Verify behavioral claims against the source and use
+the relevant build or runtime checks.

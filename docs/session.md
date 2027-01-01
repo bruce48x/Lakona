@@ -1,31 +1,58 @@
 # Session Lifecycle
 
-Lakona owns one framework game session per accepted game RPC session. It does
-not own account, player, character, room, or device aggregation.
+A player loses Wi-Fi during a match. When the connection closes,
+its RPC Session ends. The Game Session can survive long enough to bind
+a replacement connection. Whether the player keeps a seat in the
+match is a decision for the game.
 
-This document defines session identity, connection binding, callback resolution, disconnect,
-expiration, termination, resume, and the Gate / Watchdog / Agent composition
-pattern.
+Lakona manages the binding, the recovery ticket, and the delivery history
+for each Game Session. The game authenticates players and decides how
+sessions relate to accounts, characters, rooms, and devices.
 
-For hotfix-backed service binding, see
-[hotfix/service-binding.md](hotfix/service-binding.md).
+| Task | Start here |
+| --- | --- |
+| Establish a session after login | [Game Server API](#game-server-api) |
+| Respond to a disconnect, resume, or expiry | [Hotfix Lifecycle Contract](#hotfix-lifecycle-contract) |
+| Show connection status and recover a client | [Game Client Lifecycle](#game-client-lifecycle) |
+| Decide when to reconnect or reload state | [Recovery Outcomes](#recovery-outcomes) |
+| Notify a player and handle a full queue | [Publishing Notifications](#publishing-notifications) |
+| Reason about missing or duplicate notifications | [Reliable Push and Resume](#reliable-push-and-resume) |
+| End a session from the server | [Server-Initiated Termination](#server-initiated-termination) |
 
-The framework owns individual game sessions and their connection continuity.
-The game owns any relationship between those sessions and product identities.
+## Session Semantics
+
+### Three Lifetimes
+
+| Lifetime | Identity | Owner |
+| --- | --- | --- |
+| RPC Session | Connection ID for one accepted transport connection | RPC host |
+| Game Session | Server-side `GameSessionKey` that can survive a connection change | Gateway process |
+| Player Session | Game-defined grouping of one player's sessions and participation | Application |
+
+A connection can complete the Game handshake and call a login service
+before it has a Game Session. At most one active Game Session can bind
+to that connection. A Game Session has at most one committed current
+connection. It may also be unbound or temporarily disconnected.
+
+`OwnerKey` is a game-supplied label for lookup, authorization, diagnostics,
+or application indexes. Starting another session with the same label
+does not invalidate the first. For example, one player can have a control
+session and a separate realtime session. Only the game can decide that
+losing one should end the other. See [domain terminology](../CONTEXT.md).
 
 ```mermaid
 flowchart LR
     O["Business identity<br/>account, player, character, or device"]
 
     subgraph Business["Game-owned policy"]
-        G["Business session group"]
+        G["Player Session"]
     end
 
     subgraph Framework["Lakona-owned session infrastructure"]
         S1["GameSessionKey A"]
         S2["GameSessionKey B"]
-        C1["Current RPC connection"]
-        C2["Current RPC connection"]
+        C1["RPC connection"]
+        C2["RPC connection"]
         S1 -->|"zero or one current binding"| C1
         S2 -->|"zero or one current binding"| C2
     end
@@ -35,297 +62,229 @@ flowchart LR
     G -->|"user-managed relationship"| S2
 ```
 
-The diagrams establish the lifecycle model. The rules and tables following
-them remain the precise contract.
+A transport endpoint configures a listener through `Lakona:Endpoints[]`.
+It contributes to recovery eligibility, but creates no child identities
+under a Game Session. Keep `GameSessionKey` on the server. Client code,
+shared client RPC DTOs, and their MemoryPack formatters must never expose,
+serialize, retain, or echo it.
 
-## Reading Map
-
-| Question | Start here |
-| --- | --- |
-| What exactly is a game session? | [Session Semantics](#session-semantics) |
-| When can business RPC begin? | [Handshake Gate](#handshake-gate) |
-| What happens after a disconnect? | [Framework Heartbeat](#framework-heartbeat) |
-| Which state belongs to Lakona or the game? | [Business Session State](#business-session-state) |
-| How does the server end a session? | [Server-Initiated Termination](#server-initiated-termination) |
-| How do reliable notifications survive reconnects? | [Reliable Push And Resume](#reliable-push-and-resume) |
-
-## Core Decisions
-
-- A `GameSessionKey` represents exactly one game RPC session.
-- One bound RPC connection is associated with at most one active
-  `GameSessionKey`.
-- Multiple sessions for the same account, player, character, or room are
-  user-managed business state.
-- `EndpointName` and `GameEndpointName` are not user-facing concepts in
-  generated binding, `ILakonaGameServer`, reliable push protocol state, hotfix call
-  contexts, or session directory storage.
-- `Lakona:Endpoints[]` remains transport listener configuration. It does not
-  define framework session sub-identities.
-- `GameSessionKey` is server/framework identity. Shared RPC DTOs, generated
-  client code, and MemoryPack formatters must not expose, serialize, store, or
-  echo it.
-
-## Vocabulary
-
-| Term | Meaning |
-| --- | --- |
-| RPC connection | One accepted transport connection known to the RPC server. |
-| Connection id | Stable framework id for one accepted RPC connection while it exists. |
-| Game session | One framework-owned game session identified by `GameSessionKey`. |
-| Callback proxy | A transient typed proxy resolved from the session's current RPC connection when sending. |
-| Business session group | User-owned grouping such as account, player, character, room member, or device. |
-| Transport endpoint | Listener configuration from `Lakona:Endpoints[]`; not part of session identity. |
-| Business presence | User-owned online/offline policy derived from session lifecycle hooks. |
-
-One `GameSessionKey` moves through the following framework lifecycle. An RPC
-connection may end while the game session remains resumable.
+### Session Transitions
 
 ```mermaid
-flowchart LR
-    N["New session"] -->|"establishment acknowledged"| A["Active"]
-    A -->|"connection lost"| D["Disconnected<br/>resume deadline retained"]
-    D -->|"valid ticket before deadline<br/>new connection generation"| A
-    D -->|"deadline reached"| E["Expired<br/>state removed"]
-
-    A -->|"explicit termination"| T["Terminal"]
-    D -->|"explicit termination"| T
-    T -->|"retention disabled"| R["Removed"]
-    T -->|"existing resume deadline reached"| R
-
-    D -.->|"invalid endpoint, lost owner,<br/>or broken continuity"| F["Recovery reports StateLost,<br/>RefreshRequired, or Terminated"]
+stateDiagram-v2
+    [*] --> Unbound: Create without a connection
+    [*] --> Active: Create and acknowledge first binding
+    Unbound --> Active: Acknowledge first binding
+    Active --> Disconnected: Current connection lost
+    Disconnected --> Active: Rebind and confirm recovery
+    Disconnected --> Expired: Deadline reached and record reclaimed
+    Active --> Terminal: Terminate
+    Disconnected --> Terminal: Terminate
+    Unbound --> Terminal: Terminate
+    Terminal --> [*]: Remove now or after retention
+    Expired --> [*]
 ```
 
-## Session Semantics
-
-`GameSessionKey` identifies one framework-owned game RPC session. It is not an
-account, player, character, room member, device, or transport channel group.
-
-Starting a new session for an owner must not automatically invalidate other
-sessions for the same owner. `OwnerKey` is a user-provided ownership label for
-diagnostics, authorization, lookup, or user-maintained indexing. It is not a
-framework uniqueness constraint.
-
-If a game wants only one active session per account, it implements that policy
-explicitly in server-side user code. A game may also associate several
-independent `GameSessionKey` values with one business identity and assign them
-product-specific roles. Lakona neither names nor interprets those roles.
-
-Terminating one `GameSessionKey` does not implicitly terminate another. User
-code applies cross-session policy when that is the desired product behavior.
-
-## Session Directory
-
-The framework session directory stores sessions by `GameSessionKey`, not by
-owner or endpoint. It is framework infrastructure, not a user-authored
-`Server.App` business directory.
-
-Each session stores only its current connection id:
-
-```txt
-GameSessionKey
-  -> connection id
-```
-
-Callback objects and callback contract types are not session state. When code
-publishes through `IClientNotifications`, the framework resolves the session's
-current connection notification channel and asks the generated endpoint
-binders for the requested callback proxy. Any callback contract exposed by
-that connection can therefore be used through the same session.
-
-Binding a different active `GameSessionKey` to a connection id that already has
-an active session binding is invalid. User code must explicitly terminate or
-expire the old session before reusing that RPC connection for another game
-session.
-
-The session directory or a companion tracker must support connection-id lookup
-so the RPC lifecycle bridge can mark sessions disconnected when an RPC
-connection closes.
-
-Do not keep `SessionEndpointKey` in the target model. A game session no longer
-has framework-owned endpoint children.
+The resume deadline ends eligibility even if cleanup has yet to run.
+An explicit termination invalidates the session immediately. An
+application can keep a terminal outcome briefly so a reconnecting client
+learns why the session ended.
 
 ## Game Server API
 
-User-facing game server APIs must stay session-oriented:
+### Establish a Session After Login
+
+After authenticating a player, use `ILakonaGameServer` from a Hotfix
+service to bind the session to the incoming connection. In the
+[Godot chat example](../samples/Game.Godot.Chat/Server/Hotfix/Login/LoginService.cs),
+the handler selects `ChatSessionLifecycle` and passes the resulting key
+to a server-side room Actor.
 
 ```csharp
-public interface ILakonaGameServer
-{
-    ValueTask<GameSessionKey> StartSessionAsync<TLifecycle>(
-        string ownerKey,
-        string connectionId,
-        CancellationToken cancellationToken = default)
-        where TLifecycle : class, IGameSessionLifecycle;
-
-    ValueTask BindSessionAsync(
-        GameSessionKey session,
-        string connectionId,
-        CancellationToken cancellationToken = default);
-
-    ValueTask TerminateSessionAsync(
-        GameSessionKey session,
-        SessionTerminationReason reason,
-        string? message = null,
-        SessionTerminationOptions? options = null,
-        CancellationToken cancellationToken = default);
-}
+var session = await gameServer.StartSessionAsync<ChatSessionLifecycle>(
+    playerName, call.ConnectionId);
 ```
 
-Exact method names can evolve, but the public model must not require users or
-generated hotfix proxies to pass endpoint names.
+Later requests can read `call.CurrentSession`. Check for a missing session
+before performing work that requires login. The handshake by itself
+authenticates no player. See [Hotfix service binding](hotfix/service-binding.md).
 
-`ILakonaGameServer` is one complete session-management contract. Every method
-is required: partial implementations that defer ordinary session operations to
-default `NotSupportedException` methods are not supported. Tests may use
-focused fakes, but each fake must state its unsupported operations explicitly
-so missing production behavior fails at compile time.
+### Choose an Operation
 
-## RPC Lifecycle Bridge
+| Operation on [`ILakonaGameServer`](../src/Lakona.Game.Server/ILakonaGameServer.cs) | When to use it |
+| --- | --- |
+| `StartSessionAsync<TLifecycle>(ownerKey, connectionId)` | Create and bind a session with a specific lifecycle handler. |
+| `StartSessionAsync<TLifecycle>(ownerKey)` | Create an unbound session and choose its handler now. |
+| `StartSessionAsync(ownerKey, connectionId)` or `StartSessionAsync(ownerKey)` | Use either creation path without a business lifecycle handler. Framework cleanup, tickets, recovery, and delivery still apply. |
+| `BindSessionAsync(session, connectionId)` | Complete a deferred first binding or replace an established binding. |
+| `MarkSessionDisconnectedAsync(session, connectionId)` | Mark the matching binding disconnected. Omitting the connection ID marks the session regardless of the last connection. |
+| `GetSessionItemAsync`, `GetSessionItemsAsync`, `SetSessionItemAsync`, `RemoveSessionItemAsync` | Access [session metadata](#session-items). |
+| `TerminateSessionAsync(session, reason, ...)` | End that exact session, for example to enforce single login. |
 
-`Lakona.Rpc.Server` exposes neutral lifecycle hooks without referencing
-`Lakona.Game`. `Lakona.Game.Server` registers an observer that turns RPC
-lifetime into game session lifetime:
+The generic overloads require a class implementing `IGameSessionLifecycle`.
+Every operation is part of the required server interface. Production
+implementations must supply the full contract. Focused test fakes must
+declare any unsupported operations explicitly. Generated proxies and
+application code need no endpoint name.
 
-```txt
-RPC session started
-  -> game connection opened
-  -> optional user lifecycle hooks
+### Session Directory
 
-RPC session disconnected
-  -> mark the game session bound to that connection disconnected
-  -> publish one session-disconnected lifecycle hook
-  -> recovery heartbeat publishes session-resumed after replay, or cleanup expires the session
+The registry indexes sessions by `GameSessionKey` and maintains a reverse
+connection index for disconnect handling. The current connection ID
+identifies the binding. The directory holds no callback objects or
+callback types. When sending, Lakona asks the current connection's
+generated endpoint binders for the requested callback proxy. One session
+can therefore use every callback contract exposed by its current connection.
+
+Binding a different active session to an occupied connection is invalid.
+The old binding must end first. Termination closes its connection, so a
+new login may require a new connection.
+
+## Handshake Gate
+
+An RPC connection first exchanges `ClientHello` and `ServerHello`.
+Before completion, business RPCs fail with `HandshakeRequired` and no
+user Hotfix service runs. The handshake negotiates the protocol and the
+server's heartbeat, resume, and reliable delivery policies. An initial
+handshake has no ticket. A recovery handshake presents an opaque ticket
+to the [same endpoint](#recovery-ticket-and-gateway-affinity).
+
+### Admission and Deadlines
+
+The RPC host reserves an active-connection slot atomically before creating
+an RPC Session. Game hosting then reserves a pending-handshake slot and
+starts the endpoint's handshake deadline. The pending limit cannot exceed
+the active limit. Either budget can reject a new connection immediately,
+without an unbounded wait queue.
+
+```mermaid
+flowchart TD
+    T["Transport accepted"] --> A{"Active-connection<br/>capacity available?"}
+    A -- "No" --> RX["Reject transport"]
+    A -- "Yes" --> R["Reserve active slot<br/>create RPC Session"]
+    R --> P{"Pending-handshake<br/>capacity available?"}
+    P -- "No" --> C["Cancel RPC Session<br/>cleanup releases active slot"]
+    P -- "Yes" --> L["Acquire pending lease<br/>start exact deadline"]
+    L --> H{"Valid ClientHello<br/>before deadline?"}
+    H -- "No" --> TO["TimedOut or rejected<br/>cancel RPC Session"]
+    TO --> C
+    H -- "Yes" --> SH["Send ServerHello"]
+    SH --> E["Established<br/>release pending slot"]
+    E --> B["Business RPC enabled"]
+    B --> X["Connection closes"]
+    X --> C
+
+    Q["Disconnect, timeout, and completion<br/>may race"] -.->|"each lease releases exactly once"| L
 ```
 
-Session disconnection, recovery, expiration, and termination are separate events:
+A successful handshake moves the lease to `Established`, cancels the
+deadline, and releases the pending slot. A timeout cancels pending work
+and the RPC Session. It cannot publish a successful `ServerHello`. Exactly
+one transition releases each lease when timeout, completion, and disconnect
+race. The active slot stays reserved through RPC Session cleanup.
 
-- Disconnection means the current RPC connection was lost and the session may
-  still resume before retention expires.
-- Recovery means the existing session has a replacement connection and its recovery heartbeat has completed the replay step.
-- Expiration means disconnected session state was removed by cleanup policy.
-- Termination means an explicit framework operation invalidated the session and
-  optionally published a terminal notice.
+The handshake deadline limits establishment only. It sets neither a
+maximum connection lifetime nor the retention period of a Game Session.
+See [endpoint configuration](configuration.md#endpoints).
 
-User lifecycle hooks receive game-level context, not `RpcSession` and not
-endpoint names. Business presence policy belongs behind these hooks. Stable
-framework code owns the lifecycle bridge and required-contract validation.
-Generated and sample App code is a thin transport/serializer composition root;
-the framework registers the lifecycle bridge as part of the default game-server
-graph.
+### Protocol Versions
 
-Replaceable presence, cleanup, room leave, and matchmaking decisions belong in
-`Server.Hotfix` lifecycle classes such as `ChatSessionLifecycle`, not in App
-lifecycle handlers, App runtime contract files, or `*LifecycleService` classes.
+| Layer | Contract |
+| --- | --- |
+| RPC envelope | [Wire protocol v1](rpc/wire-protocol-v1.md) carries framework and business calls. |
+| Game handshake | v2 reports whether Reliable Push is enabled. A ticketed hello appends the nonnegative 64-bit `LastReceivedSequence`. An initial hello omits it. The reply omits the legacy push ACK flag. |
+| v1 compatibility | Reliable endpoints reject v1. Best-effort endpoints can accept it and reply in the original format. |
+| Control messages | `LakonaInternalCodec` v1 encodes framework payloads independently of business serialization. |
 
-## Hotfix Lifecycle Contract
+The default handshake carries no application metadata about endpoint
+transport, serializer, server identity, wall clock, runtime, platform,
+game version, build, or capabilities. Keep such metadata in application
+contracts unless a framework operation needs it.
 
-Session handlers implement the framework-owned `IGameSessionLifecycle` contract.
-Select a handler when creating each session; there is no global default implementation:
+### Control Message Encoding
 
-```csharp
-public interface IGameSessionLifecycle
-{
-    ValueTask SessionDisconnectedAsync(HotfixLifecycleCall<GameSessionDisconnectedRequest> call);
+Service ID `0` is reserved for Game control calls and notifications.
+Generated business contracts use positive IDs. The selected endpoint
+serializer starts with business payloads after the handshake. Node-to-node
+cluster traffic, notification relay envelopes, and remote Actor payloads
+use the [cluster codec](cluster.md#cluster-rpc-composition).
 
-    ValueTask SessionResumedAsync(HotfixLifecycleCall<GameSessionResumedRequest> call);
+`LakonaInternalCodec` is the framework-owned v1 payload codec for
+Lakona.Game control messages. It covers `GameClientHello`, `GameServerHello`,
+`GameHeartbeatRequest`, `GameHeartbeatReply`, `GameSessionEstablished`,
+`ReliablePushMetadata` and `SessionTerminationNotice`. New Lakona.Game
+framework-internal payloads must add an explicit codec kind and layout instead
+of routing DTOs through endpoint `IRpcSerializer`.
 
-    ValueTask SessionExpiredAsync(HotfixLifecycleCall<GameSessionExpiredRequest> call);
-}
-```
+Control message layouts are a package-set contract. Upgrade the generated
+client, client runtime, abstractions, and server runtime together. The
+v1 handshake exception above does not make mixed package sets supported.
 
-Implement it as a real C# interface on a class marked `[HotfixLifecycle]`:
+`Lakona.Game.Abstractions` must remain free of concrete serializer package
+dependencies such as `Lakona.Rpc.Serializer.Json`,
+`Lakona.Rpc.Serializer.MemoryPack`, `MemoryPack`, or
+`MemoryPack.Generator`. Framework-control DTOs must not require user projects
+to add JSON converters or MemoryPack attributes. Malformed framework-internal
+request payloads are protocol-level bad requests (`RpcStatus.BadRequest`), not
+business failures.
 
-```csharp
-[HotfixLifecycle]
-public sealed class GameSessionLifecycle : IGameSessionLifecycle
-{
-    /// <inheritdoc />
-    public ValueTask SessionDisconnectedAsync(HotfixLifecycleCall<GameSessionDisconnectedRequest> call) => default;
+## Connection Binding
 
-    /// <inheritdoc />
-    public ValueTask SessionResumedAsync(HotfixLifecycleCall<GameSessionResumedRequest> call) => default;
+### First Binding
 
-    /// <inheritdoc />
-    public ValueTask SessionExpiredAsync(HotfixLifecycleCall<GameSessionExpiredRequest> call) => default;
-}
-```
+Creating a bound session and binding a previously unbound session use the
+same exchange. An unbound session has no endpoint policy until this step.
 
-Select the handler at the creation point:
+1. Reserve the connection. Keep the candidate hidden from session lookups.
+2. Send a reserved `GameSessionEstablished` notification with the session
+   ID and opaque ticket. Wait for the client to apply them and acknowledge
+   establishment. This acknowledgement is independent of push sequencing.
+3. Commit the binding, delivery policy, and serializer profile together.
 
-```csharp
-var control = await gameServer.StartSessionAsync<ControlSessionLifecycle>(ownerKey, connectionId);
-var realtime = await gameServer.StartSessionAsync<RealtimeSessionLifecycle>(ownerKey, realtimeConnectionId);
-```
+A candidate disconnect invalidates the attempt. Rollback revokes the
+provisional ticket and releases the reservation. If the ticket may have
+reached the client, the server closes that connection to prevent a late
+acknowledgement from confirming another attempt.
 
-Both classes implement `IGameSessionLifecycle` and carry `[HotfixLifecycle]`.
-Generic overloads also support creating an unbound session, then binding it later.
-An unbound session has no endpoint policy. Its first `BindSessionAsync` uses the
-actual connection's policy and completes the same ticket and client acknowledgement
-exchange as creating a bound session. Custom registries that support deferred
-binding implement `IGameSessionEndpointBindingRegistry`. The original registry
-contract supports creating and binding in one call and rebinding an established session.
-The non-generic overloads intentionally select no business lifecycle handler;
-they do not fall back to an arbitrary implementation. Framework-owned cleanup,
-resume tickets and reliable delivery still run for these sessions.
+If this call created the session, failure removes it. If the session was
+created earlier, it keeps its key, items, and lifecycle selection and can
+retry on another endpoint. A custom registry needs
+`IGameSessionEndpointBindingRegistry` for deferred first binding. The base
+registry contract covers combined create-and-bind and established rebinds.
 
-Selection belongs to the logical session, not its connection. Recovery keeps the
-same selection. Different sessions for one owner may select different handlers,
-and multiple sessions may share one generation-owned handler instance. Keep
-per-session state in business Actors or stable session data, not handler fields.
+### Replacement and Rollback
 
-The framework stores only a stable identity derived from the implementation's
-assembly simple name and full type name. It does not retain Hotfix Types,
-instances, delegates or closures in session bindings. Callbacks resolve that
-identity in the active execution generation under a lease. Creation rejects a
-handler absent from the published generation. Publication atomically rechecks
-all live selections and pending expiration callbacks against the candidate;
-removing or renaming a referenced handler rejects the update. End the affected
-sessions and drain callbacks before removing it. Changing the implementation
-without renaming it updates existing sessions at their next callback.
+A recovery handshake rechecks the original ticket under the binding
+reservation. It keeps that ticket and skips first-binding notification.
+The old connection remains reserved during preparation, so its disconnect
+is still observed and no other session can take it. Outbound delivery can
+use it only while it remains connected. The candidate stays hidden until
+commit.
 
-Expiration keeps the binding until callback processing finishes, even though the
-session record was already removed. Termination, creation rollback and session
-removal release bindings. A failed termination of an already expired session
-must preserve the binding until its pending expiration callback finishes.
-These process-local bindings share the session owner's
-lifetime and do not imply recovery across owner process restarts.
+| Event during preparation | Completion | Result |
+| --- | --- | --- |
+| Old connection stays connected | Rollback | Restore the old binding. |
+| Old connection disconnects | Rollback | Remain disconnected with the original disconnect deadline. |
+| Old connection disconnects, replacement stays connected | Commit | Use the replacement. Late old disconnects do not affect it. |
+| Replacement disconnects | Commit | Reject commit. Rollback can still restore a connected old binding. |
+| Session terminates or is removed | Rollback | No effect. Terminal or removed state wins. |
 
-The framework infers contracts from implemented interfaces; the attribute takes
-no contract argument. Normal interface implementation enables IDE navigation,
-Find Implementations, Rename, and compiler signature checking. Interfaces with
-`HotfixLifecycleCall<TRequest>` parameters declare lifecycle contracts: every method must accept one
-by-value `HotfixLifecycleCall<TRequest>` and return `ValueTask` or
-`ValueTask<TResult>`. `LAKONA20059` rejects missing or malformed contracts.
-Multiple lifecycle interfaces on one class are bound independently; inherited
-interface methods and explicit implementations are supported. Duplicate
-implementations of a general lifecycle contract prevent publication.
-`IGameSessionLifecycle` is selected per session and explicitly allows multiple
-implementation classes; it is not registered as a unique global contract. No method attributes or
-numeric IDs are required; these callbacks are local interface calls, not RPCs.
-Unrelated interfaces such as `IDisposable` are not lifecycle contracts.
+Commit, removal, termination, and expiration release the old reservation.
+A repeated disconnect has no effect. If both bindings name the same
+connection, its disconnect invalidates the candidate and rollback target.
 
-`SessionDisconnectedAsync` is published after an RPC connection bound to a game
-session is marked disconnected. `SessionExpiredAsync` is published after cleanup
-removes a stale disconnected game session. `SessionResumedAsync` runs once per
-committed replacement binding, after a heartbeat identifying the same session
-completes the reliable replay step, and before that heartbeat returns. Initial
-login, failed binding, mismatched heartbeats and lost reliable continuity do not
-produce a resumed callback. A replacement may precede detection of the old
-connection disconnect. Repeated heartbeats do not repeat the notification.
-All three methods are invoked directly on
-the selected handler's generation-owned `IGameSessionLifecycle` instance while holding a
-runtime lease. User-authored hotfix implementations and their interfaces share the same `HotfixLifecycleCall<TRequest>`
-signature. Disconnect may be temporary while the session is still recoverable;
-expiration means the old session has been removed and can no longer resume.
-The expiration scan accepts cancellation until the registry hands off a batch.
-After handoff the cleaner finishes every ticket revocation and releases lifecycle
-bindings even during shutdown. Custom ticket stores must bound their own work.
-A failed revocation suppresses that session's callback and is reported after
-the remaining entries have been processed. Expiration callbacks are cancellable.
-Shutdown can skip pending callbacks, and later scans do not replay them.
-Explicit termination does not produce an expiration callback. All callbacks
-must check the exact session identity before modifying current business state,
-because another session for the same owner may already exist.
+### Deadline at Reservation
+
+Every binding entry point, including `BindSessionAsync`, must check the
+disconnect deadline under the same lock that reserves the binding.
+At or after expiry reject before changing any mapping or clearing the
+deadline. Custom registries must check at reservation time even after a
+successful resume lookup.
+
+A reservation made before expiry can commit later. A failed or canceled
+attempt restores the original deadline, even if it has passed. Rollback
+never restarts the window. An unbound session has no disconnect deadline,
+so delayed first binding remains possible.
 
 Connection replacement is ordered within a session. Starting with Game.Server
 0.61, the built-in registry assigns `BindingVersion` 1 on the first committed
@@ -348,149 +307,154 @@ Older handlers can ignore them but cannot enforce this ordering. Deploy the
 framework before handlers that read them. When forwarding events between
 nodes, update both ends before relying on ordered delivery to business state.
 
-These notifications are independent of the reliable push setting: session
-recovery exists with or without reliable delivery. Replay completion means
-the gateway finished sending the missing suffix. A
-resumed handler may send new notifications after that step. Callback failures
-are logged and contained; they do not roll back recovery or automatically retry.
-A disconnected replacement that never reaches the recovery heartbeat produces
-no resumed callback. These hooks are in-process notifications, not durable events.
+## Hotfix Lifecycle Contract
+
+### Select a Handler
+
+Implement `IGameSessionLifecycle` on a `[HotfixLifecycle]` class in
+`Server.Hotfix`. The following methods show the three required signatures.
+Replace the empty implementations with the game's presence and cleanup
+policy.
+
+```csharp
+[HotfixLifecycle]
+public sealed class GameSessionLifecycle : IGameSessionLifecycle
+{
+    public ValueTask SessionDisconnectedAsync(HotfixLifecycleCall<GameSessionDisconnectedRequest> call) => default;
+
+    public ValueTask SessionResumedAsync(HotfixLifecycleCall<GameSessionResumedRequest> call) => default;
+
+    public ValueTask SessionExpiredAsync(HotfixLifecycleCall<GameSessionExpiredRequest> call) => default;
+}
+```
+
+Choose a handler per session. A game with two connections can use
+different handlers, both marked `[HotfixLifecycle]`.
+
+```csharp
+var control = await gameServer.StartSessionAsync<ControlSessionLifecycle>(ownerKey, connectionId);
+var realtime = await gameServer.StartSessionAsync<RealtimeSessionLifecycle>(ownerKey, realtimeConnectionId);
+```
+
+There is no global default handler. A resumed session keeps its original
+selection. Several sessions may share the same generation-owned handler
+instance, so store per-session data in stable metadata or game Actors.
+
+### Callback Timing
+
+| Callback | When the selected handler runs |
+| --- | --- |
+| `SessionDisconnectedAsync` | The binding has been marked disconnected. The session may still recover. |
+| `SessionResumedAsync` | Once per committed replacement, after a matching heartbeat completes replay and before the heartbeat returns. |
+| `SessionExpiredAsync` | Cleanup has removed the disconnected session. Explicit termination never generates this callback. |
+
+A replacement can precede detection of the old disconnect. Check the
+exact session and connection before changing player state. An earlier
+session's cleanup could otherwise remove a player who already logged in
+again.
+
+Initial login, a failed binding, a mismatched heartbeat, a replay gap,
+and a replacement lost before its confirming heartbeat produce no resume
+callback. Later periodic heartbeats cannot repeat it. Resume callbacks
+also run when Reliable Push is disabled. With replay enabled, the gateway
+has sent the missing suffix before the handler can publish new work.
+Failures are logged and contained. These in-process callbacks have no
+durable retry or power to roll back recovery.
 
 `HotfixLifecycleCall<TRequest>` contains only `Request` and marks lifecycle
 contract signatures. It has no services, actors, game server, connection or
 current-session properties and does not implement `IHotfixCallContext`. Inject
-`ActorAccess`, `ILakonaGameServer` and business services through the constructor;
-the framework keeps the implementation's generation alive until the call ends.
+`ActorAccess`, `ILakonaGameServer` and business services through the constructor.
+The framework keeps the implementation's generation alive until the call ends.
 
-All three request types carry framework session state only:
+The three requests carry `OwnerKey`, `SessionId`, and `ConnectionId`.
+The connection is the disconnected or expired one for cleanup and the
+replacement for recovery.
 
-- `OwnerKey`: the game session owner key, such as a player id.
-- `SessionId`: the framework session id.
-- `ConnectionId`: the disconnected/expired connection, or the replacement connection for recovery.
+### Handler Identity Across Reloads
 
-Product policy still belongs in hotfix code, where it can map the session event
-to presence, room, matchmaking, or other business cleanup.
+The framework stores only a stable identity derived from the implementation's
+assembly simple name and full type name. It does not retain Hotfix Types,
+instances, delegates or closures in session bindings. Callbacks resolve that
+identity in the active execution generation under a lease. Creation rejects a
+handler absent from the published generation. Publication atomically rechecks
+all live selections and pending expiration callbacks against the candidate.
+Removing or renaming a referenced handler rejects the update. End the affected
+sessions and drain callbacks before removing it. Changing the implementation
+without renaming it updates existing sessions at their next callback.
 
-## Handshake Gate
+Expiration keeps the binding until callback processing finishes, even though the
+session record was already removed. Termination, creation rollback and session
+removal release bindings. A failed termination of an already expired session
+must preserve the binding until its pending expiration callback finishes.
 
-No business RPC dispatch occurs before `ClientHello` / `ServerHello`
-completes. Handshake failure rejects the connection before user hotfix service
-code runs. `ServerHello` reports the selected protocol version plus
-server-owned reliable-push and heartbeat policies. Game handshake v2 reports
-whether reliable push is enabled. A ticketed v2 `ClientHello` appends the
-nonnegative 64-bit `LastReceivedSequence` after the ticket. An initial hello
-omits the cursor. The v2 reply omits the legacy push ACK flag. Reliable
-endpoints reject v1. Best-effort endpoints still accept v1 and reply in
-the original format. The RPC envelope remains v1.
+The expiration scan accepts cancellation until the registry hands off a batch.
+After handoff the cleaner finishes every ticket revocation and releases lifecycle
+bindings even during shutdown. Custom ticket stores must bound their own work.
+A failed revocation suppresses that session's callback and is reported after
+the remaining entries have been processed. Expiration callbacks are cancellable.
+Shutdown can skip pending callbacks, and later scans do not replay them.
+These process-local bindings share the session owner's
+lifetime and do not imply recovery across owner process restarts.
 
-Every game endpoint owns a finite active-connection budget and a smaller
-pending-handshake budget. RPC hosting performs the atomic active-connection
-admission before Session construction. Game hosting then acquires a
-connection-scoped pending-handshake lease and starts the endpoint's exact
-handshake deadline. A full budget rejects the new transport immediately; it
-never creates another unbounded wait queue.
+### Interface Discovery
 
-```mermaid
-flowchart TD
-    T["Transport accepted"] --> A{"Active-connection<br/>capacity available?"}
-    A -- "No" --> RX["Reject transport"]
-    A -- "Yes" --> R["Reserve active slot<br/>create RPC Session"]
-    R --> P{"Pending-handshake<br/>capacity available?"}
-    P -- "No" --> C["Cancel RPC Session<br/>cleanup releases active slot"]
-    P -- "Yes" --> L["Acquire pending lease<br/>start exact deadline"]
-    L --> H{"Valid ClientHello<br/>before deadline?"}
-    H -- "No" --> TO["TimedOut or rejected<br/>cancel RPC Session"]
-    TO --> C
-    H -- "Yes" --> SH["Send ServerHello"]
-    SH --> E["Established<br/>release pending slot"]
-    E --> B["Business RPC enabled"]
-    B --> X["Connection closes"]
-    X --> C
+The attribute takes no contract argument. The framework infers lifecycle
+contracts from implemented interfaces with `HotfixLifecycleCall<TRequest>`
+parameters. Every method takes one such argument by value and returns
+`ValueTask` or `ValueTask<TResult>`. `LAKONA20059` rejects missing or
+malformed contracts. Ordinary C# interface implementation gives compiler
+checks, rename support, and IDE navigation.
 
-    Q["Disconnect, timeout, and completion<br/>may race"] -.->|"each lease releases exactly once"| L
-```
+Each lifecycle interface binds independently. Inherited methods and
+explicit implementations are supported. Duplicate implementations of a
+general lifecycle contract prevent publication. The per-session selection
+of `IGameSessionLifecycle` deliberately allows several classes. These
+local interface calls need no method attributes or numeric IDs. Unrelated
+interfaces such as `IDisposable` remain outside discovery.
 
-A successful handshake moves the lease to `Established`, cancels its deadline,
-and releases only the pending-handshake slot. Timeout cancels the RPC Session
-and releases the pending slot. Disconnect, timeout, and handshake completion
-may race, but exactly one transition releases each slot; the RPC host releases
-the active-connection slot only after Session cleanup completes. Reaching a
-deadline while handshake work is still running cancels that work and does not
-publish a successful `ServerHello`.
+### RPC Lifecycle Bridge
 
-These are RPC connection limits, not Game Session retention limits. A completed
-Game Handshake does not create a maximum connection lifetime, and a resumable
-Game Session may outlive the RPC Session as described below. Configuration and
-defaults belong to [endpoint configuration](./configuration.md#endpoints).
-
-Handshake payloads are framework-internal Lakona.Game messages. They are
-encoded with `LakonaInternalCodec`, not with the endpoint-selected business
-serializer. Framework-internal payloads stay on `LakonaInternalCodec`; the
-endpoint business serializer is not part of the default framework handshake and
-begins only at business RPC payloads after handshake succeeds.
-`LakonaInternalCodec` is also separate from the fixed MemoryPack serializer
-used for node-to-node cluster, notification-relay, and remote Actor payloads.
-
-`LakonaInternalCodec` is the framework-owned v1 payload codec for
-Lakona.Game control messages. It covers `GameClientHello`, `GameServerHello`,
-`GameHeartbeatRequest`, `GameHeartbeatReply`, `GameSessionEstablished`,
-`ReliablePushMetadata` and `SessionTerminationNotice`. New Lakona.Game
-framework-internal payloads must add an explicit codec kind and layout instead
-of routing DTOs through endpoint `IRpcSerializer`.
-
-Lakona.Game control payload layouts are a package-set contract. This early
-framework does not support mixing old and new Lakona.Game protocol packages in
-one deployment; update the generated client, client runtime, abstractions, and
-server runtime together.
-
-`Lakona.Game.Abstractions` must remain free of concrete serializer package
-dependencies such as `Lakona.Rpc.Serializer.Json`,
-`Lakona.Rpc.Serializer.MemoryPack`, `MemoryPack`, or
-`MemoryPack.Generator`. Framework-control DTOs must not require user projects
-to add JSON converters or MemoryPack attributes. Malformed framework-internal
-request payloads are protocol-level bad requests (`RpcStatus.BadRequest`), not
-business failures.
-
-Service id `0` is reserved for Lakona.Game framework-internal calls and
-notifications. Generated business RPC contracts must use positive service ids
-outside that reserved range.
-
-Business RPC before a completed handshake is rejected with a structured
-`HandshakeRequired` failure. The framework handshake negotiates the protocol
-and server-owned delivery, heartbeat, and recovery policies. During recovery,
-the generated Game client presents a ticket and receive cursor. The server
-reports whether the existing session can resume.
-
-Endpoint transport, endpoint serializer,
-server node identity, server time, runtime, platform, game-version, build, and
-capability metadata are application concerns and are not part of the default
-framework handshake unless they gain concrete framework behavior.
+`Lakona.Rpc.Server` exposes neutral connection events without depending on
+the game framework. `Lakona.Game.Server` registers the observer, validates
+required contracts, and translates connection loss into the disconnect
+transition above. Server.App composes transports and serializers. Keep
+presence, matchmaking, and room-leave decisions in Hotfix handlers.
+Avoid putting this policy in App runtime contracts or App
+`*LifecycleService` implementations.
 
 ## Framework Heartbeat
 
-The transport selects the [RPC scheduling policy](rpc/architecture.md#single-threaded-client-scheduling).
-On a single-threaded player the default recovery scheduler measures elapsed
-time using the same monotonic clock as the heartbeat, cursor save retries
-and connection deadlines. Custom recovery schedulers, loggers, and cursor
-stores must work on that host without background threads.
+After the handshake the generated `LakonaGameClient` starts one framework
+heartbeat loop. A heartbeat carries the client's `SessionId` once the
+client has a session. It never exposes the full `GameSessionKey`. A
+heartbeat without a session ID can check the connection but cannot trigger
+replay. A matching session ID and a pending replay hold are both required.
 
-`LakonaGameClientOptions.ConnectTimeout` covers transport startup and Game
-hello together on each attempt. The default is eight seconds for a transport
-bound to the player loop and infinite for ordinary transports. The session
-resume window still bounds the entire recovery, including backoff, attempts
-and the recovery heartbeat. Pass a factory creating a new transport on the
-same host loop for each attempt. The framework cannot drive timers created
-by application code with `CancellationTokenSource.CancelAfter`.
+### Timing and Scheduling
 
-Game heartbeat is a framework RPC, not a business service method. Generated
-`LakonaGameClient` starts one heartbeat loop after the handshake succeeds.
+The default heartbeat policy uses a 15 second interval and 45 second timeout
+unless the resolved server policy says otherwise.
 
-The heartbeat request does not carry the full `GameSessionKey` owner identity.
-After the generated client starts a framework session, heartbeat carries the
-client's `SessionId`. The server treats heartbeats
-without session identity as connection-only heartbeats. Only a matching
-session identity on a binding with a replay hold triggers replay. Generated
-clients own the immediate recovery heartbeat and the periodic loop.
+`Lakona:Heartbeat:Interval` and `Lakona:Heartbeat:Timeout` are the only client
+heartbeat policy for Game connections. Every connection, including recovery,
+uses the policy returned by its server handshake. `LakonaGameClientOptions`
+does not inherit `RpcClientOptions` or expose `KeepAlive`. Its internal RPC
+client leaves active KeepAlive probing disabled. Standalone RPC clients retain
+their independent KeepAlive configuration. Passive Ping/Pong handling remains
+available on Game connections.
+
+The Game interval is the delay before the next heartbeat request. The timeout
+bounds that request, including local response dispatch. Pausing an engine's
+dispatch context can therefore consume the timeout even after a response has
+arrived. Development environments can increase the server heartbeat timeout
+to tolerate bounded pauses. Increasing it also delays detection of a silent
+peer. Heartbeat failure still triggers automatic recovery. The session resume
+window separately limits recovery after disconnection.
+
+The request and reply use `LakonaInternalCodec` and need no business DTO
+formatters. For single-threaded dispatch and deadlines, see
+[Connection Attempts](#connection-attempts).
 
 A claimed heartbeat confirms the session **on this connection**. During a
 binding change, matching claims on either connection wait for the decision
@@ -507,44 +471,56 @@ or termination, independently of any individual heartbeat. The signal asks
 the server to read again. It does not acknowledge a binding or add a wire
 status. Return `ConnectionOnly` only when no binding is awaiting a decision.
 
-The default heartbeat policy uses a 15 second interval and 45 second timeout
-unless the resolved server policy says otherwise.
+### Heartbeat Results
 
-`Lakona:Heartbeat:Interval` and `Lakona:Heartbeat:Timeout` are the only client
-heartbeat policy for Game connections. Every connection, including recovery,
-uses the policy returned by its server handshake. `LakonaGameClientOptions`
-does not inherit `RpcClientOptions` or expose `KeepAlive`; its internal RPC
-client leaves active KeepAlive probing disabled. Standalone RPC clients retain
-their independent KeepAlive configuration. Passive Ping/Pong handling remains
-available on Game connections.
+| `GameHeartbeatStatus` | Meaning |
+| --- | --- |
+| `Ok` | An anonymous keepalive or a matching committed binding was confirmed. |
+| `StateLost` | The binding is missing or mismatched, or the protocol is unsupported. The session may still be active on a replacement connection. |
+| `StateRefreshRequired` | The replay history no longer covers the receive cursor. |
+| `Terminated` | The server has ended the session. |
 
-The Game interval is the delay before the next heartbeat request; the timeout
-bounds that request, including local response dispatch. Pausing an engine's
-dispatch context can therefore consume the timeout even after a response has
-arrived. Development environments can increase the server heartbeat timeout
-to tolerate bounded pauses. Increasing it also delays detection of a silent
-peer. Heartbeat failure still triggers automatic recovery; the session resume
-window separately limits recovery after disconnection.
+Transport failure or a timeout can start recovery. An explicit loss,
+refresh, or termination reply instead tells the client why it cannot
+continue this session. See [Recovery Outcomes](#recovery-outcomes).
 
-Heartbeat request and reply payloads are encoded with `LakonaInternalCodec`.
-They do not require JSON converters, MemoryPack formatters, or generated
-business contract DTO metadata.
+## Game Client Lifecycle
 
-Heartbeat replies report framework session status:
+### Connection Attempts
 
-- `Ok` confirms an anonymous keepalive or a matching committed binding.
-- `StateLost` rejects a missing or mismatched binding for this client. The
-  session may still be active on a replacement connection.
-- `Terminated` reports a terminal server-side outcome.
-- `StateRefreshRequired` requires a fresh application snapshot before continuing.
+For a recovery-capable client, pass a factory that creates a fresh configured
+transport for each connection generation.
 
-### Game Client Lifecycle
+```csharp
+Func<ITransport> createTransport = CreateConfiguredTransport;
+var options = new LakonaGameClientOptions(createTransport, serializer);
+var gameClient = new LakonaGameClient(options, callbackReceiver);
+await gameClient.ConnectAsync(cancellationToken);
+// Invoke the project's business login through gameClient.Api.
+// Keep gameClient alive until logout/shutdown, then await DisposeAsync().
+```
 
-`LakonaGameClientLifecycle` coordinates connection, recovery, and disposal for
-the generated Game client. It composes `LakonaGameClientCore` for session,
-heartbeat, and reliable-push state. The initial `ConnectAsync` synchronization
-context is retained across replacement RPC connections. Recovery completes its
-replay heartbeat before reporting the new connection as recovered.
+Use `Lakona.Rpc.Core`, `Lakona.Game.Client`, and the project's generated client
+namespace. `CreateConfiguredTransport` is an application method. Subscribe to
+`ConnectionStateChanged` before connecting and queue UI work for the main thread.
+An existing presenter may also query `ConnectionState`. Keep resumable game state while
+`Reconnecting`, and offer a fresh connection/login path after terminal recovery
+failure. The bundled [Game Client Integration Skill](../skills/lakona-integrate-game-client/SKILL.md)
+provides the implementation workflow and a Unity presentation example.
+
+The transport selects the [RPC scheduling policy](rpc/architecture.md#single-threaded-client-scheduling).
+On a single-threaded player the default recovery scheduler measures elapsed
+time using the same monotonic clock as the heartbeat, cursor save retries
+and connection deadlines. Custom recovery schedulers, loggers, and cursor
+stores must work on that host without background threads.
+
+`LakonaGameClientOptions.ConnectTimeout` covers transport startup and Game
+hello together on each attempt. The default is eight seconds for a transport
+bound to the player loop and infinite for ordinary transports. The session
+resume window still bounds the entire recovery, including backoff, attempts
+and the recovery heartbeat. Pass a factory creating a new transport on the
+same host loop for each attempt. The framework cannot drive timers created
+by application code with `CancellationTokenSource.CancelAfter`.
 
 The C# generated client normally learns its session from the server's
 establishment notification. For a manually managed login, call
@@ -564,8 +540,19 @@ a superseded result. The generated client reports a failed manual start.
 Each snapshot reads the session identity and its current receipt cursor
 together, including receipts processed since the session started.
 
-The generated client's `ConnectionState` is a synchronized
-`LakonaGameConnectionState`, independent of `Snapshot.Phase`:
+The first failure is visible before candidate cleanup finishes. Starting the
+transport reports `ConnectFailed`. After transport startup, a failed Game hello
+(including protocol validation) reports `HandshakeFailed` instead of the earlier
+`ConnectFailed`. Cleanup errors are logged separately. A recovery rejection
+committed before the deadline remains final even if disposal outlasts the window.
+A rejection arriving at or beyond the deadline cannot replace expiration.
+
+### Connection State and Session Phase
+
+`ConnectionState` tracks the connection. `Snapshot.Phase` tracks the
+session. A newly connected client may be ready to log in without an
+active Game Session. Even an `Active` session does not establish that
+the game has synchronized a player's inventory or room.
 
 | State | Meaning |
 | --- | --- |
@@ -574,79 +561,44 @@ The generated client's `ConnectionState` is a synchronized
 | `Connected` | The current connection completed Game initialization or recovery confirmation. |
 | `Reconnecting` | Recovery is pending or in progress, including waiting for the stopped generation to drain, backoff, handshake, and recovery confirmation. |
 | `Disconnected` | Recovery was unavailable, rejected or expired, or reliable-push cursor storage failed. |
-| `Disposed` | Disposal has started; the client cannot be used again. Await `DisposeAsync` for cleanup completion. |
+| `Disposed` | Disposal has started. The client cannot be used again. Await `DisposeAsync` for cleanup completion. |
 
-`IsConnected` is exactly `ConnectionState == LakonaGameConnectionState.Connected`.
+`IsConnected` means exactly
+`ConnectionState == LakonaGameConnectionState.Connected`. The state and
+session phase are separate reads. Neither a state read nor possession of
+an `Api` proxy guarantees that the next RPC will succeed. Query the
+generated client. `options.Transport` may refer to a previous connection.
+
+### State Notifications
+
 `ConnectionStateChanged` reports transitions using `LakonaGameConnectionStateChange`
 with `PreviousState` and `CurrentState`. Subscribe before `ConnectAsync` and read
 `ConnectionState` to render the initial state. Subscribing does not replay state,
 and setting the same state does not produce another notification. Each transition
-captures its subscribers; removing a handler prevents future transitions from
+captures its subscribers. Removing a handler prevents future transitions from
 capturing it, but already queued notifications can still call it.
 
 Notifications are serialized in transition order outside lifecycle locks.
 The default scheduler uses the thread pool independently of RPC message
 dispatch. Single-threaded clients post to their host loop. Marshal UI
 work to the engine's main thread and ignore notifications from a replaced client
-owner. The payload describes a past transition; the property may already report
+owner. The payload describes a past transition. The property may already report
 a newer state. Subscriber exceptions are isolated and logged under
-`Lakona.Game.Client.Connection`; subscribers must not block or use `async void`.
+`Lakona.Game.Client.Connection`. Subscribers must not block or use `async void`.
 Connection, recovery, and disposal do not await state subscribers. `Disposed`
-can be notified before cleanup completes; await `DisposeAsync` for completion.
+can be notified before cleanup completes. Await `DisposeAsync` for completion.
 The existing `Disconnected` event continues to report terminal recovery failure,
 with no ordering guarantee relative to asynchronous state notification delivery.
 It invokes subscribers in registration order. An exception from a subscriber
 or its logger cannot suppress the remaining subscribers or change disposal.
 
-Connection state is queried on the current RPC generation, so a locally stopped
-runtime is visible as `Reconnecting` even while its terminal event is waiting for
-queued work to drain. Transport-driven recovery starts through that existing
-event; a heartbeat failure can independently request recovery and stop the old
-runtime. State queries do not initiate recovery or change event timing. Previous-generation
-cleanup cannot change the replacement's state. Initial connection failure or
-cancellation follows the existing automatic disposal path to `Disposed`, with
-the exception and `Snapshot.Failure` carrying the failure information.
-The first failure is visible before candidate cleanup finishes. Starting the
-transport reports `ConnectFailed`. After transport startup, a failed Game hello
-(including protocol validation) reports `HandshakeFailed` instead of the earlier
-`ConnectFailed`. Cleanup errors are logged separately. A recovery rejection
-committed before the deadline remains final even if disposal outlasts the window.
-A rejection arriving at or beyond the deadline cannot replace expiration.
-The existing `Api` proxy-access boundary during ordered draining is preserved;
-obtaining or retaining a proxy does not prove that its connection is still usable.
+### Recovery Ownership and Disposal
 
-`Connected` does not imply business authentication, an active session, or completed
-game-state synchronization. Continue using business responses and `Snapshot`
-for those decisions. Connection state and session phase are not a combined atomic
-snapshot. A query reports locally known state, not remote liveness or a guarantee
-that a subsequent RPC will succeed. Business code should query the generated
-client rather than retaining `options.Transport`, which may refer to an old
-generation after recovery.
-
-For a recovery-capable client, pass a factory that creates a fresh configured
-transport for each connection generation:
-
-```csharp
-Func<ITransport> createTransport = CreateConfiguredTransport;
-var options = new LakonaGameClientOptions(createTransport, serializer);
-var gameClient = new LakonaGameClient(options, callbackReceiver);
-await gameClient.ConnectAsync(cancellationToken);
-// Invoke the project's business login through gameClient.Api.
-// Keep gameClient alive until logout/shutdown, then await DisposeAsync().
-```
-
-Use `Lakona.Rpc.Core`, `Lakona.Game.Client`, and the project's generated client
-namespace. `CreateConfiguredTransport` is an application method. Subscribe to
-`ConnectionStateChanged` before connecting and queue UI work for the main thread;
-an existing presenter may also query `ConnectionState`. Keep resumable game state while
-`Reconnecting`, and offer a fresh connection/login path after terminal recovery
-failure. The bundled [Game Client Integration Skill](../skills/lakona-integrate-game-client/SKILL.md)
-provides the implementation workflow and a Unity presentation example.
-
-Disposal cancels and joins initial connection work as well as recovery before
-releasing shared state. Concurrent disposal callers await the same cleanup.
-For generated facade and callback wiring, see
-[RPC Source Generation](rpc/source-generation.md#project-configuration).
+`LakonaGameClientLifecycle` coordinates connection, recovery, and disposal.
+`LakonaGameClientCore` owns session, heartbeat, and Reliable Push state.
+The initial `ConnectAsync` synchronization context, the client, its `Api`,
+service proxies, and callback receivers survive a transport replacement.
+**Calls assigned to the failed connection fail and are never replayed.**
 
 Automatic recovery requires a live Game Session, its resume ticket and a
 transport factory. A stopped RPC runtime can appear as `Reconnecting` while
@@ -669,13 +621,14 @@ transport, the creator of the options owns it. A directly supplied transport
 also stays with its caller until a connection attempt claims it. Once claimed,
 the client disposes the transport even if connection or setup fails.
 
-For eligible sessions, network errors, heartbeat RPC failures and heartbeat
-timeouts start framework-managed recovery. The generated client keeps
-the same `LakonaGameClient`, `Api`, service proxies, and callback receivers while
-it replaces the internal RPC connection. A framework-only opaque ticket is sent
-in the handshake; business RPC contracts do not carry resume identity. Calls
-already assigned to the failed connection fail and are never replayed
-automatically.
+Connection state is queried on the current RPC generation, so a locally stopped
+runtime is visible as `Reconnecting` even while its terminal event is waiting for
+queued work to drain. Transport-driven recovery starts through that existing
+event. A heartbeat failure can independently request recovery and stop the old
+runtime. State queries do not initiate recovery or change event timing. Previous-generation
+cleanup cannot change the replacement's state. Initial connection failure or
+cancellation follows the existing automatic disposal path to `Disposed`, with
+the exception and `Snapshot.Failure` carrying the failure information.
 
 The C# lifecycle dispatcher binds registered notifications before starting each
 replacement connection. A handler added during recovery is eligible for future
@@ -690,7 +643,7 @@ stops that connection, fails its pending calls, and starts the same recovery
 flow used for a transport disconnect. A heartbeat failure and the following
 disconnect notification count as one failure. If the replacement fails while
 the previous recovery is finishing cleanup, its recovery waits for that cleanup
-and then runs; the new failure is not discarded. Results from a retired heartbeat
+and then runs. The new failure is not discarded. Results from a retired heartbeat
 cannot change the replacement connection's state, and cancellation during
 shutdown does not start recovery.
 
@@ -707,6 +660,37 @@ For a rolling upgrade deploy Game.Client 0.7.3 or later before Game.Server
 0.61.1. Older clients can retry explicit confirmation rejections. Older
 servers can accept a stale session claim as an anonymous keepalive. Both
 updates use the existing heartbeat payload and status codes.
+
+Disposal cancels and joins initial connection work as well as recovery before
+releasing shared state. Concurrent disposal callers await the same cleanup.
+For generated facade and callback wiring, see
+[RPC Source Generation](rpc/source-generation.md#project-configuration).
+
+## Session Recovery
+
+### Recovery Ticket and Gateway Affinity
+
+The generated Game handshake is the only client-facing recovery entry
+point. The ticket is opaque, reveals no `GameSessionKey`, and must stay
+out of business requests. Do not add a parallel resume service. Games
+can recheck authentication and player state after recovery and terminate
+or replace a session through `ILakonaGameServer`.
+
+The ticket is scoped to the original transport, serializer, listener
+address and path, delivery policy, and exposed RPC service set. Recovery
+requires that endpoint on the original gateway incarnation. The built-in
+registry, tickets, and replay history live in process memory. Another
+gateway cannot reconstruct them from the player ID or redirect the
+client. See [Gateway Ownership](cluster.md#gateway-ownership).
+
+### Confirming a Replacement
+
+Once a Game Session exists, transport loss, a heartbeat RPC failure, or
+a heartbeat timeout starts recovery. The client uses a fresh transport
+for each attempt. An accepted recovery handshake establishes the binding.
+The immediate heartbeat confirms the session and completes any required
+replay before the client publishes the connection as recovered. Periodic
+heartbeats then resume. The following example uses a reliable endpoint.
 
 ```mermaid
 sequenceDiagram
@@ -738,63 +722,11 @@ sequenceDiagram
         E-->>C: Retryable transport or handshake failure
         Note over C,E: Retry with bounded backoff and a fresh transport
     else Continuity is lost
-        E-->>C: StateLost, RefreshRequired, or Terminated
+        E-->>C: StateLost, StateRefreshRequired, or Terminated
     end
 ```
 
-Session establishment uses a reserved framework notification followed by a
-reserved acknowledgement. Both first-binding paths wait for the client to apply
-the session identity and opaque resume ticket before committing the binding.
-The registry keeps the reserved connection hidden from session lookups while the
-acknowledgement is pending. It commits the reliable-push policy and serializer
-profile with the first binding. A candidate disconnect before the first commit
-invalidates that attempt and leaves the unbound session available for retry.
-On failure the framework revokes the provisional ticket and releases the
-reservation. If the client might already have received the ticket, the server
-closes that connection so a late acknowledgement cannot confirm a later attempt.
-A session created by the same call is removed. A session created
-earlier retains its key, items and lifecycle selection, so its owner can retry
-on another endpoint. A recovery handshake checks its original ticket again
-under the binding reservation. A successful recovery uses that ticket and
-skips the first-binding notification.
-
-Binding preparation checks the disconnect resume deadline under the same state
-lock as the reservation. At or after that deadline, every binding entry point,
-including business `BindSessionAsync`, rejects the attempt before changing any
-connection mapping or clearing the deadline. Cleanup only reclaims expired
-state; delaying its scan cannot extend recovery eligibility. Custom registries
-must enforce this check at reservation time, not only during a resume lookup.
-A reservation acquired before the deadline can still commit afterwards. If it
-fails or is canceled, rollback restores the original deadline, which may already
-be expired. An unbound session has no disconnect deadline, so delayed first
-binding and retries after failed first establishment remain available.
-
-During preparation, the old connection remains reserved to that Session so its
-disconnect event is still observed and it cannot be rebound to another Session.
-The replacement remains hidden until commit. The previous outbound binding is
-usable only while its connection remains connected. Rollback uses the old
-connection's latest state; it never revives a disconnected connection or restarts
-the resume window from rollback time.
-
-| Event during preparation | Completion | Result |
-| --- | --- | --- |
-| Old connection stays connected | Rollback | Restore the old binding. |
-| Old connection disconnects | Rollback | Remain disconnected with the original disconnect deadline. |
-| Old connection disconnects, replacement stays connected | Commit | Use the replacement; late old disconnects do not affect it. |
-| Replacement disconnects | Commit | Reject commit; rollback can still restore a connected old binding. |
-| Session terminates or is removed | Rollback | No effect; terminal or removed state wins. |
-
-Commit, removal, termination, and expiration release the old connection's
-reservation. Repeated disconnect notifications are ignored after the first
-observation. These rules also apply when preparing a binding to the same
-connection ID: disconnecting that connection invalidates both the prepared
-binding and the rollback target.
-
-Recovery retries the same endpoint until the negotiated resume deadline. It
-either returns to `Active` or reports `StateLost`, `RefreshRequired`, or
-`Terminated`; it never reports success after continuity is lost. Client options
-must use the transport-factory constructor so every connection generation gets
-a fresh transport.
+### Recovery Deadline
 
 The client fixes one deadline when it accepts a connection failure. Waiting for
 an earlier recovery or connection cleanup, retry delays, connection setup,
@@ -802,7 +734,7 @@ handshake, and the recovery heartbeat all consume that same window. A new
 attempt does not reset it. At expiry the client reports `StateLost` and
 `Disconnected` once, with a `TimeoutException`, and cancels outstanding recovery
 I/O. It reports this result without waiting for transport cleanup to finish.
-Cleanup remains owned by the client and `DisposeAsync` joins it; custom
+Cleanup remains owned by the client and `DisposeAsync` joins it. Custom
 transports must honor the cancellation and cleanup contract.
 
 A throwing cancellation callback cannot skip the remaining cleanup or suppress
@@ -810,259 +742,135 @@ the terminal recovery event. All callers of `DisposeAsync` observe the same
 result after cleanup, including cancellation errors and any later disposal
 failure. Explicit disposal alone never publishes a recovery failure.
 
-Publishing the recovered connection ends its deadline immediately, even while
-the old connection is still being cleaned up. A late reply or session notice
-cannot publish an expired candidate or revive its session. Disposal cancels
-recovery without reporting a timeout. The C# generated client's
+Publishing the recovered connection ends the deadline even while the old
+one is being cleaned up. A late reply or session notice cannot publish an
+expired candidate or revive its session. Disposal cancels recovery without
+reporting a timeout.
+
+The C# generated client's
 `SessionResumeWindow` stays at the last published value while a replacement
 is pending. The replacement uses its own heartbeat timeout for confirmation.
 Rejection or expiration leaves the previous window intact. Only publication
 selects the new window for the next disconnect.
-Deadline waits and retries use the same
-injected recovery scheduler; the default scheduler uses the system UTC clock.
 
-Retry scheduling uses bounded exponential backoff with jitter through an
-injectable recovery scheduler so tests can advance time deterministically.
+An injectable scheduler controls deadline waits and bounded exponential
+backoff with jitter. The default scheduler uses UTC on ordinary transports
+and derives time from monotonic elapsed time on a single-threaded player.
+Tests can advance the scheduler deterministically.
 
-## Business Session State
+### Recovery Outcomes
 
-The framework owns `GameSessionKey`, connection bindings, resume tokens, reliable
-push protocol state, route indexes, and transport connection state. Business
-code owns account, player, character, room, and device policy.
+| Observation | Client phase | Application action |
+| --- | --- | --- |
+| Replacement confirmed | `Active` | Continue with the same session. Reconcile any requests whose result is unknown. |
+| `StateRefreshRequired` | `RefreshRequired` | Stop applying incremental updates. Establish a fresh session and reload authoritative state. |
+| `StateLost` or expired recovery deadline | `StateLost` | Authenticate again and create a session. The old push sequence cannot continue. |
+| `Terminated` | `Terminated` | Honor the terminal decision even if no notice arrived. |
+| Persistent cursor storage failure | `ConnectionFailed` | Inspect `Snapshot.Failure` and restore storage before starting a fresh client. |
 
-Notification admission reports `StateLost` when a well-formed opaque locator
-names an exact gateway incarnation that has been committed out of the current
-cluster. This is distinct from malformed/foreign `RouteNotFound`, callback
-absence, bounded `Backpressure`, and an authority/transport `Failed` result.
-The framework does not redirect state owned by the lost process.
+A retryable transport failure consumes the same recovery window. A loss of
+continuity cannot be turned into a successful resume by retrying the old
+ticket. A new login cannot retrieve a lost process's pending notifications.
 
-### Session Items
+## Publishing Notifications
 
-Session items are server-side session metadata for latency-sensitive cached
-metadata. They are not durable business state.
+### Target a Session
 
-Only scalar values supported by `GameSessionItemValue` are valid: `string`,
-`Int64`, and `Boolean`. Valid examples include `roomId`, `matchId`, a
-product-defined session role, an associated session id, and membership
-generation after authoritative validation.
-
-Session items must not store callbacks, transport objects, DI services, actor
-instances or references, hotfix-defined class instances, mutable collections,
-durable player data, or room membership authority.
-
-Each session item container is created empty with its `GameSessionKey`. Items
-are preserved across disconnect and resume for the same Game Session. Items are
-cleared or inaccessible after termination, including terminal-state retention,
-and removed when a disconnected session expires.
-
-Session item keys are ordinal, case-sensitive, non-empty strings with bounded
-length. Missing reads return `null` so latency-sensitive services can treat
-absence as stale, unauthenticated, or not-yet-attached state. Setting or
-removing an item for a missing or terminated session is a server programming
-error, not a client business rejection.
-
-Session items are never serialized to clients or shared RPC DTOs. They are not
-framework uniqueness constraints and must not be emitted as metric tags.
-
-Hotfix calls receive `CurrentSessionItems` as an immutable per-dispatch
-snapshot captured before the hotfix method runs. Mutations through
-`ILakonaGameServer` do not update that snapshot. Use `GetSessionItemAsync` for
-fresh reads later in the same call.
-
-The in-memory registry publishes a new immutable item snapshot only when an
-item changes. Repeated request reads for an unchanged session reuse the same
-snapshot and do not copy the item dictionary. Session, connection, callback,
-and terminated-connection indexes remain coordinated during bind,
-disconnect, termination, resume, and expiration; high-frequency reads and
-heartbeats synchronize only the affected session.
-
-Cached items must not bypass route freshness. A cached room id may choose an
-actor key, but generated selectors still resolve placement. No node lease or
-epoch exempts a call from that resolution.
-
-Games that need one player-level session aggregate should keep it in a business
-actor such as `UserActor`, not in `Server.App` transport helpers. For example,
-Agar's `UserActor` is the authority for player session policy and may store
-business values such as player id, associated session ids, connection
-generations, current room, match ticket, seat, and online state.
-
-Business actors must not store callback objects, `RpcSession`, transport
-objects, endpoint names, or framework callback binding containers. Framework
-lifecycle requests identify the affected session and connection so Hotfix
-lifecycle code can update business state without holding transport objects.
-
-When business code groups several framework sessions, each session remains
-independent. If losing one should affect another, the business actor applies
-that product policy.
-
-## Gate / Watchdog / Agent
-
-Gate / Watchdog / Agent is a recommended composition pattern, not a framework
-class. It separates connection ownership, admission policy, and player-facing
-state so each role can fail and scale independently.
-
-In this example, *control* and *realtime* describe application traffic roles.
-They are not Lakona Session types, configuration values, identity fields, or
-routing semantics.
-
-```mermaid
-flowchart LR
-    C["Client"] -->|"example: control traffic<br/>TCP or WebSocket"| G["Gate<br/>connection owner, no business state"]
-    G --> W["Watchdog<br/>authenticate and bind"]
-    W --> A["Agent<br/>player-facing business state"]
-
-    C -->|"example: realtime traffic<br/>KCP"| R["Room<br/>high-frequency simulation"]
-
-    G -.->|"cluster route"| A
-    W -.->|"exits the steady-state call chain"| G
-```
-
-| Role | Responsibility | Has business state | Failure impact |
-| --- | --- | :---: | --- |
-| Gate | Maintain client connections and forward messages. No business logic. | No | Process loss invalidates its Game Sessions; Agent business state may survive. |
-| Watchdog | Authenticate, create or bind Agent, then exit the call chain. | Transient | Affects only new or resuming connections. |
-| Agent | One-to-one player service. Holds session-facing state. | Yes | Affects only that player. |
-
-Gate keeps framework session and reliable-push state in process while business
-state lives behind Agents or actors. Resuming the same Game Session requires
-the original Gate owner to survive. Reconnecting to another Gate returns
-`StateLost`; the application must authenticate and establish a new Game Session,
-then refresh business state from its authority. See
-[Reliable Push And Resume](#reliable-push-and-resume) for the recovery contract.
-For low-latency games, the realtime channel shown above is a separate connection
-and session.
-
-The two channels shown above use independent RPC sessions. Losing one does not
-directly change the other unless user business code links them and applies that
-policy.
-
-Lakona mechanisms for the pattern:
-
-| Need | Mechanism |
-| --- | --- |
-| Gate TCP/WebSocket listener | endpoint configuration and RPC server hosting |
-| Gate to Agent routing | generated typed Actor routing |
-| Watchdog auth and session bind | user auth plus `ILakonaGameServer.StartSessionAsync` |
-| Agent per-player state | actor runtime with per-player `ActorId` |
-| Reconnect to the owning Gate | endpoint-scoped ticket in the framework handshake |
-| Realtime channel | KCP endpoint plus separate `GameSessionKey` |
-| Reliable delivery | gateway replay buffer and client inbox |
-| Server-initiated disconnect | `ILakonaGameServer.TerminateSessionAsync` |
-
-## Server-Initiated Termination
-
-When the server must remove a player from an active session, treat it as a
-terminal lifecycle transition, not as a raw transport close.
-
-```mermaid
-sequenceDiagram
-    participant P as Agent or server policy
-    participant G as ILakonaGameServer
-    participant S as session registry
-    participant C as client framework handler
-    participant R as RPC Session and transport
-
-    P->>G: TerminateSessionAsync
-    G->>S: Commit terminal state
-    Note over G,S: Caller cancellation no longer owns cleanup after this commit
-    G-->>C: Best-effort SessionTerminationNotice
-    alt Notice completes before timeout
-        C-->>G: Delivery outcome
-    else Notify timeout or delivery loss
-        Note over G,C: Terminal state remains authoritative
-    end
-    G->>R: Cancel exact connection-lifetime lease
-    R-->>G: Transport closed and active slot released
-    alt Terminal retention disabled
-        G->>S: Remove session, indexes, and ticket now
-    else Terminal retention enabled
-        G->>S: Retain outcome only to existing resume deadline
-    end
-```
-
-Recommended flow:
-
-1. The Agent or server policy decides the session must end.
-2. Server code calls `ILakonaGameServer.TerminateSessionAsync`.
-3. Lakona marks the session terminal before notifying the client, so new
-   business work for that session is rejected deterministically.
-4. Lakona sends a fixed `SessionTerminationNotice` directly through the
-   framework-owned notification channel for the RPC connection currently bound
-   to that `GameSessionKey`. Framework lifecycle notifications do not depend on
-   an application RPC service or business callback binder.
-5. Lakona waits only up to `SessionTerminationOptions.NotifyTimeout`, then
-   cancels the exact RPC Session through its connection-lifetime lease. The RPC
-   host disposes the transport and releases the active-connection slot.
-6. With `KeepTerminalStateForResume=false`, the Session, reverse mappings, and
-   ticket are removed immediately. With retention enabled, framework recovery
-   returns the terminal outcome only until the existing Game Session resume
-   deadline.
-
-The caller cancellation token applies only before the terminal registry commit.
-After that commit, best-effort notification, connection close, and lifecycle
-publication run under framework-owned cleanup cancellation so caller
-cancellation cannot leave a terminal Session attached to an open connection.
-The captured connection is closed before termination lifecycle handlers run;
-replay buffer cleanup waiting for an in-flight send cannot delay the close that unblocks
-it. `TerminateSessionAsync` still awaits the handlers and their cleanup before
-returning. `NotifyTimeout` bounds the notification attempt, not arbitrary
-business lifecycle cleanup.
-Connection close is idempotent when termination, disconnect, timeout, and host
-shutdown race.
-
-The terminal registry transition atomically captures the active or prepared
-connection binding that it invalidates. Notification and connection close use
-only that returned binding. If recovery and termination race, either recovery
-commits first and its new connection is returned for notification and close, or
-termination commits first and the later recovery binding is rejected.
-
-Retained terminal outcomes use the Game Session Resume Window; they do not have
-a separate retention setting. A Session terminated while already disconnected
-keeps the earlier deadline when it is sooner. Once the exact deadline is
-reached, recovery reports `StateLost` even before the next cleanup scan. The
-mandatory framework cleanup later removes the Session, terminal connection
-index, and opaque ticket without publishing a second business
-`SessionExpiredAsync` event.
+Select an exact session and callback contract. For example, a matchmaking
+service with an injected `IClientNotifications` can queue an update.
 
 ```csharp
-await gameServer.TerminateSessionAsync(
-    session,
-    SessionTerminationReason.ReplacedByNewLogin,
-    message: "This account logged in elsewhere.");
+var status = clientNotifications
+    .ForSession<IPlayerCallback>(sessionKey)
+    .OnMatchmakingStatus(update);
 ```
 
-`SessionTerminationReason` is the only machine-readable reason.
-`SessionTerminationNotice.Message` is optional display context and should not
-become a second product-specific reason catalog.
+The same API applies to Hotfix RPC handlers, Actors, timers, and components.
+A Hotfix call has no connection-level callback proxy. Before a session
+exists, return data in the business RPC reply. A game that targets a
+player chooses that player's sessions itself. The endpoint decides
+whether delivery uses Reliable Push for all of its notifications.
 
-The notice is best-effort. Correct clients must still handle the fallback path
-where they only observe a disconnect and then receive
-`SessionResumeStatus.Terminated` or another terminal outcome during
-resume/login.
+### Synchronous Notification Admission Is Intentional
 
-## Reliable Push And Resume
+**`Accepted` means the producer has queued the notification locally.**
+It does not confirm routing, delivery, client receipt, or completion of a
+game action. A room can enqueue updates to many players without waiting
+for one network round trip per recipient.
 
-Reliable push resolves the requested callback proxy from the live connection
-for a `GameSessionKey`. Framework recovery may rebind a disconnected game
-session to a new RPC connection when the endpoint-scoped ticket and retention
-policy allow it.
+| Admission result | Meaning |
+| --- | --- |
+| `Accepted` | The bounded queue owns the work and has reserved the applicable command slots. |
+| `Backpressure` | A local limit prevented admission. Check every call and decide whether to pace, combine, or persist updates. |
+| `Failed` | Admission failed, for example during shutdown. |
 
-The generated client's framework handshake is the only client-facing Game
-Session recovery entry point. Its resume ticket is opaque, must not reveal
-`GameSessionKey`, and must not become business identity. Business code neither
-accepts raw Game Session recovery credentials nor invokes a parallel resume
-service. Product authentication and authoritative player-state checks remain
-business operations after framework recovery; they may terminate or replace a
-Session through `ILakonaGameServer` when product policy requires it.
+After admission, routing or delivery can still fail. A malformed or
+foreign locator yields `RouteNotFound`. A valid locator for an exact
+gateway incarnation that has left the cluster yields `StateLost`.
+`CallbackUnavailable` identifies a missing binding. Authorities and
+transports can fail, and later byte or queue reservations can encounter
+backpressure. Detached work reports later failures through diagnostics.
+Request-associated publication also participates in the response barrier.
 
-The resume ticket is scoped to the exact endpoint recovery identity,
-including transport, serializer, listener address/path, delivery policy, and
-exposed RPC-service set. Presenting it to another endpoint returns `StateLost`.
+Do not change the default generated notification methods to return
+`ValueTask<ClientNotificationStatus>` merely to strengthen the meaning of
+`Accepted`. Such a change requires a separate measured decision covering Room
+throughput, suspended work, queue growth, tail latency, and failure behavior.
+An owner-confirmed admission mode must be a clearly named opt-in interface or
+delivery class and must not silently change the synchronous contract.
 
-Reliable push is an explicit endpoint policy. Business code publishes through
-the same notification API whether reliability is enabled or disabled. When
-enabled, the gateway sequences notifications and keeps a rolling replay
-history. Disabled endpoints send best-effort callbacks without replay.
+Keep accepted payloads read-only. Admission may retain the original object,
+including arrays, nested collections and pooled memory. The generated call
+does not promise a snapshot at admission. The encoder reads the payload later
+and replay uses the resulting bytes. There is no general signal that a caller
+can now reuse borrowed storage. For example, copy a pooled segment with
+`payload = buffer.AsSpan(0, length).ToArray()` before enqueueing it. Copy nested
+mutable data too. A single immutable snapshot can be shared across recipients.
+On rejected admission the producer retains ownership.
+
+### Notification and Response Publication Order
+
+Before returning a service response, the runtime waits for notifications
+registered in that request's publication scope to finish target delivery.
+The Game endpoint captures the requesting Game Session at admission. Only
+notifications to that session participate, even during a pending replacement,
+rollback, takeover or disconnect. Identity includes the session ID. Two
+sessions for the same player are distinct recipients.
+
+For an initially unbound client, a successful binding on the request's own
+connection sets the origin once. This also filters notifications queued
+earlier in the same login. A prepared binding, a login on another connection
+or a binding committed after the handler closes cannot change the selection.
+An unbound request that never establishes a session and an internal RPC both
+wait for all their own publications. Actor work items propagate the scope
+explicitly. Detached work after scope closure is outside this guarantee.
+
+Each notification queue work item reports delivery completion, including remote
+owner replies, failure, and shutdown. The response barrier waits these captured
+items, not for the entire session queue to become idle, and never waits for client
+business processing. A publication failure after the handler returns has its
+own log entry and sanitized `InternalError` message. The operation may already
+have completed. The framework never automatically retries the RPC.
+
+The queue owns an in-flight command until its write finishes. A response
+wait retains the target and completion result independently of the payload.
+Reliable replay history has its own retention budget. Completed callbacks
+are released as the response wait advances, including on failure and cancellation.
+
+A publication admitted ahead of replay while the hold is active returns
+`Retained`. The rolling history holds the record for replay. This result also crosses the
+remote batch protocol and cannot satisfy the response barrier. Business request
+admission rejects `ReliableReplayPending` while framework recovery traffic remains enabled.
+
+A publication barrier covers only the work captured for this response.
+Replaying notifications cannot replay the RPC that produced them.
+
+## Reliable Push and Resume
+
+An endpoint explicitly enables Reliable Push. The owning gateway assigns
+each notification a session sequence and retains a bounded history.
+Best-effort endpoints send callbacks without replay. Both support
+[session recovery](#session-recovery).
 
 ```mermaid
 flowchart LR
@@ -1087,13 +895,13 @@ reliable sequences, retains encoded commands and replays them. A remote
 producer relays unsequenced intent to that exact gateway. If the locator is
 stale or the owner or session is gone, the background attempt fails and the
 framework records the failure. The calling node cannot create replay history
-for another gateway. Cross-owner recovery requires more than shared storage.
+for another gateway. Only the original gateway can replay its history.
 
 The public keys and defaults belong to
 [Configuration](./configuration.md#session-resume) and
 [endpoint configuration](./configuration.md#endpoints).
 
-### Live delivery and replay history
+### Live Delivery and Replay History
 
 The gateway serializes publication, replay and history removal for each Game
 Session. After encoding and waiting for earlier deliveries, the gateway
@@ -1111,17 +919,22 @@ too large for history gets a sequence and a live delivery attempt. A failed
 live write closes the affected connection so recovery can account for the
 missing sequence.
 
-For example, a long RPC can publish 1,800 changes as the producer queue
-drains. With a 256-record history and enough byte capacity, the gateway
-retains 1,545 through 1,800. Cursor 1,544 can recover all 256. Cursor 1,800
-needs no replay. Cursor 1,543 is missing one record beyond the window.
+For example, a long RPC publishes 1,800 updates as the producer queue
+drains. With room for 256 records and enough bytes, history covers
+sequences 1,545 through 1,800.
+
+| Client cursor | Outcome |
+| ---: | --- |
+| 1,543 | Sequence 1,544 is missing. Require a state refresh. |
+| 1,544 | Replay all 256 retained records. |
+| 1,800 | Open live delivery after confirming the binding. No records need replay. |
 
 The producer queue has its own limits. A tight loop can still receive
 `Backpressure` before sequencing. Check admission on every call. Combine
 replaceable state changes into a snapshot or pace bounded batches. Preserve
 events that must survive process loss in authoritative storage.
 
-### Recovery decision
+### Recovery Decision
 
 The client supplies its highest contiguous receive cursor with its ticket.
 After resolving the ticket, the gateway checks coverage. Given the latest
@@ -1148,7 +961,7 @@ later confirmations for that binding skip the old cursor, even if live
 messages have advanced the history. A failed attempt leaves the next
 confirmation free to retry. A replacement binding must confirm separately.
 
-### Client receipt and application state
+### Client Receipt and Application State
 
 The client waits for framework session initialization, suppresses duplicates
 and admits the exact next sequence. It advances `LastReceivedSequence` only
@@ -1181,19 +994,11 @@ must cooperate with cancellation and must not await disposal of its owning
 client from a store callback. Application notification handlers are independent
 of this join and may still dispose the client.
 
+### Custom Registries
 
-The built-in registry and replay history are process-local. Seamless built-in session
-recovery therefore requires gateway affinity. Owner restart or reconnecting to
-another gateway returns `StateLost`; built-in recovery does not redirect or
-pretend that lost pending state was replayed.
-
-After state loss, the application must re-establish business state from its
-authoritative data through the normal authentication and session establishment
-flow. This creates a new session; it does not continue the lost session's push
-sequence or recover its pending notifications. The resume-ticket store and
-replay buffer are internal implementation contracts. Replacing the public
-session registry alone does not persist tickets and pending messages or
-transfer the exact gateway incarnation encoded in the session locator.
+Changing the public session registry alone cannot persist the internal
+ticket store or replay buffer, transfer the gateway incarnation encoded
+in the session locator, or provide cross-owner recovery.
 
 A custom `IGameSessionRegistry` that supports reliable recovery must implement
 `TryMarkReliableReplayReadyAsync`. It must atomically verify the committed
@@ -1206,21 +1011,191 @@ Business services and `ILakonaGameServer` do not expose replay controls.
 The server owns retention limits. The client follows the selected endpoint
 policy and recovery outcomes.
 
-Business notification APIs should express the intended session target and let
-the framework resolve delivery:
+## Server-Initiated Termination
+
+Use `TerminateSessionAsync` to end a session. A raw transport close can
+leave the session eligible for recovery.
 
 ```csharp
-var status = clientNotifications
-    .ForSession<IPlayerCallback>(sessionKey)
-    .OnMatchmakingStatus(update);
+await gameServer.TerminateSessionAsync(
+    session,
+    SessionTerminationReason.ReplacedByNewLogin,
+    message: "This account logged in elsewhere.");
 ```
 
-Hotfix call contexts deliberately do not expose the current RPC connection's
-callback proxy. A notification emitted from an RPC handler follows the same
-session-oriented path as one emitted from an Actor, timer, or application
-module. Before `StartSessionAsync` establishes a Game Session, business RPC
-uses its response DTO; connection-scoped server push is not a parallel Game
-notification interface.
+`SessionTerminationReason` is the only machine-readable reason.
+`SessionTerminationNotice.Message` is optional display context and should not
+become a second product-specific reason catalog.
+
+The notice is best-effort. Correct clients must still handle the fallback path
+where they only observe a disconnect and then receive
+`GameSessionRecoveryStatus.Terminated` or another terminal outcome on
+recovery. The server maps `SessionResumeStatus.Terminated` to this
+handshake result.
+
+### Commit and Notify
+
+```mermaid
+sequenceDiagram
+    participant P as Agent or server policy
+    participant G as ILakonaGameServer
+    participant S as session registry
+    participant C as client framework handler
+    participant R as RPC Session and transport
+
+    P->>G: TerminateSessionAsync
+    G->>S: Commit terminal state
+    Note over G,S: Caller cancellation no longer owns cleanup after this commit
+    G->>R: Attempt best-effort SessionTerminationNotice
+    opt Transport delivers the notice
+        R-->>C: SessionTerminationNotice
+    end
+    Note over G,R: Continue after send, failure, or notify timeout
+    G->>R: Cancel exact connection-lifetime lease
+    R-->>G: Transport closed and active slot released
+    alt Terminal retention disabled
+        G->>S: Remove session, indexes, and ticket now
+    else Terminal retention enabled
+        G->>S: Retain outcome only to existing resume deadline
+    end
+```
+
+Commit terminal state before sending the fixed notice. New business
+requests for the session must fail even if the notice never arrives.
+The notice uses the framework channel on the captured binding. It needs
+neither a business RPC service nor a callback binder. After at most
+`SessionTerminationOptions.NotifyTimeout`, Lakona cancels the exact
+connection lease. The RPC host disposes the transport and releases its
+active slot.
+
+The caller cancellation token applies only before the terminal registry commit.
+After that commit, best-effort notification, connection close, and lifecycle
+publication run under framework-owned cleanup cancellation so caller
+cancellation cannot leave a terminal Session attached to an open connection.
+The captured connection is closed before termination lifecycle handlers run.
+Replay buffer cleanup waiting for an in-flight send cannot delay the close that unblocks
+it. `TerminateSessionAsync` still awaits the handlers and their cleanup before
+returning. `NotifyTimeout` bounds the notification attempt, not arbitrary
+business lifecycle cleanup.
+
+Connection close is idempotent when termination, disconnect, timeout, and host
+shutdown race.
+
+The terminal registry transition atomically captures the active or prepared
+connection binding that it invalidates. Notification and connection close use
+only that returned binding. If recovery and termination race, either recovery
+commits first and its new connection is returned for notification and close, or
+termination commits first and the later recovery binding is rejected.
+
+### Retaining a Terminal Decision
+
+With `KeepTerminalStateForResume=false`, remove the session, reverse
+mappings, and ticket immediately. Otherwise keep only the terminal
+outcome for the Game Session Resume Window. A disconnected session keeps
+its earlier deadline if sooner. At the deadline, recovery reports
+`StateLost` even before cleanup runs. The mandatory cleanup later removes
+the record, terminal connection index, and opaque ticket. Explicit
+termination never produces a `SessionExpiredAsync` callback.
+
+## Business Session State
+
+The framework owns connection bindings, tickets, delivery state, and route
+indexes. A business Actor owns the relationship between players and their
+sessions. For example, Agar's `UserActor` can track a player's control
+and realtime sessions, connection generations, match ticket, room, seat,
+and presence.
+
+Keep callback proxies, `RpcSession`, transports, endpoint names, and
+framework binding containers out of Actors. The lifecycle request gives
+Hotfix code enough information to update the affected session. Losing one
+session changes no other session unless the game applies that policy.
+
+### Session Items
+
+Session items cache small pieces of server-side metadata. The only
+`GameSessionItemValue` types are `string`, `Int64`, and `Boolean`. A
+validated `roomId`, `matchId`, session role, associated session ID, or
+membership generation can save a lookup. A cached ID may select an Actor
+key, but the generated selector still has to resolve current placement.
+A node lease or epoch cannot replace that check.
+
+Session items must not store callbacks, transport objects, DI services, actor
+instances or references, hotfix-defined class instances, mutable collections,
+durable player data, or room membership authority.
+
+Each session item container is created empty with its `GameSessionKey`. Items
+are preserved across disconnect and resume for the same Game Session. Items are
+cleared or inaccessible after termination, including terminal-state retention,
+and removed when a disconnected session expires.
+
+Session item keys are ordinal, case-sensitive, non-empty strings with bounded
+length. Missing reads return `null` so latency-sensitive services can treat
+absence as stale, unauthenticated, or not-yet-attached state. Setting or
+removing an item for a missing or terminated session is a server programming
+error.
+
+Session items are never serialized to clients or shared RPC DTOs. They are not
+framework uniqueness constraints and must not be emitted as metric tags.
+
+Hotfix calls receive `CurrentSessionItems` as an immutable per-dispatch
+snapshot captured before the hotfix method runs. Mutations through
+`ILakonaGameServer` do not update that snapshot. Use `GetSessionItemAsync` for
+fresh reads later in the same call.
+
+## Gate / Watchdog / Agent
+
+A game can separate connection ownership, admission policy, and player
+state using three application roles. These names describe one composition
+pattern. Lakona provides no required base classes for them. The two
+channels below illustrate independent sessions with application-defined
+roles.
+
+```mermaid
+flowchart LR
+    C["Client"] -->|"example: control traffic<br/>TCP or WebSocket"| G["Gate<br/>connection owner, no business state"]
+    G --> W["Watchdog<br/>authenticate and bind"]
+    W --> A["Agent<br/>player-facing business state"]
+
+    C -->|"example: realtime traffic<br/>KCP"| R["Room<br/>high-frequency simulation"]
+
+    G -.->|"cluster route"| A
+    W -.->|"exits the steady-state call chain"| G
+```
+
+| Role | Responsibility | Has business state | Failure impact |
+| --- | --- | :---: | --- |
+| Gate | Maintain client connections and forward messages. No business logic. | No | Process loss invalidates its Game Sessions. Agent business state may survive. |
+| Watchdog | Authenticate, create or bind Agent, then exit the call chain. | Transient | Affects only new or resuming connections. |
+| Agent | One-to-one player service. Holds session-facing state. | Yes | Affects only that player. |
+
+The Gate holds session and replay data in memory. The Agent can survive
+a Gate restart if it runs elsewhere, but the client must still establish
+a new Game Session and refresh player state. The game decides whether to
+keep the realtime connection while the control connection recovers.
+
+| Need | Mechanism |
+| --- | --- |
+| Gate TCP/WebSocket listener | endpoint configuration and RPC server hosting |
+| Gate to Agent routing | generated typed Actor routing |
+| Watchdog auth and session bind | user auth plus `ILakonaGameServer.StartSessionAsync` |
+| Agent per-player state | actor runtime with per-player `ActorId` |
+| Reconnect to the owning Gate | endpoint-scoped ticket in the framework handshake |
+| Realtime channel | KCP endpoint plus separate `GameSessionKey` |
+| Reliable delivery | bounded gateway history and client receive cursor |
+| Server-initiated disconnect | `ILakonaGameServer.TerminateSessionAsync` |
+
+## Runtime Internals
+
+### Session Indexes
+
+The in-memory registry publishes a new immutable item snapshot only when an
+item changes. Repeated request reads for an unchanged session reuse the same
+snapshot and do not copy the item dictionary. Session, connection, callback,
+and terminated-connection indexes remain coordinated during bind,
+disconnect, termination, resume, and expiration. High-frequency reads and
+heartbeats synchronize only the affected session.
+
+### Generated Callback Dispatch
 
 `ForSession<TCallback>` returns a readonly value-type target. Source generation
 adds the callback contract's notification methods as synchronous admission
@@ -1231,49 +1206,19 @@ typed payload and does not serialize merely to rediscover the selected method.
 Reliable and remote delivery materialize the bounded command payload required
 for replay or cluster transport.
 
-### Synchronous Notification Admission Is Intentional
-
-The synchronous generated notification interface is a deliberate throughput
-decision. Room and other high-frequency broadcast paths must be able to enqueue
-many per-player pushes without awaiting session-owner resolution, remote
-backpressure, or one network round trip per notification. Synchronous here
-means only local bounded-queue admission; actual callback delivery remains
-asynchronous framework work.
-
-Keep accepted payloads read-only. Admission may retain the original object,
-including arrays, nested collections and pooled memory. The generated call
-does not promise a snapshot at admission. The encoder reads the payload later
-and replay uses the resulting bytes. There is no general signal that a caller
-can now reuse borrowed storage. For example, copy a pooled segment with
-`payload = buffer.AsSpan(0, length).ToArray()` before enqueueing it. Copy nested
-mutable data too. A single immutable snapshot can be shared across recipients.
-On rejected admission the producer retains ownership.
-
-`Accepted` therefore remains a local admission result. Delivery, owner lookup,
-replay record creation, callback availability, and transport failure may all
-occur after it returns. Request-associated delivery is checked by the response
-publication barrier before that RPC completes. Detached publication reports
-later failures through diagnostics. Process-local queue or replay history can
-still disappear with a failed process; admission is not durable delivery.
-
-Do not change the default generated notification methods to return
-`ValueTask<ClientNotificationStatus>` merely to strengthen the meaning of
-`Accepted`. Such a change requires a separate measured decision covering Room
-throughput, suspended work, queue growth, tail latency, and failure behavior.
-An owner-confirmed admission mode must be a clearly named opt-in interface or
-delivery class and must not silently change the synchronous contract.
+### Per-Session Queues and Remote Batches
 
 Publication returns synchronously after admission to a bounded framework queue.
 The queue is FIFO per `GameSessionKey`, while different sessions drain
 independently so a slow client does not stall unrelated clients. One short-lived
-drain owns a session's current burst; the framework does not create one
+drain owns a session's current burst. The framework does not create one
 `Task.Run` per notification. Once admitted, the framework owns route resolution,
 reliable sequence assignment, serialization, and the actual callback send.
 
-Clustered delivery additionally bounds the total pending commands
-per process. Admission returns `Backpressure` when either the per-session or
-process-wide capacity is full. Remote commands are grouped by the exact gateway
-incarnation and `GameSessionKey` (both owner key and session id). The producer
+Clustered delivery bounds total pending commands per process as well as
+commands per session. The defaults are 256 commands per session and 65,536
+per process. Validate the process limit against measured room fan-out.
+Group remote commands by exact gateway incarnation and `GameSessionKey` (both owner key and session id). The producer
 waits for each remote reply before taking the next command for the same session.
 Even a backlog cannot feed a second command into that batch. The default now
 flushes immediately. Set `Lakona:Notifications:BatchWindowMilliseconds` to `10`
@@ -1281,10 +1226,8 @@ to retain the previous delay. A positive window can combine concurrent inputs
 for the same key at the dispatcher, at the cost of delaying isolated sends.
 Immediate delivery may increase the instantaneous RPC rate. It preserves FIFO,
 the per-session reply barrier and the existing wire format.
+Local delivery has no remote batch delay.
 
-The target defaults are 256 pending commands per session
-and a provisional, configurable 65,536 pending commands per process; the latter
-must be confirmed by Room fan-out measurements and never becomes unbounded.
 `MaximumBatchSize` and `MaximumBatchBytes` also flush remote batches early.
 A single command above the batch byte threshold is flushed alone, subject to the
 final RPC envelope limit. Encoded notifications and remote batches additionally
@@ -1292,21 +1235,20 @@ reserve per-session and process byte budgets until actual delivery completes.
 The replay buffer accounts for retained bytes until eviction or removal and
 the last active delivery or replay releases the record. See the byte budget defaults
 and accounting scope in [Configuration](configuration.md#notifications).
-Local-owner delivery does not wait for the remote batch window. Short-lived
-per-session drains preserve FIFO. A fixed session-affine worker pool is not
-part of the contract and requires large-session-count measurements before
-adoption.
+
+Short-lived drains preserve FIFO per session. Moving to a fixed
+session-affine worker pool requires measurements at large session counts.
 
 Each remote batch has one reply barrier, so it contains only one session.
 A slow recipient cannot hold another session's batch completion or the RPC
 response waiting for that publication. The batch wire format is unchanged.
-This isolation trades cross-session RPC coalescing for more independent calls;
-fan-out can therefore use more CPU and allocations even when every recipient
+This isolation trades cross-session RPC coalescing for more independent calls.
+Fan-out can therefore use more CPU and allocations even when every recipient
 is fast. Existing queue and byte budgets still bound admitted work.
 
 Rejected admission must not retain an empty per-session queue without a drain
 responsible for cleanup. Newly created queues rejected by process capacity or
-shutdown are retired under their queue lock; concurrent enqueuers retry through
+shutdown are retired under their queue lock. Concurrent enqueuers retry through
 the queue registry. Existing drains own cleanup of their admitted work. Once
 work drains, both capacity and per-session queue entries are released, including
 after bursts of rejected notifications to different sessions.
@@ -1320,14 +1262,15 @@ callers wait for the same cleanup, including when a delivery cancellation
 callback fails. Logging and metric failures cannot change admission or
 delivery results.
 
-Every rejected notification increments
+Capacity rejections increment
 `lakona.game.notification.backpressure` on the `Lakona.Game.Session` meter.
-Reason tags and their low-cardinality contract are defined in
-[Observability](observability.md#instrumentation-scopes).
+See [Observability](observability.md#instrumentation-scopes) for reason tags.
 
 Batching changes only transport framing. It never deduplicates, overwrites, or
 coalesces an accepted notification. Whether a newer state update supersedes an
 older one is business policy and is not inferred from callback or payload type.
+
+### Serializer Profiles
 
 Reliable and remote notifications are encoded once with the target session's
 endpoint serializer. A successful binding pins the serializer's normalized
@@ -1349,66 +1292,12 @@ semantics. Unknown profiles and mismatches fail delivery. A custom
 `IGameSessionRegistry` must support profiled prepare/commit/rollback and
 return the committed profile for live and resumable sessions.
 
-User-targeted notification policy remains business-layer responsibility in this
-iteration. The framework does not own session kind or expose user-and-kind
-targeting. Games may still keep business presence and product session policy in
-a user actor. Reliable push record identity is derived inside the framework from
-the captured callback command; applications do not choose reliable versus
-immediate delivery per notification.
-
-`ClientNotificationStatus` reports admission to the framework-owned delivery
-pipeline. `Accepted` means the bounded admission module owns the notification;
-in clustered hosting it has reserved both the per-session and
-process-wide budgets. It does not mean that the client received it.
-`Backpressure` means an applicable local budget is full and the framework did
-not accept the notification. `Failed` may be returned when the notification
-runtime is shutting down. Route lookup, callback availability, and transport
-outcomes happen after acceptance and are reported through framework diagnostics
-for detached publication. For a request-associated notification, a delivery
-failure also prevents a successful response from overtaking it. When the route owner accepted
-a reliable notification but its local callback is temporarily unavailable, the
-owner retains the record for framework replay.
-
-### Notification And Response Publication Order
-
-Before returning a service response, the runtime waits for notifications
-registered in that request's publication scope to finish target delivery.
-The Game endpoint captures the requesting Game Session at admission. Only
-notifications to that session participate, even during a pending replacement,
-rollback, takeover or disconnect. Identity includes the session ID. Two
-sessions for the same player are distinct recipients.
-
-For an initially unbound client, a successful binding on the request's own
-connection sets the origin once. This also filters notifications queued
-earlier in the same login. A prepared binding, a login on another connection
-or a binding committed after the handler closes cannot change the selection.
-An unbound request that never establishes a session and an internal RPC both
-wait for all their own publications. Actor work items propagate the scope
-explicitly. Detached work after scope closure is outside this guarantee.
-
-The queue owns an in-flight command until its write finishes. A response
-wait retains the target and completion result independently of the payload.
-Reliable replay history has its own retention budget. Completed callbacks
-are released as the response wait advances, including on failure and cancellation.
-
-Each notification queue work item reports delivery completion, including remote
-owner replies, failure, and shutdown. The response barrier waits these captured
-items, not for the entire session queue to become idle, and never waits for client
-business processing. A publication failure after the handler returns has its
-own log entry and sanitized `InternalError` message. The operation may already
-have completed. The framework never automatically retries the RPC.
-
-A publication admitted ahead of replay while the hold is active returns
-`Retained`. The rolling history holds the record for replay. This result also crosses the
-remote batch protocol and cannot satisfy the response barrier. Business request
-admission rejects `ReliableReplayPending` while framework recovery traffic remains enabled.
-Generated clients complete an immediate recovery heartbeat before marking the
-replacement connection recovered; periodic heartbeat scheduling resumes afterward.
-
 ## Validation Requirements
 
-Tests and source scans should reject these patterns in generated projects and
-framework-facing docs:
+Generated bindings, session storage, reliable push, server APIs, and
+Hotfix call contexts must stay session-oriented. Tests and source scans
+should reject these retired names and direct RPC disconnect subscriptions
+in generated projects and framework examples.
 
 ```txt
 EndpointName
@@ -1420,5 +1309,4 @@ OnEndpointExpired
 RpcSession.Disconnected +=
 ```
 
-Allow those names only in negative tests that verify they remain forbidden or
-in release notes.
+Reserve these spellings for negative checks and upgrade explanations.

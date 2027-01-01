@@ -1,30 +1,84 @@
 # RPC Source Generation
 
-Lakona.Rpc uses Roslyn source generators as the normal RPC glue route for
-generated Lakona projects and hand-written applications.
+Define a service interface, stable method IDs, and DTOs in C#. When the
+project builds, Roslyn generates the clients and binders for the runtimes
+it references. Changing a method means editing the contract and rebuilding
+the consumers. There is no separate code generation step.
 
-## Contract
+| Task | Where to look |
+| --- | --- |
+| Find a missing client or binder | [Project Configuration](#project-configuration) |
+| Connect a Game client and use its generated API | [Generated Game Client](#generated-game-client) |
+| Receive notifications for a service | [Notification Contract Association](#notification-contract-association) |
+| Implement a Game server method | [Generated Hotfix Service Binding](../hotfix/service-binding.md#generated-binding) |
+| Export browser assets | [Browser Client Generation](#browser-client-generation) |
+| Change an emitter | [Generator Source Layout](#generator-source-layout) |
 
-RPC service interfaces, method ids, notification contracts, and DTOs live in a
-shared assembly. `Lakona.Rpc.Analyzers` reads those contracts at compilation
-time and emits:
+## Project Configuration
 
-- client facades and service clients
-- notification binders
-- server binders
-- generated binder assembly metadata
+### Package and Project Roles
 
-For `LakonaProjectRole=ServerApp`, the binder and Hotfix generators share
-[the same rules for selecting local and Shared contracts](../hotfix/service-binding.md#generated-binding)
-before checking service IDs. Standalone RPC projects continue to search the
-current compilation and referenced assemblies that reference `Lakona.Rpc.Core`,
+`Lakona.Rpc.Core` delivers the matching `Lakona.Rpc.Analyzers` compiler
+assembly under NuGet's analyzer path. `Lakona.Rpc.Client` and
+`Lakona.Rpc.Server` bring Core in transitively. A shared contract project
+can reference Core directly. There is no separate analyzer package to
+install.
+
+A generated Game project sets one role per project file. Use the
+corresponding entry in that project's `PropertyGroup`.
+
+```xml
+<!-- Shared -->
+<LakonaProjectRole>Shared</LakonaProjectRole>
+
+<!-- Server.App -->
+<LakonaProjectRole>ServerApp</LakonaProjectRole>
+
+<!-- Server.Hotfix -->
+<LakonaProjectRole>Hotfix</LakonaProjectRole>
+```
+
+Roles are optional for standalone RPC. Matching ignores surrounding
+whitespace and case. The Game.Server analyzer reports `LAKONA20048`
+for unknown roles. Unity, Tuanjie, Godot, and ordinary .NET projects all
+use the same role and runtime rules. No generation switches or client
+assembly markers are required.
+
+### Which Outputs to Expect
+
+The role takes precedence over runtime references. In a project without
+a role, use the combination of runtimes visible to the compilation.
+
+| Role | Runtime references | C# output |
+| --- | --- | --- |
+| `Shared` | Contract project | Assembly role metadata only |
+| `ServerApp` | Game server | Stable server binders and binding metadata. The Hotfix compiler also generates stable service proxies and call contexts. |
+| `Hotfix` | Game server | No stable RPC output. The Hotfix compiler validates replaceable implementations. |
+| None | RPC client only | `RpcClient`, service clients, and notification binders |
+| None | Game client and RPC client, without the RPC server | RPC client output plus `LakonaGameClient` |
+| None | RPC server only | Server binders and notification proxies |
+| None | Both RPC client and RPC server | Both RPC outputs. No Game wrapper, even if the Game client runtime is present. |
+| None | Neither RPC runtime | No client or server output |
+
+Client and server output also requires at least one discoverable RPC
+service. The `Shared` role emits metadata even without a service.
+
+### Contract Discovery
+
+For `LakonaProjectRole=ServerApp`, the RPC and Hotfix generators select
+App-local services and at most one directly referenced Shared project
+before checking service IDs. See [contract project selection](../hotfix/service-binding.md#contract-project-selection)
+for assembly metadata, transitive references, and conflict diagnostics.
+Standalone RPC searches the current compilation and referenced assemblies that reference `Lakona.Rpc.Core`,
 regardless of assembly name. Only contract attributes defined by that assembly
 participate. C# aliases work. Replace lookalike attributes with the official
 ones and check for duplicate IDs if previously skipped assemblies now contribute
-contracts. Discovery traverses
-namespaces and nested types once per selected assembly. Public service and notification
-interfaces nested in public non-generic classes are supported. Nesting does not
-create a separate service-id scope: distinct services must still use unique ids.
+contracts.
+
+Discovery visits namespaces and nested types once per selected assembly.
+Public service and notification interfaces can be nested in public
+non-generic classes. Nesting never creates a separate service ID scope.
+All selected services must still have unique IDs.
 
 Declare public non-generic service and notification interfaces with directly
 declared, numbered, public instance methods. Empty marker interfaces may be
@@ -38,11 +92,6 @@ names even across namespaces when they would produce the same generated type.
 Method and parameter keywords are escaped. When the request is named `ct`,
 the extra cancellation parameter uses `cancellationToken`.
 
-Generated type references preserve Roslyn's fully qualified representation,
-including qualification inside generic arguments. Built-in type keywords such as
-`string` and `int` remain valid C# keywords rather than receiving a `global::`
-prefix. Payload serialization support remains the selected serializer's concern.
-
 Requests require a non-null root value. During migration, `LAKONA30007` warns
 at an explicitly nullable request parameter. C# retains the existing interface
 and wire behavior (a null request produces `BadRequest`). Web declarations
@@ -53,132 +102,26 @@ proxy rejects a null argument for a non-nullable reference before sending.
 Nullable and unannotated notifications use the
 [configured encoding](wire-protocol-v1.md) for null.
 
-Notification methods may use any legal name for their optional trailing
-`CancellationToken` parameter. Both `void` and `ValueTask` proxies forward
-that exact token to the send operation; no particular parameter name is
-required. Generated parameter declarations and references escape C# keywords
-consistently, and notification parameters may share names with proxy members.
+### Generated Namespaces
 
-Generated service calls return runtime ValueTasks directly. Void methods use
-`RpcVoidTask.FromResult` to discard RpcVoid without adding an async task layer
-which could reorder response continuations. Generated static `RpcMethod`
-descriptors also include the contract's qualified name and method name for local
-logs. Notification binders register the fully qualified callback contract and method name on both ends for push logging. These names do not change wire IDs or serialization. Existing two-id
-descriptors remain usable with numeric diagnostic fallback. See
-[Ordered Message Entry](architecture.md#ordered-message-entry) for the runtime
-ordering guarantee.
+| Output | Default | Configuration |
+| --- | --- | --- |
+| Client | `Client.Generated` | `LakonaRpcGeneratedNamespace` |
+| Standalone RPC server | `Server.Generated` | `LakonaRpcServerGeneratedNamespace` |
+| Game server | `$(RootNamespace).Generated` | Set `RootNamespace`. RPC and Hotfix use the same derived namespace. |
 
-Generated RPC glue is compiler output. New Lakona projects must not contain
-project-local `Generated/` RPC source folders, codegen scripts, editor
-postprocessors, or tool manifests for day-to-day RPC generation.
+A Game server with no root namespace falls back to `Server.App.Generated`.
+Do not set a separate generated server namespace for Game projects.
+The SDK and Lakona's transitive build assets expose configuration to
+Roslyn as `build_property.*` values through `CompilerVisibleProperty`.
+They also supply the resolved direct project assembly names used by
+the App generators.
 
-`Lakona.Rpc.Analyzers` is an internal assembly boundary, not a package users
-install. `Lakona.Rpc.Core` carries the matching assembly under NuGet's analyzer
-path; `Lakona.Rpc.Client` and `Lakona.Rpc.Server` bring Core in transitively.
-Shared contract projects may reference Core directly.
+## Generated Game Client
 
-## Browser client generation
-
-The opt-in [Web client](../tool/web-client.md) uses the separate
-`Lakona.Game.Web` analyzer in ServerApp. It links the existing service reader,
-model, naming and assembly selection sources and emits only services declared
-in the selected Shared assembly. DTO declarations follow reachable public
-member types, including concrete generic arguments and nullable elements.
-The module includes runtime code, enum constants, service methods and push
-routes scoped by service. JSON discriminators produce tagged unions.
-Both browser facades share one API
-and callback map. The compiler adds a C# asset container to the App compilation.
-Local startup or explicit export writes the browser files. LAKONA41001
-reports unsupported Web contracts. The following table describes the
-existing C# generator, which is independent of Web.
-
-## Project Configuration
-
-Generated Lakona Game projects declare these roles in their respective project files.
-
-```xml
-<!-- Shared -->
-<LakonaProjectRole>Shared</LakonaProjectRole>
-
-<!-- Server.App -->
-<LakonaProjectRole>ServerApp</LakonaProjectRole>
-
-<!-- Server.Hotfix -->
-<LakonaProjectRole>Hotfix</LakonaProjectRole>
-```
-
-The RPC and Hotfix compiler extensions both derive the stable generated server
-namespace from `$(RootNamespace).Generated`. `ServerApp` enables server RPC
-glue and stable Hotfix service binding; `Hotfix` disables those stable outputs
-and enables Hotfix-only validation and replaceable implementations. A Game
-project must not set a separate generated server namespace.
-
-The role and root namespace are exposed to Roslyn as `build_property.*` values through
-`CompilerVisibleProperty`. `Server.App` owns stable generated RPC binders and
-service-call contexts; `Server.Hotfix` owns replaceable implementations and
-actor behavior. The complete ownership and dispatch contract lives in
-[Generated Hotfix Service Binding](../hotfix/service-binding.md).
-
-`LakonaProjectRole` is optional for RPC-only projects. Supported roles are
-`Shared`, `ServerApp` and `Hotfix`. Role matching ignores case and surrounding
-whitespace. The Game.Server analyzer reports `LAKONA20048` for unknown roles.
-The SDK exposes `RootNamespace`. Lakona's transitive build assets expose the
-role and supply resolved direct project assembly names to the App generators.
-
-RPC-only projects outside Lakona Game may configure the generated server
-namespace through `LakonaRpcServerGeneratedNamespace`.
-
-Runtime references and project roles determine RPC client and server generation
-for Unity, Tuanjie, Godot, and ordinary .NET projects. There are no generation
-switches or client assembly markers. Projects must contain discoverable RPC service
-contracts for any RPC glue to be emitted.
-
-| Project role and runtime references | Generated output |
-| --- | --- |
-| No Game server role; RPC client runtime | RPC client glue |
-| No Game server role; Game client and RPC client runtimes, no RPC server runtime | RPC client glue and `LakonaGameClient` |
-| No Game server role; RPC server runtime | Server RPC glue |
-| No Game server role; both RPC client and server runtimes | Both RPC client and server glue; no Game wrapper |
-| `Shared` | Assembly role metadata only |
-| `ServerApp` | Stable server RPC glue only |
-| `Hotfix` | No stable RPC glue |
-
-Generated clients do not contain a project-local RPC generation marker file.
-Their generated client API is emitted into `Client.Generated`, configurable
-through `LakonaRpcGeneratedNamespace`.
-
-When upgrading to `Lakona.Rpc.Core 0.16.0`, remove the former
-`LakonaRpcGenerateClient`, `LakonaGameGenerateClient`, and
-`LakonaRpcGenerateServer` properties, their `CompilerVisibleProperty` entries,
-and client assembly attributes, then rebuild. An attribute-provided namespace
-moves to `LakonaRpcGeneratedNamespace`. Old generation properties have no effect.
-RPC-only projects that previously disabled server generation now emit server
-bindings whenever they reference the RPC server runtime. Keep contract-only
-projects free of runtime references; Game projects must declare their actual
-`Shared`, `ServerApp` or `Hotfix` role.
-
-The generator emits `LakonaGameClient` in the same namespace as
-the generated `RpcClient`. The wrapper supplies the typed API and static callback
-receiver matching. `LakonaGameClientLifecycle` in `Lakona.Game.Client` owns the
-runtime behavior described in [Game Client Lifecycle](../session.md#game-client-lifecycle).
-Business RPC services are
-exposed through `gameClient.Api`, so game client code uses the generated wrapper
-as its single connection entry point.
-
-The generated Game facade also exposes `ConnectionState`
-(`LakonaGameConnectionState`) and `IsConnected`. The latter is derived strictly
-from the `Connected` state. Both follow the current connection generation across
-recovery; they do not substitute for business login or `Snapshot.Phase`. See
-[Game Client Lifecycle](../session.md#game-client-lifecycle) for state transitions.
-The facade forwards `ConnectionStateChanged` with `LakonaGameConnectionStateChange`
-(`PreviousState`, `CurrentState`). The plain generated `RpcClient` forwards its
-runtime's event with `RpcClientConnectionStateChange`. Both deliver ordered
-notifications on the thread pool; UI code must marshal to its main thread.
-When updating an existing project to use these members, update the Game client,
-RPC client, and RPC Core package containing the generator together, then rebuild
-the source-generated client.
-
-Generated application code should look like this:
+Use the generated `LakonaGameClient` as the connection owner. In the
+[Godot chat project](../../samples/Game.Godot.Chat/Client/Scripts/Login/LoginClient.cs),
+the shared login service is available through `gameClient.Api.Shared.Login`.
 
 ```csharp
 using Client.Generated;
@@ -189,29 +132,32 @@ await gameClient.ConnectAsync(cancellationToken);
 var login = gameClient.Api.Shared.Login;
 ```
 
-Users should not construct or store the generated `RpcClient`, invoke framework
-handshake methods, create callback binding containers, or hard-code framework
-RPC ids. `RpcClient` remains an RPC-only client; the generated game wrapper is
-the stable Game entry point. Its connection and recovery contract is documented
-in [Session Lifecycle](../session.md).
+The facade matches callback receivers statically and supplies a binding
+action to `LakonaGameClientLifecycle` in `Lakona.Game.Client`. The runtime
+creates each `RpcClientRuntime`, binds callbacks before starting it, and
+keeps the same typed API target across connection replacements. Game
+applications should never create a second `RpcClient`, call framework
+handshake methods, build callback containers, or hard-code framework IDs.
+Standalone RPC applications use `RpcClient` directly.
 
-The generated wrapper passes a callback-binding action to the runtime; the
-runtime creates and owns each `RpcClientRuntime` and invokes that action before
-starting it. The same API dispatch target survives connection replacement.
-Connection, recovery, and disposal behavior are defined in
+### Connection State
+
+`ConnectionState` reports `LakonaGameConnectionState`. `IsConnected` is
+true exactly in the `Connected` state. Both properties follow the current
+connection generation during recovery. Check `Snapshot.Phase` separately
+and let the game establish login. See
 [Game Client Lifecycle](../session.md#game-client-lifecycle).
-Lifecycle behavior is tested in the client runtime, with generated-client
-integration tests covering typed calls, callbacks, and recovery. Generator
-tests retain C# 9 compilation and contract-binding checks.
 
-## Ownership
+Both facades forward `ConnectionStateChanged` with `PreviousState` and
+`CurrentState`. The Game client uses `LakonaGameConnectionStateChange`.
+The RPC client uses `RpcClientConnectionStateChange`. Transitions are
+delivered in order on the thread pool or the
+[single-threaded host loop](architecture.md#single-threaded-client-scheduling).
+Marshal UI updates to the appropriate main thread.
 
-- `Lakona.Rpc.Core` owns runtime attributes, shared contracts, and delivery of
-  the matching compiler extension.
-- The internal `Lakona.Rpc.Analyzers` project owns compile-time diagnostics and
-  source-generation implementation.
-- `Lakona.Tool` owns generated project files and package references, but does
-  not write generated RPC glue as source files.
+To use these members in an existing project, update the Game client,
+RPC client, and RPC Core package containing the generator together.
+Rebuild the client.
 
 ## Notification Contract Association
 
@@ -230,19 +176,35 @@ public interface IPlayerCallback
 }
 ```
 
-`[RpcNotificationContract]` is a parameterless interface marker. The
-`RpcServiceAttribute.NotificationContract` named argument is the single
-association authority: the generator discovers every marked notification
-contract and associates it with the service that names it, without reading any
-service pointer from the marker.
+`[RpcNotificationContract]` marks an interface. The
+`RpcServiceAttribute.NotificationContract` named argument on the service
+is the sole association. The marker takes no service parameter.
 
-The generator rejects a service whose `NotificationContract` refers to a type
-that is not a marked notification contract, and it validates the association
-as one-to-one: a notification contract referenced by more than one RPC service
-is an error, so the reverse ownership is proven by explicit inverse-map
-validation instead of duplicated declaration. A marked but unreferenced
-notification contract stays unused and produces no service-bound notification
-glue.
+- A referenced type must be a marked notification contract.
+- A contract can belong to only one service. The generator checks the
+  inverse mapping and rejects a second owner.
+- An unreferenced marked contract produces no service-bound notification
+  code.
+
+Notification methods may use any legal name for their optional trailing
+`CancellationToken` parameter. Both `void` and `ValueTask` proxies forward
+that exact token to the send operation regardless of the parameter name.
+Generated parameter declarations and references escape C# keywords
+consistently, and notification parameters may share names with proxy members.
+
+### Sending a Notification
+
+Notification proxies use the declared service and notification ids and the
+configured RPC serializer, regardless of interface names or whether a trailing
+cancellation token has a default value.
+For an already encoded payload, `DispatchEncodedNotificationAsync` checks the
+callback service and method IDs, then forwards the bytes and push metadata
+through `SendRawAsync`.
+
+Game sends its framework control notifications with fixed IDs and
+`LakonaInternalCodec` payloads through `SendRawAsync`. The Game client
+registers matching raw handlers. The RPC generator cannot infer that
+protocol from a callback type or method name.
 
 ## Automatic service registration
 
@@ -263,33 +225,83 @@ an intentional subset with individual binders. Constructor bodies run later
 when a connection needs its service. External side effects in custom binders
 cannot be rolled back. Complete registration before starting the host.
 
-## Generator Maintainability
+## Browser Client Generation
 
-Generators are allowed to hide runtime glue from user projects, but they must
-not become an unbounded compatibility layer. When a generator emits multiple
-runtime products, the implementation should be split by product boundary:
+The opt-in [Web client](../tool/web-client.md) uses the separate
+`Lakona.Game.Web` analyzer in ServerApp. It links the existing service reader,
+model, naming and assembly selection sources and emits only services declared
+in the selected Shared assembly. DTO declarations follow reachable public
+member types, including concrete generic arguments and nullable elements.
+The module includes runtime code, enum constants, service methods and push
+routes scoped by service. JSON discriminators produce tagged unions.
+Both browser facades share one API
+and callback map. The compiler adds a C# asset container to the App compilation.
+Local startup or explicit export writes the browser files. `LAKONA41001`
+reports unsupported Web contracts. This optional output is independent
+of the C# client selection above.
 
-- RPC contract discovery, diagnostics, client facades, notification binders,
-  and server binders belong to the RPC generator boundary.
-- Hotfix state accessors, stable RPC service proxies, behavior-derived actor
-  access, generic actor call helpers, and hotfix diagnostics are separate hotfix
-  generator products even when they are packaged in one analyzer assembly.
-- Shared naming, type-display, and literal-escaping helpers should be factored
-  as helpers, not used as a reason to keep unrelated emitters in one large
-  generator file.
+## Upgrade to Rpc.Core 0.16.0
+
+When upgrading to `Lakona.Rpc.Core 0.16.0`, remove the former
+`LakonaRpcGenerateClient`, `LakonaGameGenerateClient`, and
+`LakonaRpcGenerateServer` properties, their `CompilerVisibleProperty` entries,
+and client assembly attributes, then rebuild. An attribute-provided namespace
+moves to `LakonaRpcGeneratedNamespace`. Old generation properties have no effect.
+RPC-only projects that previously disabled server generation now emit server
+bindings whenever they reference the RPC server runtime. Keep contract-only
+projects free of runtime references. Game projects must declare their actual
+`Shared`, `ServerApp` or `Hotfix` role.
+
+## Generated Code Contracts
+
+### Calls, Ordering, and Diagnostics
+
+Generated service calls return runtime `ValueTask` results directly. Void methods use
+`RpcVoidTask.FromResult` to discard `RpcVoid` without adding an async task layer
+which could reorder response continuations. Generated static `RpcMethod`
+descriptors also include the contract's qualified name and method name for local
+logs. Notification binders register the fully qualified callback contract and method name on both ends
+for push logging. These names do not change wire IDs or serialization.
+Existing two-ID
+descriptors remain usable with numeric diagnostic fallback. See
+[Ordered Message Entry](architecture.md#ordered-message-entry) for the runtime
+ordering guarantee.
+
+Generated type references preserve Roslyn's fully qualified representation,
+including qualification inside generic arguments. Built-in type keywords such as
+`string` and `int` remain valid C# keywords without a `global::`
+prefix. Payload serialization support remains the selected serializer's concern.
 
 Generated server binders use `RpcConnectionInfo`, `RpcNotificationChannel`, and
 typed registration. They must not reference `RpcSession`, which stays behind
 the runtime-internal boundary described in
 [public-api-boundaries.md](public-api-boundaries.md).
 
+Lifecycle behavior is tested in the client runtime, with generated-client
+integration tests covering typed calls, callbacks, and recovery. Generator
+tests retain C# 9 compilation and contract-binding checks.
+
+### Ownership
+
+- `Lakona.Rpc.Core` owns runtime attributes, shared contracts, and delivery of
+  the matching compiler extension.
+- The internal `Lakona.Rpc.Analyzers` project owns compile-time diagnostics and
+  source-generation implementation.
+- `Lakona.Tool` owns generated project files and package references, but does
+  not write generated RPC glue as source files.
+
+Generated bindings are compiler output. Do not maintain project-local
+`Generated/` RPC folders, code generation scripts, editor postprocessors,
+or tool manifests for routine generation.
+
 ## Generator Source Layout
 
-`src/Lakona.Rpc.Analyzers/SourceGeneration` keeps the generator entry point in
-`LakonaRpcSourceGenerator.cs`: it reads options, discovers contracts, coordinates
-output, and reports generation failures. Its existing private helpers are grouped
-by responsibility in partial-class files; this does not add extension points or
-change their visibility.
+The entry point in
+[`LakonaRpcSourceGenerator.cs`](../../src/Lakona.Rpc.Analyzers/SourceGeneration/LakonaRpcSourceGenerator.cs)
+reads options, discovers contracts, coordinates output, and reports
+generation failures. Private helpers in
+`src/Lakona.Rpc.Analyzers/SourceGeneration` are split by responsibility.
+These partial classes add no public extension points.
 
 | File suffix | Responsibility |
 | --- | --- |
@@ -301,16 +313,10 @@ change their visibility.
 | `.Naming.cs` | Generated identifiers and parameter signatures |
 | `.SourceWriter.cs` | Source text formatting and indentation |
 
-All suffixes belong to `LakonaRpcSourceGenerator`. The generated Game client wrapper
-remains in the client emitter.
-
-Notification proxies use the declared service and notification ids and the
-configured RPC serializer, regardless of interface names or whether a trailing
-cancellation token has a default value.
-For an already encoded payload, `DispatchEncodedNotificationAsync` checks the
-callback service and method IDs, then forwards the bytes and push metadata
-through `SendRawAsync`.
-Game framework control notifications are owned by Game: the server sends their
-fixed ids and `LakonaInternalCodec` payloads through `SendRawAsync`, and the Game
-client registers the matching raw handlers. The RPC generator does not infer
-this protocol from callback type or method names.
+`ServerAppRpcContracts.cs` supplies shared assembly selection and type
+traversal to both analyzers. Keep RPC contract discovery, diagnostics,
+facades, and binders in the RPC generator. Hotfix state accessors,
+stable service proxies, Behavior-derived Actor access, generic Actor
+call helpers, and Hotfix diagnostics belong to the Hotfix generator.
+Factor common naming, type-display, and literal escaping into helpers
+while keeping each emitter responsible for its own output.

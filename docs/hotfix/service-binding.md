@@ -1,64 +1,31 @@
 # Generated Hotfix Service Binding
 
-This document describes how generated Lakona projects bind stable RPC and
-Application HTTP service contracts to hotfix-backed server logic.
+To add an RPC, declare the shared contract, implement its methods in
+`Server.Hotfix`, and expose the service on a client listener. The build
+generates the stable proxy, call types, and binder. For HTTP, declare
+the route directly on its Hotfix handler and select the service on an
+HTTP listener.
 
-For the hotfix loading model, dispatch publication, and development reload,
-see [Hotfix Architecture](architecture.md). For BuildTag, packaging,
-installation, production activation, and rollback, see
-[Packaging and Deployment](../deployment.md).
-For game session identity, connection binding, callback resolution, disconnect, resume, and
-termination semantics, see [Session Lifecycle](../session.md).
+| Entry point | Declaration | What selects the implementation |
+| --- | --- | --- |
+| Client RPC | `[RpcService]` in Shared or App | Stable contract and numeric method ID |
+| Application HTTP | `[LakonaHttpService]` in Hotfix | Initial service, method, and route mapped to a host-assigned slot |
+| Lifecycle callback | Stable interface implemented by `[HotfixLifecycle]` | Interface type and, for a Game Session, the selected handler identity |
 
-## Purpose
-
-Generated Lakona projects should not require users to hand-write stable RPC
-service proxies, ASP.NET endpoint registration, binder configuration, service
-endpoint marker files, or raw `RpcSession` lifecycle subscriptions when they
-add a new service.
-
-The default model is:
-
-```txt
-Shared RPC contract
-  -> generated stable Server.App binding
-  -> current Server.Hotfix service method
-  -> framework-owned session lifecycle APIs when needed
-
-Hotfix-owned Application HTTP declaration
-  -> initial stable ASP.NET endpoint slot
-  -> generation-pinned LakonaHttpCall
-  -> current Server.Hotfix handler
-```
-
-## Decisions
-
-- Shared contracts remain the source of truth for service, callback, and DTO
-  shape.
-- Hotfix HTTP classes remain the source of truth for service name, method,
-  route, request/response boundary, and handler behavior.
-- Application HTTP has no user-authored numeric method id. The stable host
-  assigns process-local endpoint slots after validating the initial Hotfix
-  manifest.
-- `IHotfixServiceInvoker` is the required generated-dispatch gateway. It
-  exposes numeric RPC method ids and host-assigned HTTP endpoint slots, not
-  implementation method names. Do not add dynamic string dispatch overloads
-  or default implementations that defer unsupported dispatch to runtime.
-- Generated stable server code binds hotfix-backed service implementations
-  without requiring user-authored service proxies, endpoint marker files, or
-  binder configuration.
-- `EndpointName` and `GameEndpointName` are not user-facing concepts in
-  generated service binding.
-- Framework session identity stays server-side. Generated shared RPC DTOs,
-  generated client code, and MemoryPack formatters must not expose, serialize,
-  store, or echo it.
-- Raw `RpcSession` lifecycle subscriptions are not part of generated service
-  binding. Session lifecycle behavior belongs to the framework APIs and hooks
-  described in [Session Lifecycle](../session.md).
+All three paths run with a lease on the selected generation. For how
+that generation becomes current, see [Hotfix Architecture](architecture.md).
+For deploying it, see [Packaging and Deployment](../deployment.md).
 
 ## Generated Binding
 
-Shared contracts stay the single source of truth:
+The generated starter already sets the Shared role. For a custom project
+or a missing service, check [contract project selection](#contract-project-selection)
+before debugging endpoint exposure.
+
+### Declare the Shared Contract
+
+The [Godot chat contract](../../samples/Game.Godot.Chat/Shared/Contracts/Chat/ChatProtocols.cs)
+defines two RPCs and one notification.
 
 ```csharp
 [RpcService(RpcContractIds.Services.Chat, NotificationContract = typeof(IChatCallback))]
@@ -79,34 +46,79 @@ public interface IChatCallback
 }
 ```
 
-The `NotificationContract` property is the single association authority
-between the service and its callback; the callback interface carries only the
-parameterless `[RpcNotificationContract]` marker. The stable server project
-should not contain a service endpoint marker file or
-hand-written service proxy files. There should be no user-authored equivalent
-of:
+The service's `NotificationContract` property establishes the callback
+association. The interface needs only `[RpcNotificationContract]`.
+Keep stable numeric IDs in the contract and use the same DTOs on the
+server and client.
 
-```txt
-Server/App/Services/GeneratedServiceEndpoints.cs
-Server/App/Hosting/ServiceBindingConfigurator.cs
-Server/App/Chat/ChatServiceProxy.cs
+### Implement Every Method
+
+The stable App build generates `ChatServiceCall<TRequest>` from
+`IChatService`. Each Hotfix method takes that exact type with the
+corresponding request. A different wrapper around the same request
+cannot bind to the typed delegate.
+
+This shortened version keeps both entry points from the
+[chat implementation](../../samples/Game.Godot.Chat/Server/Hotfix/Chat/ChatService.cs).
+The sample's `BindAsync` needs no callback registration because the
+session already owns the binding. `SendAsync` looks up the sender's
+session and calls the room Actor.
+
+```csharp
+[HotfixService(typeof(IChatService))]
+internal sealed class ChatService
+{
+    private readonly ActorAccess _actors;
+    private readonly ChatNotifier _notifications;
+
+    public ChatService(ActorAccess actors, ChatNotifier notifications)
+    {
+        _actors = actors;
+        _notifications = notifications;
+    }
+
+    public ValueTask BindAsync(ChatServiceCall<ChatBindRequest> call) => default;
+
+    public async ValueTask SendAsync(ChatServiceCall<ChatSendRequest> call)
+    {
+        var session = call.CurrentSession
+            ?? throw new InvalidOperationException("Chat requires an active Game Session.");
+        var result = await _actors
+            .Startup<ChatRoomActor>(ChatRoomIds.Global)
+            .CallAsync(
+                static behavior => behavior.SendAsync,
+                new ChatRoomSendRequest
+                {
+                    Session = session,
+                    Text = FilterMessage(call.Request.Text ?? "")
+                });
+        if (result is not null)
+            _notifications.Message(result.Recipients, result.Message);
+    }
+
+    private static string FilterMessage(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return "<empty>";
+        var filtered = text.Length > 500 ? text[..500] : text;
+        return filtered.Replace("badword", "***", StringComparison.OrdinalIgnoreCase);
+    }
+}
 ```
 
-`Program.cs` is a thin infrastructure composition root. It registers only the
-client-facing transport and serializer implementations selected during project
-generation. The exact generated startup shape is owned by
-[Generation Architecture](../tool/generation-architecture.md#server-renderers);
-the framework-owned cluster channel is defined by
-[Cluster RPC Composition](../cluster.md#cluster-rpc-composition).
+The generated readonly call exposes `Request`, `ConnectionId`,
+`CurrentSession`, `CurrentSessionItems`, `Services`, `Actors`, and
+`GameServer`. The framework's `HotfixServiceCall<TRequest>` supports
+dispatch internally. Use the service-specific type in the method.
 
-Client endpoint transport and serializer names live in configuration;
-generated `Program.cs` binds those names. It must not contain business services,
-actor startup, cluster RPC selection, or generated RPC binding calls.
-Generated hotfix-backed RPC services are selected by endpoint-local
-`RpcServices`. An endpoint can list individual names or select the entire
-discovered catalog with `["*"]`. `ExcludeRpcServices` removes names from that
-selection before the host binds services. `LakonaGameServer.RunAsync` discovers
-the generated `LakonaRpcServiceBinder` adapters in the application assembly.
+A call has no connection-scoped callback. Inject `IClientNotifications`,
+usually through a domain notifier such as `ChatNotifier`, and target a
+`GameSessionKey`. The framework handles admission, best-effort or reliable
+delivery, cluster routing, and reconnects. Before a session exists, return a response
+or establish a Game Session. There is no second notification path for a
+bare connection. See [Publishing Notifications](../session.md#publishing-notifications).
+
+### Contract Project Selection
 
 Server.App owns its local `[RpcService]` interfaces. It can also use one
 directly referenced Shared project. In the contract project's `PropertyGroup`,
@@ -139,25 +151,37 @@ The loader looks up each generated binding by stable contract and numeric ID
 in the [contract manifest](architecture.md#contract-discovery) and verifies
 the signature against the deployed interface.
 
-Stable service proxy generation is app-side only. The same hotfix generator
-package may run in both `Server.App` and `Server.Hotfix`, but
-`Server.Hotfix` must not emit another `*ServiceProxy`, endpoint binder, or
-required service declaration for shared RPC contracts. Hotfix
-projects compile the replaceable `[HotfixService]` and `[HotfixLifecycle]`
-implementations plus behavior-derived actor refs and generic call helpers;
-stable RPC binding remains in `Server.App`.
+### Select Listener Exposure
 
-Generated projects use `LakonaGameServer.RunAsync` for both discovery and
-registration. No service list needs to be copied into `Program.cs`.
+Generated `Program.cs` registers the selected transport and serializer
+implementations along with other host infrastructure. Names in
+configuration must match those registrations.
+`LakonaGameServer.RunAsync` discovers the generated `LakonaRpcServiceBinder`
+adapters in the application assembly. Keep business services, Actor
+startup, cluster RPC selection, and manual binding calls out of `Program.cs`.
 
-When a user adds a new shared `[RpcService]` interface and implements a matching
-hotfix `[HotfixService]`, no stable proxy file, binding configurator, endpoint
-marker, or endpoint name should be written by hand.
+Per endpoint, `RpcServices` can list individual service names or select the
+entire catalog with `["*"]`. `ExcludeRpcServices` removes named services.
+An empty selection exposes no application RPCs. These settings change
+reachability. They never waive a required implementation. See
+[service selection](../configuration.md#service-selection),
+[generated startup](../tool/generation-architecture.md#server-renderers),
+and [cluster RPC](../cluster.md#cluster-rpc-composition).
 
-### Application HTTP Binding
+### What the Build Generates
 
-`Server.Hotfix` classes use `[LakonaHttpService]` and
-`[LakonaHttpEndpoint]` directly:
+Stable service proxies, endpoint binders, and required-service metadata
+belong exclusively to `Server.App`. The same generator package can run
+in both projects. Hotfix compiles `[HotfixService]` and `[HotfixLifecycle]`
+implementations, Behavior-derived Actor references, and generic call
+helpers. It must never emit a second `*ServiceProxy` or binder for a
+shared contract.
+
+## Application HTTP Binding
+
+Use `[LakonaHttpService]` and `[LakonaHttpEndpoint]` directly in Hotfix.
+The HTTP path requires no stable application interface or user-assigned
+numeric method ID.
 
 ```csharp
 [LakonaHttpService("operations")]
@@ -172,81 +196,92 @@ public sealed class OperationsHttpService
 }
 ```
 
-The compiler validates each declaration and records its method in the Hotfix
-manifest. The host builds the HTTP manifest of service name, normalized HTTP method, route
-pattern, and cached typed handler. A configured
-`Lakona:Http:Listeners[]:Services` entry selects the service name on a physical
-listener.
+The compiler records every handler in the Hotfix contract manifest.
+`Lakona:Http:Listeners[]:Services` selects the service names exposed on
+each socket. The first generation establishes the local route manifest
+and the host assigns deterministic endpoint slots. Validation binds
+typed delegates for each candidate. Adding or removing an exposed route,
+or changing its service, method, or path, requires restart. Renaming the
+C# handler is allowed.
 
-The initial Hotfix generation establishes the process-local route manifest and
-the stable host assigns deterministic endpoint slots. Later candidates must
-provide the same manifest; publication validation binds each slot to that
-candidate's handler and rejects additions, removals, method changes, or route
-changes. Handler method names are implementation details and may change.
+A handler must be a public instance non-generic method with exactly one
+`LakonaHttpCall` parameter and a `ValueTask<LakonaHttpResponse>` result.
+Unknown services, duplicate service names or listener routes, reserved
+management routes, mismatched handlers, and manifest drift prevent
+publication.
 
-`LakonaHttpCall` exposes the bounded stable request snapshot, cancellation
-token, generation provider, Actor runtime, and game-server API. It deliberately
-does not expose `HttpContext`. One admitted request holds one Hotfix runtime
-lease through response materialization; a reload affects the next request, not
-an already executing request. The snapshot is detached from `HttpContext` but
-is not a deep hostile-code immutability boundary; handlers treat its
-request-owned buffers and collections as read-only and must observe the
-cooperative cancellation token.
+The call provides a bounded, detached request snapshot, cancellation
+token, generation provider, Actor runtime, and game-server API. It
+exposes no `HttpContext`. Treat request buffers and collections as
+read-only, observe cancellation, and return a materialized response.
+The lease holds one generation through the response write. See
+[Application HTTP](../http.md).
 
-Candidate validation checks every HTTP handler, not only the presence of a
-service class. Each handler must be a public instance non-generic method with
-one `LakonaHttpCall` parameter and the exact
-`ValueTask<LakonaHttpResponse>` return type. Duplicate service names, duplicate
-routes, missing configured services, reserved management routes, manifest
-drift, and mismatched handlers prevent publication.
+## Hotfix Service Dependencies
 
-### Hotfix Service Dependencies
+### Construction and Concurrency
 
-Constructor injection applies to container-owned services and components.
-Business exceptions deriving directly or indirectly from `System.Exception`
-are constructed with `new` using runtime data; they need neither
-`[HotfixComponent]` nor DI registration and may remain in Hotfix.
-Adding that marker is an error (`LAKONA20060`); remove it instead of registering
-error codes or inner exceptions as services. Unmarked exception types do not
-enter automatic component registration or component dependency precheck.
+`[HotfixService]` and `[HotfixLifecycle]` implementations must be sealed,
+non-generic concrete classes with instance entry methods. They must have one
+public constructor, or one public constructor marked with
+`[ActivatorUtilitiesConstructor]`. Missing dependencies, open generic
+implementations, multiple unmarked public constructors, and activation failures
+fail hotfix validation or reload before the candidate generation is published.
 
-Hotfix service implementations express dependencies through constructors:
+A dispatch module has one instance per generation. Calls can overlap.
+The dispatch layer disposes that instance only after retirement and
+in-flight calls drain. Keep constructor dependencies in private readonly
+fields or private get-only auto-properties assigned directly from
+activation parameters. Do not retain mutable fields, collections,
+request values, background work, or subscriptions that outlive disposal.
 
-```csharp
-[HotfixService(typeof(IChatService))]
-public sealed class ChatService
-{
-    private readonly ChatPresenceStore _presence;
+Keep request state in the readonly call and method locals. Use Actors
+for mutable business state, Game Sessions for session metadata, and
+[components](components.md) for node-local resources.
 
-    public ChatService(ChatPresenceStore presence)
-    {
-        _presence = presence;
-    }
+### Choosing a Registration
 
-    public ValueTask SendAsync(ChatServiceCall<ChatSendRequest> call)
-    {
-        // Use _presence for dependencies and call for request-specific data.
-        return default;
-    }
-}
-```
+| Dependency | Where to register it | Lifetime |
+| --- | --- | --- |
+| A reloadable application dependency | `[HotfixConfigureServices]` | A singleton lasts one generation |
+| A role-specific stable resource | `[ComponentConfigureServices]` on its component | Root singleton shared across generations |
+| A host-wide service | App `AddServices` | Stable root |
+| A component or marked State | Framework registration | One component per generation, one State per root |
+| `[HotfixService]` or `[HotfixLifecycle]` module | Dispatch layer | One per generation |
 
-`ChatServiceCall<TRequest>` is generated in the stable server assembly from
-the shared `IChatService` contract. All generated call types expose the request,
-connection id, current Game Session and item snapshot, hotfix services, Actors,
-and game-server APIs. They do not expose a connection-scoped callback. Game
-business notifications publish through constructor-injected
-`IClientNotifications`, normally behind a domain notifier, and explicitly select
-the target `GameSessionKey`. This keeps reliable push, best-effort delivery,
-cluster routing, admission, and reconnect behavior behind one session-oriented
-interface regardless of which Hotfix method originated the notification.
+Constructors declare dependencies. Resolve generation-local registrations
+first and unshadowed stable services second. An ordinary generation-local
+service can shadow a root registration. Component and State registrations
+are reserved. Stable dependencies must never capture Hotfix types.
 
-The framework-level `HotfixServiceCall<TRequest>` struct remains a dispatch
-support type. With a generated App proxy, use its service-specific call type in each handler. A different wrapper around the same request cannot bind to the typed delegate. Before a Game Session exists, business RPC uses its
-response DTO or establishes a session; Hotfix code does not gain a second
-connection-targeted notification path for that phase.
+A Hotfix assembly has at most one `[HotfixStartup]` root. Its
+`[HotfixConfigureServices]` can call explicitly ordered extension methods.
+Normal Microsoft DI ordering applies. Multiple roots reject the candidate
+before any method runs. The diagnostic lists conflicts in stable type-name
+order. See [Startup Configuration](architecture.md#startup-configuration).
 
-Register a generation-local RPC exception handler in the Hotfix startup class:
+Stable component resources are registered on the HotfixComponent in Hotfix
+using `[ComponentConfigureServices] public static void
+ConfigureServices(IServiceCollection services, IConfiguration configuration)`.
+It runs once before root Build, following the component's NodeRole, and does not
+run during Hotfix Validate/reload. Its singleton services persist across
+generations. Factories are materialized once through root DI, then their Hotfix
+delegates are cleared so the original generation can unload. This entry accepts
+only closed stable types with unkeyed singleton type/factory registrations.
+See [stable component registration](./components.md#stable-service-registration)
+for ordering and ownership. `[HotfixConfigureServices]` still registers services
+owned by each Hotfix generation.
+
+### Map a Service Exception to a Reply
+
+Business exceptions can derive directly or indirectly from
+`System.Exception` in Hotfix. Construct them with `new` using runtime
+data. Do not register them as components. `LAKONA20060` flags a misplaced
+`[HotfixComponent]`. Unmarked exceptions stay out of component registration
+and dependency prechecks.
+
+To translate an exception into a declared reply, register the handler
+in the generation's startup class.
 
 ```csharp
 [HotfixConfigureServices]
@@ -268,73 +303,31 @@ to fail, even when Hotfix also registers one. Removing the Hotfix registration
 in a later generation restores `InternalError` for new calls with unhandled exceptions.
 See [mapping service exceptions](../rpc/status-error-model.md#mapping-service-exceptions-to-a-declared-reply).
 
-The hotfix startup method marked `[HotfixConfigureServices]` registers
-dependencies used by hotfix logic. It does not register `[HotfixService]`
-classes themselves. The dispatch layer owns service implementation lifetime and
-creates one instance per published hotfix generation.
-
-A Hotfix assembly has at most one `[HotfixStartup]` composition root. The root
-may call any number of explicitly ordered service-registration extension
-methods, and normal Microsoft DI ordering and last-registration semantics apply
-within that one `[HotfixConfigureServices]` call. Multiple startup roots are
-not merged or assigned implicit priorities: the candidate is rejected before
-any startup method runs, with conflicts reported in stable type-name order.
-
-Constructor parameters resolve from the current hotfix generation provider
-first and the stable root provider second. Generation-local dependencies should
-be registered through the `[HotfixConfigureServices]` startup method; stable
-framework dependencies should come from the root provider and must not capture
-`Server.Hotfix` types.
-
-Stable component resources are registered on the HotfixComponent in Hotfix
-using `[ComponentConfigureServices] public static void
-ConfigureServices(IServiceCollection services, IConfiguration configuration)`.
-It runs once before root Build, following the component's NodeRole, and does not
-run during Hotfix Validate/reload. Its singleton services persist across
-generations. Factories are materialized once through root DI, then their Hotfix
-delegates are cleared so the original generation can unload. This entry accepts
-only closed stable types with unkeyed singleton type/factory registrations.
-See [stable component registration](./components.md#stable-service-registration)
-for ordering and ownership. `[HotfixConfigureServices]` still registers services
-owned by each Hotfix generation.
-
-This resolution order is a permanent part of the Hotfix authoring model:
-
-- ordinary generation-local services may shadow stable registrations; component
-  and State registrations are reserved to the framework;
-- stable infrastructure services and marked component State are available from
-  root DI;
-- constructor signatures remain the declaration of a Hotfix class's
-  dependencies;
-- missing dependencies fail candidate activation before publication.
+### Component Injection
 
 [Hotfix Components](./components.md) use one public constructor and concrete,
 required, unkeyed injection. The generated singleton cannot be overridden,
 aliased, factory-created or injected as a collection. These restrictions apply
 to every component consumer. Framework and third-party infrastructure interfaces
 remain supported. A HotfixComponent's custom ServerApp dependencies must be
-concrete marked ComponentState, even when used through read or method calls;
+concrete marked ComponentState, even when used through read or method calls.
 App interfaces and wrappers cannot hide them. State contains data and mechanical
 disposal only. See [Hotfix Components](components.md) for the declaration rules.
 `LAKONA20057` reports component constructor cycles as errors even when custom
-registration exists; `LAKONA20061` validates the component contract. All effective
+registration exists. `LAKONA20061` validates the component contract. All effective
 components activate at initial startup, including tools without hooks. Validate
 checks metadata without running ComponentStart.
 
-During candidate activation, re-entering the same guarded registration fails
-with an actionable dependency-cycle error instead of recursively activating
-through the stable-provider fallback. Tracking uses registration identity, so
-legitimate multiple registrations of one service type remain supported. A failed
-candidate leaves the current generation published and permits a later corrected
-reload.
+### What Validation Can Prove
 
 Before activating dispatch modules, validation also inspects the effective
-registrations of every `[HotfixComponent]`, including tools without lifecycle hooks. For implementation types with one public constructor it
+registrations of every `[HotfixComponent]`, including tools without lifecycle
+hooks. For implementation types with one public constructor it
 walks constructor dependencies without creating instances. Known missing
 registrations, cycles, invalid implementation types, and a singleton's
 generation-local scoped dependencies reject the candidate with a dependency
 chain and repair advice. Exact registrations take precedence over open generic
-registrations; the last registration wins for a single service. Collections
+registrations. The last registration wins for a single service. Collections
 check every applicable local registration, allow empty results, and exclude
 open registrations whose generic constraints cannot be satisfied. Optional
 parameters may use their default when the service is absent.
@@ -345,7 +338,7 @@ constructor parameters must be available in the generation container (or have
 optional defaults). Stable-provider registrations cannot satisfy these direct
 dependencies. Register the dependency locally or use an explicit closed generic
 registration to enable fallback activation. A local non-generic dependency has
-its own fallback activation and may still depend on stable services; the
+its own fallback activation and may still depend on stable services. The
 precheck follows this distinction for each constructor.
 
 A stable provider's `IServiceProviderIsService` metadata establishes availability
@@ -355,15 +348,25 @@ the metadata lookup checks the generation first and then the root. An explicit
 If either provider lacks metadata, the wrapper returns no availability query
 and lets activation use the normal constructor fallback. The RPC exception
 policy remains generation-local. The stable provider's dependency graph and lifetimes
-are not inspected. For ordinary infrastructure dependencies, explicit instances replace constructor
+are not inspected. For ordinary infrastructure dependencies, explicit instances replace
+constructor
 requirements. Infrastructure factories, keyed parameters, multiple constructors, recursively
 expanding generic registrations, and stable providers without service metadata
 produce coverage warnings instead of speculative missing-service errors. These
 paths are not executed by the metadata precheck. Successful validation/reload
-with coverage warnings reports `SucceededWithWarnings`; admin responses and
+with coverage warnings reports `SucceededWithWarnings`. Admin responses and
 status include `lastOperationWarnings`. Exercise the indicated resolution in an
 activation test before deployment. The precheck does not analyze service-locator
 calls inside user methods or impose a timeout on arbitrary user code.
+
+During candidate activation, re-entering the same guarded registration fails
+with an actionable dependency-cycle error instead of recursively activating
+through the stable-provider fallback. Tracking uses registration identity, so
+legitimate multiple registrations of one service type remain supported. A failed
+candidate leaves the current generation published and permits a later corrected
+reload.
+
+### Why There Are Two Providers
 
 Do not add a second export registry, stable-service bridge, or allow-list that
 duplicates root-provider registration. It would not remove the stable and
@@ -373,32 +376,6 @@ dependencies less explicit. An explicit capability boundary becomes
 appropriate only if Hotfix is later allowed to host untrusted third-party code
 or receives a concrete tenant-isolation requirement.
 
-`[HotfixService]` and `[HotfixLifecycle]` implementations must be sealed,
-non-generic concrete classes with instance entry methods. They must have one
-public constructor, or one public constructor marked with
-`[ActivatorUtilitiesConstructor]`. Missing dependencies, open generic
-implementations, multiple unmarked public constructors, and activation failures
-fail hotfix validation or reload before the candidate generation is published.
-
-The dispatch layer owns each service or lifecycle instance for the
-entire published generation and disposes it only after that generation retires
-and its in-flight calls drain. Service instances are therefore concurrent
-coordinators: they may retain constructor dependencies in private readonly
-fields or private get-only auto-properties assigned directly from activation
-constructor parameters, but must not own mutable fields or collections.
-Request state belongs in the readonly
-`HotfixServiceCall` value and method-local variables; durable business state
-belongs in Actors or Game Sessions. Node-local data and resource ownership
-follow the [Hotfix Components](components.md) contract. Constructors must not
-start unmanaged background work or subscriptions that outlive generation disposal.
-
-Generated RPC dispatch uses stable numeric method ids. Application HTTP uses
-host-assigned endpoint slots. Both paths use cached typed delegates. Warm
-service, HTTP, and Actor calls must not construct method-name keys, type arrays,
-argument arrays, or invoke user methods through reflection. Stateless static
-policy helpers follow the [Hotfix class-role rules](architecture.md#boundaries);
-they are not service entry points.
-
 ## Session Lifecycle Boundary
 
 Lifecycle modules use `[HotfixLifecycle]` and directly implement their stable
@@ -406,29 +383,24 @@ interfaces, for example `class ChatSessionLifecycle : IGameSessionLifecycle`.
 The runtime discovers implemented lifecycle interfaces and calls them directly,
 including explicit and inherited implementations. Session handlers are selected
 with `StartSessionAsync<TLifecycle>` and may have multiple implementations of
-`IGameSessionLifecycle`; other lifecycle contracts retain unique interface binding.
+`IGameSessionLifecycle`. Other lifecycle contracts retain unique interface binding.
 Session selections retain stable names only, and publication rejects removal of
 a handler referenced by a live session or pending expiration callback.
 Lifecycle contracts accept
-`HotfixLifecycleCall<TRequest>` themselves. This wrapper contains only `Request`;
-dependencies are constructor-injected, and it does not implement `IHotfixCallContext`.
+`HotfixLifecycleCall<TRequest>` themselves. This wrapper contains only `Request`.
+Dependencies are constructor-injected, and it does not implement `IHotfixCallContext`.
 No method attributes or numeric IDs
 are required. The caller holds a runtime lease until the callback completes,
 preserving generation services and timer scope. One generation owns one instance per module,
 even when that module implements several lifecycle contracts. Ordinary RPC
 `[HotfixService(typeof(...))]` binding retains its request-to-call adaptation.
 
-Generated binding code may call session-oriented game server APIs when a
-service needs to start a game session, publish callbacks, or
-terminate a session. This document does not define those lifecycle contracts.
-
-The boundary is:
-
-- Generated binding code may depend on framework-owned session APIs.
-- Generated binding code must not require endpoint names.
-- Generated shared contracts must not expose `GameSessionKey`.
-- Session disconnect, expiration, termination, and resume semantics belong in
-  [Session Lifecycle](../session.md).
+Generated code can call framework APIs to start or terminate a session
+and publish notifications. It never needs an endpoint name. Keep
+`GameSessionKey` on the server. Shared RPC DTOs, client code, and
+MemoryPack formatters must never expose, serialize, store, or echo it.
+See [Session Lifecycle](../session.md) for disconnect, expiration,
+termination, and resume behavior.
 
 ## Generated Project Shape
 
@@ -439,20 +411,29 @@ stable generated binding remains in `Server/App/**`, and user-authored RPC,
 Application HTTP, lifecycle, and Actor behavior implementations belong in
 `Server/Hotfix/**`.
 
-Generated projects must not teach users to put presence cleanup, matchmaking
-cleanup, room leave policy, or session business policy in `Server.App`.
-When framework runtime code observes a lifecycle event, the framework-owned
-bridge acquires the current runtime lease and forwards the event through a
-direct lifecycle interface call. Do not name user lifecycle
-classes `*LifecycleService`.
+Keep presence cleanup, matchmaking, room leave, and session business
+policy in Hotfix. When a lifecycle event occurs, the framework bridge
+acquires the current lease and calls the interface directly. Do not
+name lifecycle classes `*LifecycleService` or teach users to maintain
+App lifecycle bridges, runtime contract files, raw `RpcSession` subscriptions,
+or generated proxy and endpoint files by hand.
 
-There should be no generated-project edit zone for service endpoint markers,
-stable service proxies, raw RPC lifecycle subscriptions, App lifecycle bridge
-classes, or App lifecycle runtime contract files.
+### Dispatch Requirements
 
-## Validation Requirements
+`IHotfixServiceInvoker` is the required gateway for generated RPC and
+HTTP dispatch. Keep its numeric method IDs and host-assigned slots.
+Do not add string dispatch or default implementations that postpone an
+unsupported operation until runtime.
 
-Tests and source scans should reject these patterns in generated projects:
+RPC, HTTP, and Actor calls use cached typed delegates. Warm calls must
+not construct method-name keys, type arrays, or argument arrays or invoke
+user methods through reflection. Stateless static policy helpers follow
+the [Hotfix class-role rules](architecture.md#code-and-state-ownership)
+and cannot serve as dispatch entry points.
+
+### Validation Requirements
+
+Tests and source scans should reject these patterns in generated projects.
 
 ```txt
 class LoginServiceProxy

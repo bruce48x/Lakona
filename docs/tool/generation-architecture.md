@@ -1,375 +1,111 @@
 # Lakona Project Generation Architecture
 
-## Purpose
+Creating a project in [Lakona Hub](lakona-hub.md) and running
+`lakona-tool new` with the same choices should produce the same runnable
+game. Both `Lakona.Tool` and `Lakona.Hub` pass a `LakonaProjectCreationRequest`
+to `ILakonaProjectCreator.CreateAsync`. `Lakona.ProjectSystem` plans the
+whole tree, prepares dependencies, publishes the project, and reports
+Git status.
 
-`src/Lakona.ProjectSystem` owns generated Lakona.Game project creation. Both
-`Lakona.Tool` and `Lakona.Hub` are adapters over the same public creation
-interface and the same generation pipeline:
+For a first run or a live rule change, see [Default Experience](default-experience.md).
+Use this page when changing what the tools generate or investigating why a
+project failed to publish.
 
-```txt
-user intent -> LakonaProjectCreationRequest -> LakonaProjectSpec
-            -> GenerationPlan -> transactional write
-```
-
-This document defines the durable maintenance rules behind that pipeline.
-
-The default product remains:
-
-```powershell
-lakona-tool new
-```
-
-It generates a runnable Lakona.Game project with Shared contracts, Server/App,
-Server/Hotfix, a client project, compact configuration, cluster defaults,
-hotfix defaults, reliable push defaults, generated project docs, and the
-matching project-scoped Agent Skill Pack.
-
-`Lakona.Tool` also exposes the v1 production hotfix package format and local node
-operations. It does not own remote deployment or multi-node orchestration.
-
-`ILakonaProjectCreator.CreateAsync` is the canonical creation seam, with
-`LakonaProjectCreator` as the framework implementation. It accepts a
-`LakonaProjectCreationRequest` and returns a `LakonaProjectCreationResult`.
-Defaults, validation, project layout, package versions, rendering,
-transactional writes, and Git initialization remain internal to
-`Lakona.ProjectSystem`. The CLI remains a supported adapter; the desktop
-application does not replace it.
-
-## Architecture Decision
-
-`Lakona.ProjectSystem` is one coherent project generator. Neither adapter may
-contain a hidden standalone RPC starter layer, a second renderer graph, or a
-two-phase `Starter -> Augment` flow.
-
-The tool answers one question:
-
-```txt
-Given a Lakona project specification, what complete project tree should exist?
-```
-
-It must not answer:
-
-```txt
-Given an existing starter tree, what patches turn it into a Game tree?
-```
-
-Shared RPC concerns are part of the Lakona project recipe. They are not a
-separate internal product that the Game generator wraps.
-
-## Required Invariants
-
-These invariants are regression boundaries:
-
-- Tool and Hub map their input to one `LakonaProjectCreationRequest`.
-- Only `Lakona.ProjectSystem.LakonaProjectCreator` turns that request into one
-  `LakonaProjectSpec`.
-- One `LakonaProjectSpec` builds one `GenerationPlan`.
-- The `new` command writes only from a validated plan.
-- No renderer writes to disk directly.
-- No renderer reads or mutates files created by another renderer.
-- Client template entry points correspond to files emitted by the current
-  engine renderer; superseded product recipes do not remain as callable
-  template APIs.
-- No `new` path performs in-place project XML mutation.
-- No generated path contains a `Server/Server/` directory.
-- No production code references `Lakona.Tool.RpcStarter`.
-- No production code has `Starter*` model names for the generation pipeline.
-- No generated user file contains forbidden starter branding.
-- Compose images publish App and Hotfix with their runtime dependencies from
-  clean source; host bin/obj output cannot supply missing deployment artifacts.
-  Compose maps the selected transport protocol and overrides only the business
-  listener, without exposing management HTTP or changing local-run defaults.
-  One port variable sets both listener and published port, because KCP handshake
-  responses carry the listener port.
-- Runtime package boundaries remain visible in generated projects.
-- Generated RPC glue remains source-generator output, never committed files.
-- The complete public Skill Pack is emitted under `.agents/skills/` by
-  ProjectSystem and participates in the same transactional write as the rest of
-  the project.
-
-The `new` command stays create-from-plan only. Tool and Hub intentionally do
-not expose a general `sync` or `upgrade` command for existing projects.
-Existing-project package upgrades are AI-agent-assisted project maintenance:
-the agent reads the project's actual package declarations, makes
-project-specific edits, reviews the resulting source-control diff, and
-validates the affected builds or editors. Do not add a generic XML merge
-framework, hidden upgrade metadata, or a parallel package manager without a
-concrete need.
-
-Reconsider a built-in upgrade interface only when concrete evidence shows a
-recurring upgrade failure that agent-assisted maintenance cannot handle
-reliably, or when an unattended automation requirement actually exists.
-
-## Module Layout
-
-The implemented source tree is organized by responsibility:
-
-```txt
-src/Lakona.Tool/Cli/
-  Program.cs
-  CliApplication.cs
-  Commands/
-    NewProjectCommand.cs
-  Options/
-    NewProjectOptions.cs
-    NewProjectOptionParser.cs
-    NewProjectPrompter.cs
-  Text/
-    ToolText.cs
-  Terminal/
-    ICliTerminal.cs
-    ConsoleCliTerminal.cs
-
-src/Lakona.ProjectSystem/
-  LakonaProjectCreationRequest.cs
-  LakonaProjectCreationResult.cs
-  LakonaProjectCreator.cs
-  ILakonaProjectCreator.cs
-
-src/Lakona.ProjectSystem/Generation/Domain/
-  ClientEngine.cs
-  TransportKind.cs
-  SerializerKind.cs
-  DeploymentProfile.cs
-  NuGetForUnitySource.cs
-  LakonaProjectSpec.cs
-  LakonaProjectSpecFactory.cs
-  ProjectLayout.cs
-  PackageCatalog.cs
-
-src/Lakona.ProjectSystem/Generation/Planning/
-  LakonaProjectGenerator.cs
-  LakonaProjectPlanBuilder.cs
-  GenerationPlan.cs
-  GenerationPlanBuilder.cs
-  GeneratedFile.cs
-  GeneratedDirectory.cs
-  GeneratedArchive.cs
-  DependencyPlanner.cs
-  PackageReferenceSpec.cs
-  PlanValidator.cs
-
-src/Lakona.ProjectSystem/Generation/Rendering/
-  Common/
-  Shared/
-  Server/
-  Client/
-  Operations/
-  Docs/
-
-src/Lakona.ProjectSystem/Generation/Execution/
-  GenerationExecutor.cs
-  TransactionalOutputWriter.cs
-  GitInitializer.cs
-  GitInitializationResult.cs
-  IGitCommandRunner.cs
-
-src/Lakona.ProjectSystem/Generation/Infrastructure/
-  GitCommandRunner.cs
-```
-
-`CliApplication` routes commands and translates CLI usage failures. It should
-not know project layout, package references, Unity, Godot, or file rendering.
-For hotfix operations it should route to focused command classes under
-`Cli/Commands/Hotfix/`.
-
-`LakonaProjectGenerator` is the high-level generation facade. It builds and
-validates a plan, executes it transactionally, and runs post-generation Git
-initialization (init + initial commit) when the environment supports it.
-Git initialization is not part of the render plan and runs only after
-transactional write success. The generator returns a
-`LakonaProjectGenerationResult` with the root path and Git status.
-
-## Packaging Boundary
-
-`lakona-tool server pack --runtime linux-x64` and
-`lakona-tool hotfix pack` are adapters over the same
-`ILakonaProjectPackager` boundary used by Hub. Project generation owns the
-shared `Server/BuildTag.props` source file and its imports; it does not own a
-second packaging implementation.
-
-The complete BuildTag, automatic version, artifact naming, layout,
-installation, activation, rollback, and multi-node rollout contract is defined
-by [Packaging and Deployment](../deployment.md).
+| Change | Start here |
+| --- | --- |
+| A creation option or default | [Request and specification](#request-and-specification) |
+| A generated package reference | [Dependency planning](#dependency-planning) |
+| A template or file location | [Path ownership](#path-ownership) |
+| A failed restore or partial result | [Publication and failure handling](#publication-and-failure-handling) |
+| A client in an existing project | [Existing projects](#existing-projects) |
+| Behavior of the generated arena | [Runtime contracts](#runtime-contracts) |
 
 ## Pipeline
 
+The [CLI](../../src/Lakona.Tool/Cli/) handles terminal input and
+localization. [ProjectSystem](../../src/Lakona.ProjectSystem/) exposes
+the creation interface and results. Under its `Generation/` directory,
+`Domain/` defines choices and layout, `Planning/` builds and validates
+the plan, `Rendering/` contributes content, `Execution/` prepares and
+publishes it, and `Infrastructure/` runs Git commands.
+
 ```mermaid
 flowchart TD
-    A["CliApplication routes 'new'"] --> B["NewProjectCommand"]
-    B --> C["NewProjectOptionParser"]
-    C --> D["NewProjectPrompter if interactive values are missing"]
-    D --> E["LakonaProjectSpecFactory"]
-    E --> R{"Unity-compatible client?"}
-    R -->|"yes"| Q["Resolve compatible editor + exact version"]
-    Q --> V["Resolve netstandard2.1 packages with the SDK"]
-    V --> F["LakonaProjectPlanBuilder"]
-    R -->|"no"| F
-    F --> G["Plan contributors / renderers"]
-    G --> H["GenerationPlan"]
-    H --> I["PlanValidator"]
-    I --> S{"Resolved editor?"}
-    S -->|"yes"| T["Source-free NuGet restore"]
-    T --> U["Verify complete Assets/Packages snapshot"]
-    S -->|"no"| J["GenerationExecutor"]
-    U --> J
-    J --> K["TransactionalOutputWriter + restored package snapshot"]
-    K --> L["GitInitializer (post-generation)"]
-    L --> M["Complete generated project tree + Git repo"]
+    CLI["CLI parses options and prompts"] --> R["LakonaProjectCreationRequest"]
+    Hub["Hub collects form values"] --> R
+    R --> C["LakonaProjectCreator"]
+    C --> S["ProjectSpecFactory creates LakonaProjectSpec"]
+    S --> E{"Unity or Tuanjie?"}
+    E -->|Yes| U["Resolve editor and SDK package graph"]
+    E -->|No| B["Build and validate GenerationPlan"]
+    U --> B
+    B --> V{"Editor restore required?"}
+    V -->|Yes| A["Restore and verify Assets/Packages"]
+    V -->|No| X["GenerationExecutor validates before writing"]
+    A --> X
+    X --> T["Write project to staging"]
+    T --> W{"Web?"}
+    W -->|Yes| J["Export Web SDK into staging"]
+    W -->|No| P["Move staging to the project root"]
+    J --> P
+    P --> G["Attempt Git initialization and initial commit"]
+    G --> O["Return project path, Git status, and any cleanup notice"]
 ```
 
-Renderers implement `IPlanContributor` and contribute `GeneratedFile`,
-`GeneratedDirectory`, and when needed `GeneratedArchive` entries. A renderer
-does not call `File.WriteAllText`, `Directory.CreateDirectory`, or
-`XDocument.Load`.
+Only `Lakona.ProjectSystem.LakonaProjectCreator` translates an adapter's
+creation request into a `LakonaProjectSpec`. `LakonaProjectGenerator` takes
+that specification through one `GenerationPlan`. Shared RPC contracts
+belong in that plan alongside Server.App, Server.Hotfix, the selected
+client, deployment files, guide files, and the complete project Skill Pack.
 
-Only the selected client renderer contributes client files. A Godot plan must
-not include Unity `Assets/` files, Unity `.meta` files, or NuGetForUnity files.
+Keep a single renderer graph. A hidden standalone RPC starter, a two-phase
+`Starter -> Augment` pass, or in-place project XML edits during `new` would
+give the adapters separate ways to produce the same files. Production code
+must keep `Lakona.Tool.RpcStarter` and `Starter*` pipeline model names out
+of this path. Remove obsolete template entry points when retiring a recipe.
 
-For Unity and Tuanjie, `Lakona.ProjectSystem` locates an editor in the selected
-major/minor version stream and launches a temporary source-free bootstrap
-project before writing the target. An adapter may hand it the detected editor
-executable, which is tried first but stays a hint: a probed incompatible editor
-is rejected rather than accepted from its installation directory name, so
-restoration never runs a binary whose version differs from the recorded one.
-Version probing runs in its own minimal temporary project, with both the process
-working directory and `-projectPath` pointing there. It never uses the caller's
-directory as an editor project. Each concurrent probe owns its directory; on
-exit, timeout or cancellation, it joins the editor and output readers before
-cleanup. Failed cleanup does not replace a detected version or caller cancellation.
-The selected .NET SDK first restores the direct Unity dependencies for
-`netstandard2.1` in a temporary SDK project. ProjectSystem reads the packages
-and versions for that target from `project.assets.json`, uses them for
-`packages.config` and stages the corresponding NuGet archives as a private
-bootstrap feed. The target project retains its configured public source.
-NuGetForUnity imports the resolved packages in a temporary editor project.
-ProjectSystem checks the restored package identities, versions and required
-runtime assemblies before copying them. Creation fails without publishing
-the target when the editor is unavailable, cannot start, times out, or produces
-an incomplete restore. Cancellation and timeout terminate the launched editor
-process tree and wait for the editor to exit before deleting its temporary
-project. If exit cannot be confirmed, the failure reports the PID and retained
-project path. On success, the verified `Assets/Packages` tree is
-copied into transactional staging before the final rename and Git
-initialization. The generated repository intentionally tracks that tree so a
-clone can compile on its first editor open without another NuGetForUnity
-restore.
+### Request and Specification
 
-The five Unity clients in this repository use the same SDK resolver, package
-catalog, manifest renderer, archive staging and verification. Their
-[maintenance script](../../scripts/unity/restore-samples.ps1) builds local
-packages and invokes NuGetForUnity.Cli before opening the editor. Only these
-samples ignore the restored cache. Their dependency manifests remain tracked.
+`CliApplication` routes commands and reports usage errors. `NewProjectCommand`
+uses `NewProjectOptionParser` to normalize strings and aliases to typed
+options. `NewProjectPrompter` fills missing interactive choices. Keep
+layout, package references, and rendering in ProjectSystem. Hotfix commands
+live under `Cli/Commands/Hotfix/`.
 
-## Additional client generation
+| CLI input | Selection and defaults |
+| --- | --- |
+| `--name`, `--output` | The name selects a directory under the output path, which defaults to the current directory. |
+| `--client-engine unity\|tuanjie\|godot\|console\|web` | Selects one client renderer. |
+| `--client-engine-version 2022\|6.0\|6.3` | Unity defaults to `2022`. Tuanjie accepts `1.6.7` and Godot `4.6`. Console and Web reject the option. |
+| `--transport tcp\|websocket\|kcp` and `--serializer json\|memorypack` | Native interactive defaults are KCP and MemoryPack. Web fixes these choices to WebSocket and JSON. |
+| `--membership-provider memory\|postgres\|redis\|mysql` | Defaults to in-memory Membership. |
+| `--nugetforunity-source embedded\|openupm` | CLI `new` defaults to OpenUPM. A creation request constructed directly defaults to embedded. Tuanjie always uses embedded. |
+| `--deploy-profile none\|compose` | Defaults to `none`. |
 
-`client list` and Hub share `LakonaProjectInspector`. Its plural result
-lists immediate client roots. The original singular properties remain
-available to single-client consumers. Inspection runs without MSBuild,
-editor startup or project-owned scripts.
+The interactive CLI asks for the project name, engine, Unity version
+when applicable, transport, and serializer as needed. For redirected
+input supply the name, engine, transport, and serializer. With Web, the
+CLI fills both protocol options before checking for missing inputs and
+rejects incompatible overrides. `--network-profile`, `single`, and
+`realtime` generation paths remain unsupported.
 
-Both front ends pass a `LakonaClientAddRequest` to `LakonaClientAdder`.
-Planning checks the target name and current files, resolves a compatible
-listener, and reports shared additions and optional server changes.
-See [listener selection](default-experience.md#select-a-listener).
-Existing clients and the repository root's Git files are outside the
-write set. Changes to other projects require explicit endpoint opt-in,
-except for missing Unity package metadata in Shared.
+[`ProjectSpecFactory`](../../src/Lakona.ProjectSystem/Generation/Domain/LakonaProjectSpecFactory.cs)
+maps the request to domain choices and validates the Web combination.
+`ProjectLayout` derives paths and identifiers. Keep name handling there.
+The [specification](../../src/Lakona.ProjectSystem/Generation/Domain/LakonaProjectSpec.cs)
+separates the chosen `ClientEngineVersion` stream from the exact editor
+used for dependency restore. `ClientEditorPath` is a hint. Resolved
+`ClientEditorVersion` and `ClientEditorRevision` take precedence over
+the stream defaults in the rendered project. The spec also carries the
+selected .NET SDK path and resolved Unity packages when available.
 
-Execution reuses the client renderers, package planner, editor restore
-and transactional writer in a temporary sibling directory. Its internal
-`Client/` path is renamed to the requested project name at publication.
-A project lock serializes publication. The writer checks the preview
-inputs again before changing files. A failed publication rolls back
-completed changes in reverse order. Multi-file publication is not atomic.
-If interrupted, review `.client-add-*/recover.txt` and the listed backups
-against the working tree before retrying. No permanent project metadata
-or Git initialization is involved.
+### Plan and Validation
 
-## Core Data Flow
-
-### Parse Options
-
-`NewProjectOptionParser` returns typed options. Aliases and strings are
-normalized at the CLI edge only; downstream code uses enums.
-
-Supported user-facing options:
-
-- `--name`
-- `--output`
-- `--client-engine unity|tuanjie|godot|console`
-- `--client-engine-version 2022|6.0|6.3` for Unity, `1.6.7` for Tuanjie,
-  and `4.6` for Godot; the option does not apply to Console
-- `--transport tcp|websocket|kcp`
-- `--serializer json|memorypack`
-- `--membership-provider memory|postgres|redis|mysql`
-- `--nugetforunity-source embedded|openupm`
-- `--deploy-profile none|compose`
-
-`--network-profile`, `single`, and `realtime` generation paths are unsupported.
-They fail with normal unsupported-option diagnostics.
-
-Interactive prompting asks for values needed to form a project spec:
-
-1. project name
-2. client engine
-3. Unity version when Unity is selected
-4. transport
-5. serializer
-
-Non-interactive generation defaults Unity to `2022`. Tuanjie and Godot resolve
-their single current supported versions automatically. Membership provider,
-NuGetForUnity source, deployment profile, and output path keep documented
-defaults unless explicitly provided as command-line options.
-
-### Build Project Spec
-
-`LakonaProjectSpec` is the single source of generation intent:
-
-```csharp
-internal sealed record LakonaProjectSpec(
-    string Name,
-    ProjectLayout Layout,
-    ClientEngine ClientEngine,
-    ClientEngineVersion? ClientEngineVersion,
-    TransportKind Transport,
-    SerializerKind Serializer,
-    NuGetForUnitySource NuGetForUnitySource,
-    DeploymentProfile DeploymentProfile,
-    MembershipProviderKind MembershipProvider,
-    string? ClientEditorPath = null,
-    string? ClientEditorVersion = null,
-    string? ClientEditorRevision = null);
-```
-
-The three `ClientEditor*` fields carry the editor that performs dependency
-restoration: the executable an adapter handed over, plus the exact version and
-revision it reported. The version and revision stay null until editor
-resolution, and the Unity and Tuanjie renderers fall back to the stream defaults
-while they are. `ClientEngineVersion` selects the accepted stream; it is not the
-version that gets recorded.
-
-`LakonaProjectSpecFactory` owns defaulting, naming, and layout. Keep name
-sanitation here rather than spreading it across renderers. Generation intent
-contains only choices consumed by the current pipeline. Each generated text file
-carries its relative path and content; the writer publishes a complete staging
-tree and does not provide per-file overwrite policies. Package-reference format
-is selected by the SDK or NuGetForUnity renderer entry point.
-
-Default generation-time capabilities include:
-
-- `ClusterLocal`
-- `Hotfix`
-- `ReliablePush`
-- `LoginSlice`
-- `GameSlice`
-
-These are generation choices. They do not become runtime `Enabled` flags in
-`appsettings.json`.
-
-### Build Generation Plan
-
-`LakonaProjectPlanBuilder` creates a complete immutable plan:
+`LakonaProjectPlanBuilder` gives common contributors and the selected
+client renderer a `GenerationPlanBuilder`. Each `IPlanContributor` adds
+`GeneratedFile`, `GeneratedDirectory`, or `GeneratedArchive` entries. Only
+the selected client renderer contributes client files. A Godot plan
+must exclude Unity `Assets/`, `.meta`, and NuGetForUnity files.
 
 ```csharp
 internal sealed record GenerationPlan(
@@ -380,402 +116,147 @@ internal sealed record GenerationPlan(
     IReadOnlyList<GeneratedArchive>? Archives = null);
 ```
 
-Plan validation must catch:
+`PlanValidator` records diagnostics during planning. `GenerationExecutor`
+validates again and throws `LakonaProjectCreationException` for errors
+before the output writer can create its staging directory.
 
-- duplicate relative paths
-- writes outside the output root
-- generated RPC glue directories
-- `Server/Server/` paths
-- forbidden starter branding in generated user files
-- `Cluster.Enabled` or `Hotfix.Enabled` config keys
-- generated process-wide reliable-push switches
+| Diagnostic | Check |
+| --- | --- |
+| `LAKONA50001` | Duplicate generated file path after slash normalization and case-insensitive comparison. |
+| `LAKONA50002` | Rooted or escaping output path. The writer also checks resolved staging and archive paths. |
+| `LAKONA50003` | Legacy `Server/Server/` directory. `Server/Server.slnx` is the valid solution path. |
+| `LAKONA50004` | Project-local generated RPC glue. The source generator owns those files. |
+| `LAKONA50005` | Forbidden starter branding in generated content. The user's project name in the README title is exempt. |
+| `LAKONA50006` | Retired `Cluster.Enabled`, `Hotfix.Enabled`, or process-wide Reliable Push switches. |
+| `LAKONA50007` | Duplicate generated archive destination. |
 
-Validation errors fail generation before a staging directory is created.
+## Publication and Failure Handling
 
-### Execute Transactionally
+### Unity and Tuanjie Restore
 
-`GenerationExecutor` and `TransactionalOutputWriter` know paths, write modes,
-text normalization, embedded archive extraction, and rollback. They should not
-understand Unity, Godot, RPC, Game, hotfix, or package rules.
+1. Locate an editor in the selected major/minor stream. Probe the
+   adapter's suggested executable first. An incompatible binary cannot
+   qualify through its directory name. Each probe owns a minimal temporary
+   project, including the working directory and `-projectPath`. On exit,
+   timeout, or cancellation, join the editor and output readers before
+   cleanup. A cleanup failure must preserve the detected version or
+   caller cancellation.
+2. Before rendering, use the selected .NET SDK to resolve direct Unity
+   dependencies for `netstandard2.1` in a temporary SDK project. Read the
+   resolved package set from `project.assets.json` for `packages.config`
+   and retain the selected archive bytes. Stage them in a private feed.
+   The generated client keeps its configured public source.
+3. After planning, run NuGetForUnity in a temporary source-free editor
+   project. Disable `InstallFromCache` there so the local NuGetForUnity
+   cache cannot override the feed. Check package identities and versions
+   and verify imported assets against the selected archives.
+4. Copy the verified `Assets/Packages` tree into staging. Generated
+   repositories track that tree so the first editor open after cloning
+   can compile without another restore.
 
-Transactional execution is:
+The [asset verifier](../../src/Lakona.ProjectSystem/Generation/Execution/UnityPackageAssets.cs)
+allows flattened runtime libraries. It checks Lakona DLLs against the
+`netstandard2.1` copies in the archives. RPC and MemoryPack analyzers
+must retain their import paths, the `RoslynAnalyzer` label, and disabled
+player plugin settings. For WebSocket, also verify the Unity bridge
+sources, assembly definition, and `LakonaWebSocket.jslib`, including
+enabled imports for WebGL and WeixinMiniGame.
 
-1. Resolve target root.
-2. Fail if target root exists and is not empty.
-3. Create a sibling staging root named `.<ProjectName>.tmp-<random>`.
-4. Write all directories and files into staging.
-5. Extract embedded archives into staging only.
-6. If the target existed at the initial check, remove it with a non-recursive
-   delete. A file added during generation makes this step fail and stays in
-   place. Move the staging root to the final path. On Windows, if a file handle
-   blocks the rename, retry the same move for up to two seconds while the target
-   path is free. A concurrent creator keeps its target.
-7. On failure before the move, delete staging.
-8. On move failure, keep the original target untouched and report cleanup
-   failure if cleanup also fails.
+An unavailable editor, startup failure, timeout, or incomplete restore
+prevents publication. Timeout or cancellation terminates the launched
+editor process tree and waits for exit before deleting the temporary
+project. If exit cannot be confirmed, report the PID and retained path.
 
-The writer must reject path traversal before writing or extracting archives.
+The five Unity clients in this repository use the same SDK resolver, package
+catalog, manifest renderer, archive staging and verification. Their
+[maintenance script](../../scripts/unity/restore-samples.ps1) builds local
+packages and resolves candidate packages in an isolated cache before
+running NuGetForUnity.Cli. Open the editor after this step. Only these
+samples ignore the restored cache. Their dependency manifests remain tracked.
+
+### Project Publication
+
+`GenerationExecutor` delegates filesystem operations to
+`TransactionalOutputWriter`. Preparation of engine dependencies and the Web
+export callback belong to the generator. The writer handles paths, text
+normalization, archive extraction, copying, and publication.
+
+1. Resolve the target. Reject a nonempty directory. Create a sibling
+   staging directory named `.<ProjectName>.tmp-<random>`.
+2. Write directories and normalized UTF-8 files. Extract embedded archives
+   only under staging. Reject path traversal before writing or extracting.
+   Copy any verified Unity package snapshot.
+3. For Web, run the [SDK exporter](#web-client) against the staged Shared
+   project. Remove temporary build output created for the export.
+4. Check cancellation. If the target was empty at the initial check,
+   remove it non-recursively. A file added concurrently prevents removal.
+   Move the complete staging directory to the final path. On Windows the
+   writer retries a blocked rename for up to two seconds while the target
+   path stays free. A concurrent creator keeps its target.
+5. On failure before publication, clean up staging. If cleanup also fails,
+   report both errors. An initially empty directory may already have been
+   removed when the move fails.
+
+### Git After Publication
+
+`GitInitializer` attempts initialization and an initial commit only after
+the final move. `IGitCommandRunner` isolates Git execution. Git failure or
+cancellation at this point leaves a usable project. Retry just the unfinished
+[Git step](default-experience.md#git-and-generated-files) inside that root.
+`LakonaProjectGenerator` returns a `LakonaProjectGenerationResult`. The
+creator maps it to `LakonaProjectCreationResult` with the root path, Git
+status and reason, and any cleanup notice.
 
 ## Dependency Planning
 
-`DependencyPlanner` is the single package planner for generated targets:
+`DependencyPlanner` selects package references by `ProjectTarget`.
+`PackageCatalog` combines MSBuild-derived Lakona versions and typed
+external versions. Changes to versions that reach generated projects
+follow the [Package Version Graph Guard](package-version-graph.md).
+Keep direct tests for each row of the matrix.
 
-```csharp
-internal enum ProjectTarget
-{
-    Shared,
-    ServerApp,
-    ServerHotfix,
-    UnityClient,
-    GodotClient,
-    ConsoleClient
-}
-```
-
-`PackageCatalog` owns package versions. It keeps MSBuild-generated Lakona
-package versions and external dependency versions in one typed catalog.
-Package version changes that flow through generated starter projects are covered
-by the graph-based release guard in
-[Package Version Graph Guard](./package-version-graph.md).
-
-Rules:
-
-- Shared owns `Lakona.Rpc.Core`.
-- `Lakona.Rpc.Core` carries the matching RPC analyzer assembly. Generated
-  projects never select or version a separate RPC analyzer package.
-- Shared always owns MemoryPack and its source generator because stable
-  contracts may also be remote Actor payloads, regardless of the selected
-  client-facing serializer.
-- ServerApp owns `Lakona.Game.Server`, the default
-  `Microsoft.Extensions.Logging.Console` provider, hotfix authoring, MemoryPack source
-  generation for stable Actor DTOs, and the selected client-facing transport
-  and serializer packages. The game server module carries its RPC server,
-  fixed cluster TCP transport, and fixed cluster MemoryPack serializer
-  transitively.
-- Generated server startup explicitly registers only the selected
-  client-facing endpoint transport and serializer. Configuration names must
-  resolve to those registrations; cluster RPC is not an application choice.
-- Unity-compatible clients use NuGetForUnity `packages.config` with
-  `targetFramework="netstandard2.1"` on every package entry. The dependency
-  planner owns the direct references, including the console logger. The SDK
-  supplies transitive package versions for the selected adapter and transport.
-  The resolved set includes `Lakona.Rpc.Core` with its bundled analyzer.
-- Godot clients use SDK-style package references and do not repeat RPC client,
-  core, or game abstractions already owned transitively by
-  `Lakona.Game.Client`.
-- Console clients use SDK-style package references and keep load-test
-  orchestration in `Lakona.Game.LoadTesting`, while generated project code owns
-  business-specific smoke and load flows.
-
-### Target Dependency Matrix
-
-`DependencyPlanner` should have direct tests for this matrix.
-
-| Target | Always Includes | Conditional Includes |
+| Target | Dependencies | Conditions |
 | --- | --- | --- |
-| Shared | `Lakona.Rpc.Core`, `MemoryPack`, `MemoryPack.Generator` | `System.Text.Json` for JSON attributes on both Web Shared targets only |
-| ServerApp | `Lakona.Game.Server`, `Microsoft.Extensions.Logging.Console`, `MemoryPack`, `MemoryPack.Generator`, selected endpoint transport and serializer | private `Lakona.Game.Web` analyzer for Web only |
-| UnityClient | `Lakona.Rpc.Core` as a physical NuGetForUnity dependency, `Lakona.Rpc.Client`, selected transport, selected serializer, `Lakona.Game.Client`, `Lakona.Game.Abstractions`, `Microsoft.Extensions.Logging.Console`, `MemoryPack` and its generator | SDK-resolved transitive packages, with a `System.Text.Json` baseline for MemoryPack logging |
-| GodotClient | `Lakona.Game.Client`, selected transport, selected serializer, `Microsoft.Extensions.Logging.Console` | local Godot SDK NuGet source if detected |
-| ConsoleClient | `Lakona.Game.Client`, `Lakona.Game.LoadTesting`, selected transport, selected serializer, `Microsoft.Extensions.Logging.Console` | none |
+| `Shared` | `Lakona.Rpc.Core`, `MemoryPack`, `MemoryPack.Generator` | Web adds `System.Text.Json` for attributes on both Shared targets. |
+| `ServerApp` | `Lakona.Game.Server`, `Microsoft.Extensions.Logging.Console`, `MemoryPack`, `MemoryPack.Generator`, selected endpoint transport and serializer | Web adds a private `Lakona.Game.Web` reference. External Membership adds the selected provider package. |
+| `UnityClient` | Physical NuGetForUnity packages for `Lakona.Rpc.Core`, `Lakona.Rpc.Client`, `Lakona.Game.Client`, `Lakona.Game.Abstractions`, selected transport and serializer, `Microsoft.Extensions.Logging.Console`, `MemoryPack`, and its generator | Include the SDK-resolved transitive set. MemoryPack clients also need a `System.Text.Json` baseline for logging. |
+| `GodotClient` | `Lakona.Game.Client`, selected transport and serializer, `Microsoft.Extensions.Logging.Console` | Use the local Godot SDK NuGet source when detected. |
+| `MinimalClient` | Same managed dependency set as `GodotClient` | Used for a minimal Console client added to an existing project. |
+| `ConsoleClient` | Managed client dependencies plus `Lakona.Game.LoadTesting` | The arena client supplies game-specific smoke and load flows. |
 
-Compiler extensions carried by an owning package, such as the hotfix compiler
-extension in `Lakona.Game.Server`, do not appear as separate generated package
-references. Hotfix authoring and compiler-interface types are compiled directly
-into `Lakona.Game.Server`; generated App projects reference that package and
-generated Hotfix projects inherit it through their App project reference. The
-package's `buildTransitive` assets own the matching `CompilerVisibleProperty`
-wiring; generated projects set only the role values that describe what code to
-generate.
+### Package Ownership
 
-ServerHotfix has no package dependency plan. Its project renderer emits only
-project references to Shared and ServerApp; the framework and Hotfix authoring
-interface flow transitively through ServerApp.
+- `Lakona.Rpc.Core` carries its matching RPC analyzer. Generated projects
+  never select a separate analyzer version. Shared always uses MemoryPack
+  source generation because its contracts may cross an Actor boundary
+  even when the client uses JSON. Server.App generates serializers for
+  its own stable Actor DTOs.
+- `Lakona.Game.Server` brings in the RPC server, cluster TCP transport,
+  and cluster MemoryPack serializer transitively. The app registers the
+  selected client-facing transport and serializer under names that match
+  the endpoint configuration.
+- `ServerHotfix` has no separate dependency plan. Its project references
+  Shared and Server.App. Hotfix authoring and compiler-interface types
+  come from `Lakona.Game.Server` through Server.App. The package bundles
+  its compiler extension and supplies `CompilerVisibleProperty` wiring
+  through `buildTransitive` assets. Generated projects set the applicable
+  role values.
+- Unity and Tuanjie use NuGetForUnity. The direct references come from
+  the planner. The SDK resolves transitive versions for the chosen
+  transport and serializer. Godot and Console rely on SDK-style
+  `PackageReference` resolution. They inherit RPC client, core, and
+  game abstractions through `Lakona.Game.Client`.
+- Web consumes generated JavaScript and declarations. Its generator runs
+  in the exporter and optionally in Server.App. The browser project has
+  no separate .NET client package target.
 
 ## Rendering Boundaries
 
-Renderers are target-oriented:
+### Generated Project Layout
 
-- They receive `LakonaProjectSpec` and pure helpers.
-- They emit plan entries with relative paths.
-- They own every path they emit.
-
-If two renderers need to affect one file, the file owner should expose a typed
-input model instead of allowing both renderers to emit or mutate the same path.
-
-### Path Ownership Table
-
-| Path Prefix | Owner |
-| --- | --- |
-| `.gitignore`, `.gitattributes` | `GitRenderer` |
-| `Shared/**` | `SharedProjectRenderer` and `SharedContractsRenderer` |
-| `Server/BuildTag.props` | `ServerAppRenderer` |
-| `Server/Server.slnx` | `ServerAppRenderer` |
-| `Server/App/**` | `ServerAppRenderer` |
-| `Server/Hotfix/**` | `HotfixRenderer` |
-| `Client/**` for Unity/Tuanjie | `UnityClientRenderer` |
-| `Client/**` for Godot | `GodotClientRenderer` |
-| `Client/**` for Console | `ConsoleClientRenderer` |
-| `Client/**` and `Server/App/WebPreview.cs` for Web | `WebClientRenderer` |
-| `docker-compose.cluster.yml`, `.env.cluster.example`, `ops/**`, `Server/Dockerfile` | `OperationsRenderer` |
-| `.agents/skills/**` | `AgentSkillsRenderer` |
-| `README.md`, `AGENTS.md`, `CLAUDE.md` | `GeneratedProjectGuideRenderer` |
-
-`GitRenderer` composes one root `.gitattributes` from two concerns without
-exposing new generator interface:
-
-1. The .NET server profile is always present and owns cross-platform line
-   endings, C# diff behavior, MSBuild/configuration text, and .NET binary
-   classifications.
-2. The selected client-engine profile adds Unity/Tuanjie text serialization,
-   UnityYAMLMerge, and game-asset LFS rules; Godot text and binary resource
-   rules; or no additional rules for Console.
-
-UnityYAMLMerge is assigned only to `.unity` and `.prefab`, the formats for
-which the engine documents semantic merge support. Potentially binary
-`.asset` files are not forced to text. LFS rules are deterministic generation
-output and do not depend on whether Git LFS happens to be installed on the
-machine running Tool or Hub.
-
-### Shared Renderer
-
-Shared owns contracts and cross-side project metadata:
-
-- `Shared/Shared.csproj`
-- `Shared/Directory.Build.props`
-- `Shared/Shared.asmdef` and `Shared/package.json` for Unity and Tuanjie only
-- `Shared/Contracts/**`
-
-Unity-facing shared source stays C# 9 compatible. MemoryPack source generation
-stays in Shared, not duplicated in server or Godot clients.
-
-### Server Renderers
-
-`ServerAppRenderer` owns the stable server app:
-
-- `Server/Server.slnx`
-- `Server/BuildTag.props`
-- `Server/App/Server.App.csproj`
-- `Server/App/Program.cs`
-- `Server/App/appsettings.json`
-- stable server orchestration files
-
-`Server.slnx` exposes the shared `BuildTag.props` as a file in the
-`Solution Items` solution folder so users can find and edit the deployment
-compatibility control in the IDE's default solution view.
-
-`Program.cs` should stay a thin composition root and delegate lifecycle to
-`LakonaGameServer.RunAsync`. The [Shared project role](../hotfix/service-binding.md#generated-binding)
-identifies the RPC contract source. Startup registers only the transport and
-serializer implementations selected during generation. Do not render a
-low-level `RpcServerHostBuilder` program or unrelated framework wiring.
-A generated KCP + MemoryPack host has this shape:
-
-```csharp
-using Lakona.Game.Server.Hosting;
-using Microsoft.Extensions.Logging;
-
-return await LakonaGameServer.RunAsync(args, static server => server
-    .ConfigureLogging(static logging => logging.AddSimpleConsole())
-    .RegisterEndpointTransport("kcp", static endpoint => new KcpConnectionAcceptor(endpoint.Port, endpoint.Host))
-    .RegisterEndpointSerializer("memorypack", static () => new MemoryPackRpcSerializer()));
-```
-
-`HotfixRenderer` owns:
-
-- `Server/Hotfix/Server.Hotfix.csproj`
-- hotfix rule/service files
-- hotfix copy target model
-
-The hotfix project may reference `Server.App.csproj`, but `Server.App.csproj`
-must not reference the hotfix project as a normal compile dependency.
-
-### Client Renderers
-
-WebClientRenderer supplies public HTML, CSS and module source plus the local
-preview helper. ServerAppRenderer selects the Web-only startup hooks and
-registers the WebSocket endpoint with the `web-json-v1` profile.
-For Web creation and addition, `LakonaWebSdkGenerator` builds a temporary
-.NET exporter with a direct Shared reference before publishing the staged
-client. The exporter uses the host's literal Lakona.Game.Web package version
-when declared, otherwise the package catalog version. It excludes the
-C# RPC analyzer only from its own compilation. The exporter can run even
-if Server.App has no browser support. The explicit regeneration command
-builds once and stages the selected outputs through `ClientFileTransaction`.
-
-The optional Web package still embeds the client in Server.App at compile
-time. Local startup and explicit export materialize it as described
-in the [Web client guide](web-client.md). Web uses the common server Git
-attributes and ignores generated JavaScript and declarations.
-
-C# client projects rely on their `Lakona.Game.Client` reference to enable RPC and
-Game client source generation. Renderers must not emit
-`LakonaRpcGenerateClient` or `LakonaGameGenerateClient` opt-in properties or
-assembly marker files. The default generated namespace is `Client.Generated`.
-
-`UnityClientRenderer` owns Unity and Tuanjie files:
-
-- `Client/Packages/manifest.json`
-- the complete version-specific Unity new-project package baseline for Unity
-  `2022`, `6.0`, or `6.3`; package identities and versions come from the
-  selected editor baseline, and Lakona-specific packages are added on top
-- the complete Tuanjie new-project package baseline for Tuanjie clients,
-  including Codely Bridge, Tuanjie Version Control, Engineering tools,
-  TextMeshPro, Timeline, Visual Scripting, Infinity, and its default built-in
-  modules; Lakona-specific packages are added on top
-- `Client/ProjectSettings/ProjectVersion.txt`
-- `Client/ProjectSettings/ProjectSettings.asset`, including the default 800×600
-  windowed, resizable desktop player configuration and the new Input System as
-  the sole active input backend
-- `Client/Assets/packages.config`
-- `Client/Assets/NuGet.config`
-- a file-backed Input Actions asset for gameplay movement
-- arena login, input, snapshot, and procedural rendering scripts
-- UXML, USS, PanelSettings, scene files, meta files
-- NuGet package import guard
-
-The generated scene owns an `EventSystem` with `InputSystemUIInputModule` so UI
-Toolkit pointer, keyboard, and text-field input is functional without the
-legacy Input Manager. Gameplay code reads the generated `Player/Move` action;
-it must not fall back to `UnityEngine.Input` or use `Active Input Handling = Both`.
-
-Unity and Tuanjie generated scripts must obey the repository Unity rules:
-
-- C# 9 compatible syntax only
-- no `System.Reflection.Emit`
-- no runtime code generation
-- no checked-in RPC generated client source
-
-Generated Unity and Tuanjie clients consume Lakona's multi-TFM NuGet
-packages through Unity's single plugin import model. They must keep shared
-Lakona packages multi-targeted for SDK clients, but Unity import state must be
-deterministic:
-
-- `Client/Assets/packages.config` declares `targetFramework="netstandard2.1"`
-  for every NuGetForUnity package entry. This guides NuGet dependency
-  resolution; it does not replace plugin import enforcement.
-- `Client/Assets/Editor/LakonaGameNuGetPackageImportGuard.cs` enforces
-  `Assets/Packages/**` plugin compatibility after NuGet restore or import.
-- Analyzer and generator DLLs must be disabled as Unity plugins.
-- Runtime DLLs under incompatible TFM roots such as `lib/net10.0/`,
-  `lib/net9.0/`, `lib/net8.0/`, `lib/net7.0/`, `lib/net6.0/`, `lib/net472/`,
-  `lib/net48/`, and `lib/net481/` must be disabled for Any Platform, Editor,
-  and explicit platform targets.
-- Runtime DLLs under `lib/netstandard2.1/` are the preferred enabled Unity
-  plugin set. `lib/netstandard2.0/` is enabled only when the same package does
-  not contain a `netstandard2.1` sibling for that assembly; shadowed
-  `netstandard2.0` DLLs must be disabled.
-
-This policy is a Unity consumption boundary only. Godot and Console clients
-continue to use SDK-style `PackageReference` resolution and the modern TFMs
-selected by their project files.
-
-`GodotClientRenderer` owns Godot files:
-
-- `Client/project.godot`
-- `Client/Client.csproj`
-- `Client/NuGet.config` when local Godot SDK packages are used
-- `Client/Game.tscn`
-- `Client/Theme/LakonaTheme.tres`
-- arena login, input, snapshot, and procedural drawing scripts
-
-The generated arena's `WorldSnapshot` is a complete state replacement with a
-monotonically increasing tick. Unity, Tuanjie, and Godot clients atomically
-retain only the newest snapshot awaiting the scene thread, and the scene
-consumes at most one snapshot per frame. Older pending snapshots are
-superseded; events that require individual observation must use a distinct
-notification contract instead of being encoded as snapshot-delivery history.
-
-The scene owns its client from creation, including connection and login waits.
-Snapshots and gameplay input are processed only after login completes. Scene
-exit invalidates the connection identity before canceling and disposing it;
-asynchronous cleanup observes and reports disposal failures. Login and input
-continuations, including error and finalization paths, may change scene/UI
-state only while they still belong to the current live connection. A late
-result must neither reactivate an exited scene nor dispose a replacement
-client. The Godot headless smoke path follows the same ownership rule.
-
-Unity, Tuanjie and Godot use a separate login view with a callsign field,
-a play button and a procedural illustration that hides on narrow windows.
-During play, a 38-pixel status bar reserves its own row above the arena.
-It shows player identity when space permits, health or respawn time and
-score. The camera uses the remaining rectangle and leaves space for the
-local marker at the world boundary. The login form and preview are hidden.
-Godot starts in a resizable 800×600
-window. Its file-backed scene uses a full-rect `Control` root so UI anchors
-resolve against the viewport, and theme variations declare `base_type` so
-controls resolve arena styles instead of falling back to engine defaults.
-The optional engine layout regression test uses `LAKONA_TEST_GODOT_EXECUTABLE`
-(the console executable on Windows) to verify colors and bounds across window
-sizes without starting a server.
-
-During gameplay, both engine renderers anchor the one-world-unit ground grid
-and arena rings to world coordinates through the same camera transform as
-entities. Grid spacing scales with the viewport; grid phase and arena markings
-follow the clamped camera, so moving players have a stable ground reference.
-The disconnected login preview retains its screen-space decorative background.
-
-Godot UI should be file-backed. The default scene must not use C# `BuildUi`
-methods. Unity and Godot game visuals must use engine-provided drawing
-primitives and generated runtime textures only; default projects do not pack
-external art assets.
-
-The generated Godot `GameScene` also owns the `LAKONA_GODOT_SMOKE` headless
-verification hook. That hook must exercise the current default arena contract by
-connecting and logging in, emit `Arena smoke ok:` only after login succeeds, and
-terminate Godot with a non-zero exit code when connection or login fails. CI must
-not depend on smoke behavior in unrelated scenes.
-
-`ConsoleClientRenderer` owns a lightweight SDK-style .NET client:
-
-- `Client/Client.csproj`
-- `Client/Program.cs`
-- `Client/ClientRuntime/**`
-- `Client/LoadScenarios/**`
-
-The generated Console client is a headless operations and load-test client. It
-must not emit Unity assets, Godot scenes, or NuGetForUnity files. Its `smoke`
-command checks snapshot delivery with two connected clients, disposes one,
-then checks that the observer sees the departure in a later snapshot and sees a new arrival.
-
-Each generated client's composition root owns one static console
-`ILoggerFactory` and passes it to `LakonaGameClientOptions`. Users replace that
-provider configuration in the same file when adopting a game-engine,
-structured, or application-specific logger; `Lakona.Rpc.Client` itself remains
-provider-agnostic and uses a null logger when the caller provides no factory.
-Provider replacement and client factory lifetime follow
-[Logging](../logging.md).
-
-The generated server composition root likewise calls
-`LakonaGameServerBuilder.ConfigureLogging` and owns its Console provider.
-`Lakona.Game.Server` does not configure logging policy and passes the resulting
-root `ILoggerFactory` through inbound RPC hosts and outbound cluster clients;
-`Lakona.Rpc.Server` uses a null logger when no factory is provided. Generation
-must preserve the ownership boundary defined by [Logging](../logging.md).
-
-### Operations And Docs Renderers
-
-`OperationsRenderer` owns compose output only when
-`DeploymentProfile.Compose` is selected.
-
-`GeneratedProjectGuideRenderer` owns generated project guide files:
-
-- `README.md`
-- `AGENTS.md`
-- `CLAUDE.md`
-
-The generated README starts with `lakona-tool run`, the equivalent SDK
-commands, readiness, client startup and a repeatable Hotfix edit. The CLI
-runs the solution build from the inspected server directory and starts the
-App in the foreground only after a successful build.
-
-The generated options table describes only options effective for the selected
-client engine. In particular, the NuGetForUnity source appears for Unity and
-Tuanjie projects and is omitted from Godot, Console and Web guidance.
-
-## Generated Project Layout
-
-The generated project layout is:
+The client engine selects the contents of `Client/`. Deployment files
+appear only with Compose. The SDK exporter supplies Web outputs before
+publication.
 
 ```txt
 MyGame/
@@ -794,6 +275,7 @@ MyGame/
     package.json       (Unity and Tuanjie)
     Contracts/
   Server/
+    Dockerfile        (Compose)
     BuildTag.props
     Server.slnx
     App/
@@ -803,18 +285,320 @@ MyGame/
       Game/
     Hotfix/
       Server.Hotfix.csproj
+      Lakona.Hotfix.targets
+      HotfixStartup.cs
       Game/
   Client/
     ...
-  ops/
-    ...
+  ops/                (Compose)
+  docker-compose.cluster.yml  (Compose)
+  .dockerignore       (Compose)
+  .env.cluster.example (Compose)
 ```
 
-There must be no `Server/Server/` directory in newly generated projects.
+### Path Ownership
 
-## Generated Runtime Story
+Renderers take a specification and pure helpers and emit paths relative
+to the project root. They must never write to disk or read another
+renderer's output. If two features affect one file, pass typed inputs
+to its owner. Keep `File.WriteAllText`, `Directory.CreateDirectory`, and
+`XDocument.Load` out of renderers.
 
-The default generated project demonstrates Lakona.Game as one vertical slice:
+| Path Prefix | Owner |
+| --- | --- |
+| `.gitignore`, `.gitattributes` | `GitRenderer` |
+| `Shared/**` | `SharedProjectRenderer` and `SharedContractsRenderer` |
+| `Server/BuildTag.props` | `ServerAppRenderer` |
+| `Server/Server.slnx` | `ServerAppRenderer` |
+| `Server/App/**` except `WebPreview.cs` | `ServerAppRenderer` |
+| `Server/Hotfix/**` | `HotfixRenderer` |
+| `Client/**` for Unity/Tuanjie | `UnityClientRenderer` |
+| `Client/**` for Godot | `GodotClientRenderer` |
+| `Client/**` for Console | `ConsoleClientRenderer` |
+| Web page sources under `Client/` and `Server/App/WebPreview.cs` | `WebClientRenderer` |
+| `Client/lakona.js` and `Client/lakona.d.ts` before Web publication | `LakonaWebSdkGenerator` |
+| `.dockerignore`, `docker-compose.cluster.yml`, `.env.cluster.example`, `ops/**`, `Server/Dockerfile` | `OperationsRenderer` |
+| `.agents/skills/**` | `AgentSkillsRenderer` |
+| `README.md`, `AGENTS.md`, `CLAUDE.md` | `GeneratedProjectGuideRenderer` |
+
+### Shared Renderer
+
+`SharedProjectRenderer` emits `Shared/Shared.csproj` and
+`Shared/Directory.Build.props`. Only Unity and Tuanjie also need
+`Shared/Shared.asmdef` and `Shared/package.json`. `SharedContractsRenderer`
+owns `Shared/Contracts/**`. Keep Unity-facing shared source compatible
+with C# 9. Generate MemoryPack code for shared contracts once in Shared.
+
+### Server Renderers
+
+`ServerAppRenderer` owns the stable host, including `Server/Server.slnx`,
+`Server/BuildTag.props`, `Server/App/Server.App.csproj`,
+`Server/App/Program.cs`,
+`appsettings.json`, Actor state shells, messages, and orchestration.
+`Server.slnx` exposes the build tag in `Solution Items`. Both projects
+import this [deployment compatibility setting](../deployment.md#package-identity).
+
+The [Shared project role](../hotfix/service-binding.md#generated-binding)
+identifies the contract source. Keep `Program.cs` a thin call to
+`LakonaGameServer.RunAsync`. The following KCP and MemoryPack example
+uses local Membership.
+
+```csharp
+using Lakona.Game.Server.Hosting;
+using Lakona.Rpc.Serializer.MemoryPack;
+using Lakona.Rpc.Transport.Kcp;
+using Microsoft.Extensions.Logging;
+
+return await LakonaGameServer.RunAsync(args, static server => server
+    .ConfigureLogging(static logging => logging.AddSimpleConsole(options =>
+    {
+        options.SingleLine = true;
+        options.TimestampFormat = "HH:mm:ss ";
+    }))
+    .RegisterEndpointTransport("kcp", static endpoint =>
+        new KcpConnectionAcceptor(endpoint.Port, endpoint.Host))
+    .RegisterEndpointSerializer("memorypack", static () => new MemoryPackRpcSerializer()));
+```
+
+An external Membership choice adds its service registration. Web adds
+the preview and export hooks. Keep low-level `RpcServerHostBuilder`
+setup, business service registration, and Actor registration out of this
+composition root.
+
+`HotfixRenderer` emits `Server/Hotfix/Server.Hotfix.csproj`,
+`Lakona.Hotfix.targets`, `HotfixStartup.cs`, and the service, session
+lifecycle, Behavior, and rule files under `Game/`. Server.Hotfix references
+`Server.App.csproj`. Server.App must never take a compile dependency on
+Server.Hotfix.
+
+### Configuration Contract
+
+Keep `Server/App/appsettings.json` limited to source values. The
+[configuration reference](../configuration.md) owns exact keys,
+environment overrides, defaults, and validation.
+
+| Area | Generated behavior |
+| --- | --- |
+| Node and sessions | Set the local node ID and roles, resume window, and logging defaults. Omit component selection for the single-node starter. |
+| Cluster | In-memory Membership can omit `Lakona:Cluster`. External providers add a cluster endpoint, provider, and named connection string. `--serializer` has no effect on [cluster RPC](../cluster.md#cluster-rpc-composition) or [control messages](../session.md#handshake-gate). |
+| Client endpoint | Emit one listener with the chosen `Serializer` and `"RpcServices": ["*"]`. Add `Path` only for WebSocket. Exclude endpoint `Name` and `Lakona:Cluster:Services`. |
+| Snapshot delivery | Emit `"ReliablePush": false`. The arena uses replaceable snapshots. Hand-authored endpoints also default to best effort. Reliable endpoints have bounded replay. Store events in application storage when each one must survive a replay gap. |
+| Management | Bind `Lakona:Management:Http` to loopback. Enable health and Hotfix admin routes with independent enablement and loopback policies. |
+| Hotfix | Set `Lakona:Hotfix:DebugWatcher=On`. [Signal a development reload](default-experience.md#change-a-rule-while-playing) with `-p:LakonaHotfixReload=true`. Ordinary builds omit `reload.signal`. The [full package](../deployment.md#full-package-layout) selects versioned loading in staging. |
+
+Keep derived values in the runtime and its diagnostics. In addition to
+the rejected enablement switches, exclude `Node.Profile`,
+`Hotfix.Directory`, `ReliablePush.Outbox`, `Services`, and `Bootstrap`
+from default local configuration.
+
+### Web Client
+
+`WebClientRenderer` supplies public HTML, CSS, JavaScript, and the local
+preview helper. `ServerAppRenderer` registers WebSocket with `web-json-v1`.
+The template and generated SDK have separate owners.
+
+- For creation and addition, `LakonaWebSdkGenerator` builds a temporary
+  .NET exporter with a direct Shared reference before publication. It
+  uses the host's literal `Lakona.Game.Web` version if declared, falling
+  back to the package catalog. Only the exporter's compilation excludes
+  the C# RPC analyzer. It works even if Server.App has no Web support.
+- [Explicit regeneration](web-client.md#regenerate-the-web-sdk) builds
+  once and stages the selected outputs through `ClientFileTransaction`.
+  Each generated file has its own checksum. Replacing unknown or edited
+  output requires explicit approval for one named client.
+- The Web package embeds the client in Server.App at compile time.
+  Local startup and explicit export write the SDK to the destination.
+  Git ignores `lakona.js` and `lakona.d.ts`.
+
+### C# Client Generation
+
+C# client projects rely on their `Lakona.Game.Client` reference to enable RPC and
+Game client source generation. Renderers must not emit
+`LakonaRpcGenerateClient` or `LakonaGameGenerateClient` opt-in properties or
+assembly marker files. The default generated namespace is `Client.Generated`.
+
+The arena clients pass an `ILoggerFactory` to `LakonaGameClientOptions`.
+The default is a static console factory. In Unity builds with
+`(UNITY_WEBGL || UNITY_MINIGAME) && !UNITY_EDITOR`, use
+`NullLoggerFactory.Instance`. Replace the provider in the composition
+root when adopting an engine, structured, or application-specific logger.
+
+The generated server selects its Console provider through
+`LakonaGameServerBuilder.ConfigureLogging`. `Lakona.Game.Server` passes
+the root factory to inbound RPC hosts and outbound cluster clients.
+`Lakona.Rpc.Client` and `Lakona.Rpc.Server` use a null logger without
+a factory. Provider selection and lifetime follow [Logging](../logging.md).
+
+### Unity and Tuanjie
+
+`UnityClientRenderer` combines the selected editor baseline with the
+Lakona packages and arena assets. Every Unity-compatible plan includes
+its own editor settings, package manifest, and playable scene.
+
+- `Client/Packages/manifest.json`
+- the complete version-specific Unity new-project package baseline for Unity
+  `2022`, `6.0`, or `6.3`
+- the complete Tuanjie new-project package baseline for Tuanjie clients,
+  including Codely Bridge, Tuanjie Version Control, Engineering tools,
+  TextMeshPro, Timeline, Visual Scripting, Infinity, and its default built-in
+  modules
+- `Client/ProjectSettings/ProjectVersion.txt`
+- `Client/ProjectSettings/ProjectSettings.asset`, including the default 800×600
+  windowed, resizable desktop player configuration and the new Input System as
+  the sole active input backend
+- `Client/Assets/packages.config`
+- `Client/Assets/NuGet.config`
+- a file-backed Input Actions asset for gameplay movement
+- arena login, input, snapshot, and procedural rendering scripts
+- UXML, USS, PanelSettings, scene files, meta files
+- NuGet package import guard
+
+The generated scene owns an `EventSystem` with `InputSystemUIInputModule` so UI
+Toolkit pointer, keyboard, and text-field input is functional without the
+legacy Input Manager. Gameplay code reads the generated `Player/Move` action.
+It must not fall back to `UnityEngine.Input` or use `Active Input Handling = Both`.
+
+Follow the [Unity engineering rules](../contributing/engineering.md).
+Keep scripts compatible with C# 9. Exclude `System.Reflection.Emit`,
+runtime code generation, and checked-in generated RPC client source.
+
+Unity imports each plugin through a single compatibility model. Lakona
+packages must remain multi-targeted for SDK clients. Apply these rules
+on the Unity side to choose one compatible plugin for each assembly.
+
+- `Client/Assets/packages.config` declares `targetFramework="netstandard2.1"`
+  for every NuGetForUnity package entry. This guides NuGet dependency
+  resolution. Enforce plugin compatibility separately.
+- `Client/Assets/Editor/LakonaGameNuGetPackageImportGuard.cs` enforces
+  `Assets/Packages/**` plugin compatibility after NuGet restore or import.
+- Analyzer and generator DLLs must be disabled as Unity plugins.
+- Runtime DLLs under incompatible TFM roots such as `lib/net10.0/`,
+  `lib/net9.0/`, `lib/net8.0/`, `lib/net7.0/`, `lib/net6.0/`, `lib/net472/`,
+  `lib/net48/`, and `lib/net481/` must be disabled for Any Platform, Editor,
+  and explicit platform targets.
+- Runtime DLLs under `lib/netstandard2.1/` are the preferred enabled Unity
+  plugin set. `lib/netstandard2.0/` is enabled only when the same package does
+  not contain a `netstandard2.1` sibling for that assembly. Shadowed
+  `netstandard2.0` DLLs must be disabled.
+
+This policy is a Unity consumption boundary only. Godot and Console clients
+continue to use SDK-style `PackageReference` resolution and the modern TFMs
+selected by their project files.
+
+### Godot
+
+`GodotClientRenderer` emits the Godot project and its scene assets.
+
+- `Client/project.godot`
+- `Client/Client.csproj`
+- `Client/NuGet.config` when local Godot SDK packages are used
+- `Client/Game.tscn`
+- `Client/Theme/LakonaTheme.tres`
+- arena login, input, snapshot, and procedural drawing scripts
+
+Godot starts in a resizable 800×600 window. Its file-backed scene uses
+a full-rect `Control` root so UI anchors resolve against the viewport.
+Theme variations declare `base_type` so controls resolve arena styles.
+Keep UI in the scene and theme files. The default scene must never
+construct it through C# `BuildUi` methods.
+
+The optional engine layout test uses `LAKONA_TEST_GODOT_EXECUTABLE`
+(the console executable on Windows) to check colors and bounds at
+different window sizes without a server.
+
+The generated Godot `GameScene` also owns the `LAKONA_GODOT_SMOKE` headless
+verification hook. That hook must exercise the current default arena contract by
+connecting and logging in, emit `Arena smoke ok:` only after login succeeds, and
+terminate Godot with a non-zero exit code when connection or login fails. CI must
+not depend on smoke behavior in unrelated scenes.
+
+### Scene Lifetime and Presentation
+
+The generated arena's `WorldSnapshot` is a complete state replacement with a
+monotonically increasing tick. Unity, Tuanjie, and Godot clients atomically
+retain only the newest snapshot awaiting the scene thread, and the scene
+consumes at most one snapshot per frame. Older pending snapshots are
+superseded. Events that require individual observation need a distinct
+notification contract.
+
+The scene owns its client from creation, including connection and login waits.
+Snapshots and gameplay input are processed only after login completes. Scene
+exit invalidates the connection identity before canceling and disposing it.
+Asynchronous cleanup observes and reports disposal failures. Login and input
+continuations, including error and finalization paths, may change scene/UI
+state only while they still belong to the current live connection. A late
+result must neither reactivate an exited scene nor dispose a replacement
+client. The Godot headless smoke path follows the same ownership rule.
+
+Unity, Tuanjie and Godot use a separate login view with a callsign field,
+a play button and a procedural illustration that hides on narrow windows.
+During play, a 38-pixel status bar reserves its own row above the arena.
+It shows player identity when space permits, health or respawn time and
+score. The camera uses the remaining rectangle and leaves space for the
+local marker at the world boundary. The login form and preview are hidden.
+
+During gameplay, both engine renderers anchor the one-world-unit ground grid
+and arena rings to world coordinates through the same camera transform as
+entities. Grid spacing scales with the viewport. Grid phase and arena markings
+follow the clamped camera, so moving players have a stable ground reference.
+The disconnected login preview retains its screen-space decorative background.
+Use engine drawing primitives and generated runtime textures for Unity
+and Godot. Default projects ship without external art assets.
+
+### Console
+
+`ConsoleClientRenderer` emits a lightweight SDK-style .NET client.
+
+- `Client/Client.csproj`
+- `Client/Program.cs`
+- `Client/ClientRuntime/**`
+- `Client/LoadScenarios/**`
+
+The generated Console client is a headless operations and load-test client. It
+must not emit Unity assets, Godot scenes, or NuGetForUnity files. Its `smoke`
+command checks snapshot delivery with two connected clients, disposes one,
+then checks that the observer sees the departure in a later snapshot and sees a new arrival.
+
+### Operations and Project Guidance
+
+`OperationsRenderer` runs only for `DeploymentProfile.Compose`. Its image
+publishes App and Hotfix with their runtime dependencies from clean source.
+Host `bin/` and `obj/` must never supply missing deployment artifacts. Map
+the selected protocol and override only the business listener. Keep
+management HTTP private and local-run defaults intact. One port variable
+controls both the listener and the published port because KCP handshake
+responses include that port.
+
+`GitRenderer` always supplies the .NET server profile for line endings,
+C# diffs, MSBuild and configuration text, and binary files. Unity and
+Tuanjie add text serialization, UnityYAMLMerge, and asset LFS rules.
+Godot adds text and binary resource rules. Console and Web use the server
+profile alone.
+
+UnityYAMLMerge is assigned only to `.unity` and `.prefab`, the formats for
+which the engine documents semantic merge support. Potentially binary
+`.asset` files are not forced to text. LFS rules are deterministic generation
+output and do not depend on whether Git LFS happens to be installed on the
+machine running Tool or Hub.
+
+`GeneratedProjectGuideRenderer` owns `README.md`, `AGENTS.md`, and
+`CLAUDE.md`. Keep the [editing guide](default-experience.md#user-facing-project-shape)
+consistent with the emitted files. `AgentSkillsRenderer` includes the
+complete public [Skill Pack](agent-skills.md) under `.agents/skills/`
+in the same transaction as the project.
+
+The generated README starts with `lakona-tool run`, the equivalent SDK
+commands, readiness, client startup and a repeatable Hotfix edit. The CLI
+runs the solution build from the inspected server directory and starts the
+App in the foreground only after a successful build.
+
+The generated options table describes only options effective for the selected
+client engine. In particular, the NuGetForUnity source appears for Unity and
+Tuanjie projects and is omitted from Godot, Console and Web guidance.
+
+## Runtime Contracts
+
+### From Login to a Snapshot
 
 ```txt
 client login RPC
@@ -826,186 +610,151 @@ client login RPC
   -> server-pushed world snapshots resolved from each current Game Session
 ```
 
-The generated server must not use static mutable process state for world
-concurrency. Player identity and online state, monsters, bullets, health,
-scores, respawn timers, and simulation time belong in one `GameWorldActor`.
-The state is intentionally in memory only and is lost on server restart.
-A hotfix-enabled actor should keep fields and mailbox ownership only.
-Replaceable request and simulation logic belongs in
-`Server.Hotfix` Service classes, and actor state behavior belongs in
-one-to-one `Server.Hotfix` Behavior classes.
+A generated [Hotfix binding](../hotfix/service-binding.md#generated-binding)
+dispatches to the current service implementation. Already-connected
+clients use new service logic on their next RPC after successful reload.
+Keep orchestration in `Server.Hotfix` services and Actor logic in the
+corresponding one-to-one Behavior classes. The stable `GameWorldActor`
+owns the mailbox and mutable player, monster, bullet, health, score,
+respawn, and simulation state. This state lives in memory, survives rule
+reloads, and is lost on server restart. Process-wide static fields cannot
+own the world.
 
-The arena accepts player direction input only. Before changing player state,
-the server ignores an entire input if either direction component is NaN or
-infinite, preserving the previous valid input and facing direction. Finite
-vectors longer than one are normalized using double-precision intermediate
-arithmetic so even extreme finite float values cannot overflow the length
-calculation. Zero input stops movement while retaining the facing direction.
-The server computes movement,
-automatic firing, monster spawning and pursuit, collision damage, PvP/PvE
-scores, death, and five-second respawn. A disconnected player is removed from
-published snapshots immediately. The simulation timer publishes authoritative
-world snapshots to online players by their current `GameSessionKey`; callback
-proxies are resolved at send time and are never stored in actor or session
-state. Online duplicate names are rejected. An offline player can reclaim
-their name and state until the matching session expires. The expiry handler
-checks the session owner and id so a previous session cannot remove a player
-who has returned. For KCP, the generated SDK run arguments and Docker defaults enable RPC
-keepalive after two seconds of inbound inactivity. A probe unanswered for
-five seconds disconnects the peer. Starting a published server executable
-directly requires the same arguments for this behavior.
-The actor starts its 20 Hz timer on login or resume, stops
-it on the last disconnect, and ignores callbacks from an older timer.
-`Server/Hotfix/Game/GameRules.cs` owns the reloadable tuning constants.
-Client player colors use a stable FNV-1a hash of the server-assigned player id.
+### Startup and Placement
 
-Generated RPC bindings are framework/source-generated hotfix-backed bindings,
-not generated business orchestration in `Server/App`. They must dispatch to the
-current `Server.Hotfix` service implementation so already-connected clients use
-new Service logic on their next RPC call after a successful reload.
+`HotfixStartup.ConfigureActors` declares Startup Actor groups through
+`RegisterStartup<TActor, TKey>()` or its selector overload. The arena
+uses the [fixed world registration](default-experience.md#login-and-world-ownership).
+When splitting a project into multiple processes, `Lakona:Node:Roles` and
+`[NodeRole]` on stable Actor types determine which nodes can host them.
+[Hotfix Components](../hotfix/components.md) can also use `[NodeRole]` to
+filter resource registration and activation. Unmarked components run
+on every node.
 
-The generated root guide files (`README.md`, `AGENTS.md`, and `CLAUDE.md`) use
-the three routine editing areas defined by
-[Default Experience](./default-experience.md#user-facing-project-shape).
+Generated `ActorAccess` is the business-facing [Actor API](../actor.md).
 
-`Server/BuildTag.props` still appears in the generated layout, but it is a
-deliberate deployment compatibility control rather than a routine editing
-area. Its semantics belong to
-[Packaging and Deployment](../deployment.md#package-identity).
+| Selector | Responsibility |
+| --- | --- |
+| `Route` | Reach an existing logical Actor through the Directory. |
+| `Local` | Reach a current-process activation after proving ownership. |
+| `Place` | Provision through cluster-aware `CreateAsync` or `EnsureAsync`. |
+| `Startup` | Reach an Actor owned by a registered startup group. |
 
-## Configuration Contract
+The generated facade owns no lifecycle state machine. `Place` returns
+the framework's `ActorPlacement<TActor, TKey>`, which delegates to
+`IActorPlacementService`. The selected process uses `ActorActivationCatalog`
+as the transaction owner. Templates must exclude direct Catalog access,
+`SpawnAsync`, `DestroyAsync`, Directory mutation, call-triggered creation,
+and any parallel creation path outside the generated placement APIs and
+the method marked `[HotfixConfigureActors]`.
 
-Generated `Server/App/appsettings.json` contains only compact source values.
-The exact key shapes, defaults, environment overrides, and validation rules
-belong to [Configuration](../configuration.md). Generation selects the local
-node id, session resume window, Hotfix watcher, loopback management listener,
-health and Hotfix admin policies, and one client-facing endpoint. WebSocket
-generation adds its required path; other transports do not emit an HTTP path.
+### Game Rules and Session Identity
 
-Actor startup is explicit by default: generated `Program.cs` registers only
-the selected transport and serializer implementations and does not emit
-business service or actor-registration callbacks. Single-node starter
-projects do not generate component selection. If a generated project later
-splits into multiple processes, use `Lakona:Node:Roles` with `[NodeRole]` on
-stable Actor types to select actor host capabilities. HotfixComponent types may
-also declare `[NodeRole]` to filter resource registration and component
-activation; unmarked components run on every node. See
-[Hotfix Components](../hotfix/components.md) for their lifecycle.
-Startup Actor groups remain declared in
-`HotfixStartup.ConfigureActors` with `RegisterStartup<TActor, TKey>()` or its
-selector overload.
+- **Input.** Accept direction only. If either component is NaN or infinite,
+  ignore the entire input and preserve the previous movement and facing.
+  Normalize finite vectors longer than one using double-precision
+  intermediates so even extreme finite float values cannot overflow
+  the length calculation. Zero input stops movement and preserves facing.
+- **Simulation.** Start the 20 Hz Actor timer on login or resume. Stop
+  on the last disconnect and ignore callbacks from older timers. The
+  server computes movement, automatic firing, monster spawning and
+  pursuit, collision damage, PvP and PvE scores, death, and five-second
+  respawns. Tune these in `Server/Hotfix/Game/GameRules.cs`.
+- **Identity.** Reject online duplicate names. An offline player can
+  reclaim the name and state until the matching session expires. Check
+  the session owner and ID on expiry so an old session cannot remove a
+  returning player. Unity, Tuanjie, and Godot derive player colors from
+  a stable FNV-1a hash of the assigned ID.
+- **Delivery.** Omit disconnected players from subsequent snapshots.
+  Resolve a callback proxy at send time for each online player's current
+  `GameSessionKey`. Never cache the proxy in Actor or session state.
+- **Silent peers.** The generated KCP run arguments and Docker defaults
+  enable RPC keepalive after two seconds of inbound inactivity.
+  An unanswered probe disconnects the peer after five seconds. Pass
+  the same arguments when launching a published executable directly.
 
-RPC service exposure is endpoint-local. The starter endpoint selects all
-catalog services with `"RpcServices": ["*"]` and sets its selected serializer
-in `Serializer`. Do not generate endpoint `Name` or
-`Lakona:Cluster:Services`.
+## Existing Projects
 
-Starter projects may omit `Lakona:Cluster`; the framework supplies default
-one-node cluster values. The `--serializer` choice applies only to
-client-facing endpoints. Node-to-node composition belongs to
-[Cluster](../cluster.md#cluster-rpc-composition), and framework control-message
-encoding belongs to [Session Lifecycle](../session.md#handshake-gate).
+### Inspect and Add a Client
 
-Generated hotfix startup hooks own fixed local actor creation through startup
-declarations. The arena startup hook declares its world actor with:
+`client list` and Hub share `LakonaProjectInspector`. Its plural result
+lists immediate client roots. The original singular properties remain
+available to single-client consumers. Inspection runs without MSBuild,
+editor startup or project-owned scripts.
 
-```csharp
-[HotfixStartup]
-public static class HotfixStartup
-{
-    [HotfixConfigureActors]
-    public static void ConfigureActors(ActorHostBuilder actors)
-    {
-        actors.RegisterStartup<GameWorldActor, string>(static context => context.Candidates[0]);
-    }
-}
-```
+Both front ends pass a `LakonaClientAddRequest` to `LakonaClientAdder`.
+Planning checks the target name and current files, resolves a compatible
+listener or reports a pending connection, and lists changes to Shared
+and Server.
+See [listener selection](default-experience.md#select-a-listener).
+Existing clients and the repository root's Git files are outside the
+write set. Changes to other projects require explicit endpoint opt-in,
+except for missing Unity package metadata in Shared.
 
-Generated `ActorAccess` is the only business-facing Actor facade. It emits
-documented, strongly typed selectors with distinct intent:
+`AdditionalClientRenderer` writes the selected arena or minimal template
+with client-local Git files. Execution reuses the package planner,
+client renderers, editor restore, and transactional writer under staging.
+At publication the internal `Client/` directory takes the requested name.
+For Web, export the SDK before publishing the added client.
 
-- `Route` calls an existing logical Actor through directory-backed routing;
-- `Local` calls only a current-process activation after ownership is proven;
-- `Place` performs cluster-aware `CreateAsync` or `EnsureAsync` provisioning;
-- `Startup` calls an Actor owned by a registered startup group.
+A project lock serializes publication. `ClientFileTransaction` rechecks
+preview inputs before modifying files. Multiple changes cannot publish
+atomically. On failure the writer rolls back completed changes in reverse
+order. After an interruption inspect `.client-add-*/recover.txt` and
+the listed backups against the working tree. A `COMMITTED` entry means
+the output is already in place. This flow requires neither persistent
+metadata nor Git initialization.
 
-The generated facade owns no lifecycle state machine. Generated `Place`
-overloads return the stable framework-owned `ActorPlacement<TActor, TKey>`
-selector, which delegates to `IActorPlacementService`; the selected process
-converges on the internal `ActorActivationCatalog` transaction owner. Generated projects
-must not emit direct Catalog access, `SpawnAsync`, `DestroyAsync`, directory mutation, hidden
-call-triggered creation, or any parallel creation path outside generated
-placement APIs and the method marked `[HotfixConfigureActors]`.
+### Package Upgrades
 
-Single-node local generation emits `Lakona:Hotfix:DebugWatcher=On` so rebuilds
-of `Server/Hotfix` use the current output directory and trigger reload through
-`reload.signal`. The [full package](../deployment.md#full-package-layout)
-selects versioned loading in its staging directory without changing this
-development setting in the project.
+`new` creates a complete tree from a plan. Tool and Hub expose no general
+`sync` or `upgrade` command. For agent-assisted upgrades read the project's
+actual package declarations, make project-specific edits, review the
+source-control diff, and validate affected builds or editors. Avoid a
+generic XML merger, hidden upgrade metadata, or a parallel package
+manager. Revisit a built-in upgrade interface only for recurring failures
+that assisted maintenance cannot handle reliably or a concrete need for
+unattended automation.
 
-Default local generation must not emit these keys:
+### Packaging Boundary
 
-- `Cluster.Enabled`
-- `Hotfix.Enabled`
-- process-wide reliable-push switches
-- `Node.Profile`
-- `Hotfix.Directory`
-- `ReliablePush.Outbox`
-- `Services`
-- `Bootstrap`
-- endpoint `Name`
+`lakona-tool server pack --runtime linux-x64` and `lakona-tool hotfix pack`
+use the same `ILakonaProjectPackager` as Hub. Generation owns the shared
+`Server/BuildTag.props` and its imports. The packaging implementation
+owns the v1 Hotfix package format. Tool supports local node operations.
+Remote deployment and multi-node orchestration stay with operators.
 
-Derived runtime state belongs in generated server code and check output, not
-default JSON.
-
-The generated arena endpoint explicitly emits `"ReliablePush": false`.
-Its only callback is a complete replacement snapshot. There is no application
-replay for the snapshot stream. Reliable endpoints support bounded replay.
-Services requiring durable observation of each event need application storage.
-Hand-authored endpoints default to best effort when the property is omitted;
-there is no global reliable-push enable switch.
-
-Generated local projects bind one loopback management HTTP listener and enable
-both health and Hotfix admin routes. The listener address belongs to
-`Lakona:Management:Http`; each route family keeps its own enablement and
-loopback policy.
+The complete BuildTag, automatic version, artifact naming, layout,
+installation, activation, rollback, and multi-node rollout contract is defined
+by [Packaging and Deployment](../deployment.md).
 
 ## Regression Checks
 
-Generation changes should keep or update public-facade and internal generation
-pipeline tests under `tests/Lakona.ProjectSystem.Tests`. Adapter tests under
-`tests/Lakona.Tool.Tests` cover only:
+For creation changes, keep adapter tests in `tests/Lakona.Tool.Tests`
+focused on parsing, prompts, presentation, and delegation to
+`ILakonaProjectCreator`. `tests/Lakona.ProjectSystem.Tests` exercises
+the public facade and internal pipeline.
 
-- option parsing and interactive prompting
-- command-line presentation and delegation to `ILakonaProjectCreator`
+| Area | What to verify |
+| --- | --- |
+| Inputs and dependencies | Spec defaults, effective versions, and the package matrix for every target. |
+| Plan and publication | Duplicate and forbidden paths, content diagnostics, failure before publication, transactional rollback, concurrent output creation, and Git outcomes. |
+| Server | Compact `appsettings.json`, delegation to `LakonaGameServer.RunAsync`, and Compose using `Server/App/Server.App.csproj`. |
+| Unity and Tuanjie | Package metadata, the import guard, and plugin policy checks for forbidden TFMs and shadowed `netstandard2.0` plugin metas. |
+| Godot | File-backed `.tscn` and `.tres` output and scene ownership. |
+| Web and added clients | SDK output and receipts, preservation of existing files, preview revalidation, and rollback. |
+| Template scans | No project-local generated RPC glue, retired starter branding, or unreachable client template entry points. |
 
-ProjectSystem tests cover:
-
-- project spec defaults
-- package matrix for every target role
-- plan validation rejecting duplicate paths, forbidden paths, and forbidden content
-- generated compact `appsettings.json`
-- server program delegating to `LakonaGameServer.RunAsync`
-- no project-local generated RPC glue
-- Unity/Tuanjie package metadata and import guard
-- Unity NuGet plugin policy checker for forbidden TFMs and shadowed
-  `netstandard2.0` plugin metas
-- Godot `.tscn` and `.tres` files generated as files, not C# UI builders
-- compose files using `Server/App/Server.App.csproj`, not `Server/Server/`
-- transactional rollback leaving no target directory after renderer failure
-- generated project scans containing no forbidden starter branding
-- client template scans containing no unreachable renderer entry points from
-  superseded starter products
-
-Useful source scans:
+Use these source scans to locate retired paths or recipes. Check hits
+against the surrounding code, including negative tests.
 
 ```powershell
 rg "RpcStarter|StarterTemplate|StarterPaths|AugmentProjectWithLakonaGame" src/Lakona.ProjectSystem tests/Lakona.ProjectSystem.Tests src/Lakona.Tool tests/Lakona.Tool.Tests
 rg "Server/Server/|Server\\\\Server\\\\|network-profile|realtime|single" src/Lakona.ProjectSystem tests/Lakona.ProjectSystem.Tests src/Lakona.Tool tests/Lakona.Tool.Tests
 ```
 
-`Server/Server.slnx` is a valid solution path. Nested-directory checks must
-target `Server/Server/`, not that filename.
+Match the nested directory `Server/Server/` precisely. The valid solution
+filename is `Server/Server.slnx`.
 
 Select affected ProjectSystem and Tool adapter checks according to
 [Validation Scope And Completion](../contributing/testing.md#validation-scope-and-completion).

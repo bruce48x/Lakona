@@ -1,21 +1,18 @@
 # Package Version Graph Guard
 
-## Purpose
+A published NuGet `PackageId` and `Version` pair is immutable. If a
+consumer still names an old dependency, rerunning publication with
+`--skip-duplicate` leaves that metadata in place. The consumer needs a
+new version too.
 
-Lakona packages are published from a monorepo, but NuGet packages are immutable
-once a `PackageId` + `Version` pair exists. If a package dependency changes and
-the consuming package keeps the same version, a later publish with
-`--skip-duplicate` cannot repair the already-published consumer package. Users
-then restore stale dependency metadata even though the source tree looks
-correct.
+Lakona checks this locally in two steps. The **package graph** follows
+packed inputs to their direct and transitive consumers. The **ProjectSystem
+consumer check** covers the files and versions embedded in the generator
+that ships with Tool and Hub. ProjectSystem itself has no package version.
 
-This document defines a local, graph-based version guard. It detects when a
-package or generated-template dependency edge changed and requires every
-affected published package to receive a new version. It intentionally does not
-query nuget.org or compare against already-published remote packages.
-
-The diagrams explain graph direction and propagation. The definitions,
-algorithms, and maintenance rules following them remain the precise contract.
+For the commands to run before a commit, see [NuGet Publishing](../contributing/nuget-publishing.md).
+For a failure, start with the [examples](#expected-behavior) and follow
+the dependency path in the diagnostic.
 
 ## Reading Map
 
@@ -27,21 +24,18 @@ algorithms, and maintenance rules following them remain the precise contract.
 | How are required bumps propagated? | [Required Bump Algorithm](#required-bump-algorithm) |
 | Where does the guard run? | [Execution Model](#execution-model) |
 
-## Non-Goals
-
-- Detecting or repairing already-published bad packages.
-- Deciding semantic version numbers or major/minor/patch policy.
-- Replacing focused API or runtime compatibility tests.
-- Requiring every downstream application to upgrade all packages together.
-- Inferring external package compatibility from NuGet ranges.
+The guard works from local Git and project data. It cannot detect or
+repair bad packages already on nuget.org, select semantic version
+numbers, infer external compatibility from NuGet ranges, or replace
+API and runtime tests. Release checks place no coordinated upgrade
+requirement on downstream applications.
 
 ## Problem Model
 
 `dotnet pack` converts most `ProjectReference` edges between packable projects
 into package dependencies in the generated `.nuspec`.
 
-For example, one runtime-package change can require several new immutable
-artifacts even though only the first package's implementation changed:
+One implementation change can require several new immutable artifacts.
 
 ```mermaid
 flowchart LR
@@ -62,7 +56,7 @@ Lakona Hub must also receive new versions. `Lakona.ProjectSystem` itself has no
 package identity or independently published version.
 
 Some package assets come from internal, non-packable projects. Their owning
-package declares each such project with `PackageInputProject`; a source change
+package declares each such project with `PackageInputProject`. A source change
 under that project requires a new owner package version even though there is no
 NuGet dependency edge. `Lakona.Game.Server.Hotfix.Generators` uses this path
 because its compiler extension ships inside `Lakona.Game.Server`.
@@ -70,28 +64,17 @@ because its compiler extension ships inside `Lakona.Game.Server`.
 inside `Lakona.Rpc.Core`. Hotfix authoring types are compiled directly into
 `Lakona.Game.Server` and therefore do not form a separate artifact edge.
 
-The required behavior is not specific to Hotfix packages. It applies to every
-packable package dependency chain in `src/**`.
-
 ## Definitions
 
-- **Package node**: a `src/**.csproj` with a `PackageId` and a package version,
-  unless explicitly marked non-packable with `IsPackable=false`.
-- **Artifact dependency edge**: a dependency from package node `A` to package
-  node `B` that can appear in `A`'s generated package metadata.
-- **Version-source edge**: a dependency from package node `A` to package node
-  `B` where `A` embeds `B`'s package version into generated code, templates, or
-  other packed content.
-- **ProjectSystem consumer input**: source owned by the internal ProjectSystem
-  module, or a package project whose version it embeds; changes require new
-  Tool and Hub versions without turning ProjectSystem into a package node.
-- **Bundled project input**: a non-packable project named by a package node's
-  `PackageInputProject` item whose output is embedded in the owner's package.
-- **Changed package artifact**: a package node whose packed source/content or
-  package version changed between the selected Git base and head.
-- **Required bump**: a package node that must change its `<Version>` because
-  its own packed artifact changed or because an upstream dependency node
-  changed.
+| Term | Meaning |
+| --- | --- |
+| Package node | A packable project with a package ID and version. |
+| Artifact dependency edge | A consumer's dependency on a package that can appear in its generated metadata. |
+| Version-source edge | A consumer embeds another package's version in generated code, templates, or other packed content. |
+| Bundled project input | A non-packable project identified by an owner's `PackageInputProject`. |
+| ProjectSystem consumer input | A file used to build or populate the generator shipped by Tool and Hub. |
+| Changed package artifact | A package whose packed inputs or version changed across the comparison. |
+| Required bump | A package that needs a new `<Version>` because its own artifact or a dependency changed. |
 
 ## Graph Construction
 
@@ -114,35 +97,23 @@ flowchart LR
 
 ### Package Nodes
 
-Scan `src/**/*.csproj`. A project is a package node when all are true:
-
-- It has `PackageId`.
-- It has `Version`.
-- `IsPackable` is not `false`.
-
-`PackAsTool=true` projects are normal package nodes.
+Scan `src/**/*.csproj`. A node needs nonempty `PackageId` and `Version`
+values. Exclude projects with `IsPackable=false`. Projects with
+`PackAsTool=true` follow the same rule.
 
 ### Artifact Dependency Edges
 
-For each package node, parse `ProjectReference` items. If the referenced project
-is also a package node, add an artifact dependency edge unless the reference is
-explicitly configured as a non-package implementation detail.
-
-Suppression rule:
-
-- Ignore a `ProjectReference` only when it has both
-  `ReferenceOutputAssembly="false"` and `PrivateAssets="all"`.
-
-This rule is intentionally conservative. If a non-packaging reference does not
-match it, add an explicit metadata marker instead of special-casing package
-names.
+For a `ProjectReference` between two package nodes, suppress the edge
+only when both `ReferenceOutputAssembly="false"` and `PrivateAssets="all"`
+are present. Either attribute alone retains the edge. This conservative
+rule applies to every package chain in `src/**`. Model structural
+exceptions with explicit metadata and keep package names out of the rule.
 
 ### Bundled Project Inputs
 
-For each `PackageInputProject`, treat the referenced project file and every
-source file under its directory as packed inputs of the declaring package.
-This is an ownership marker, not a NuGet dependency edge, so the internal
-project does not become a package node or appear in a generated `.nuspec`.
+Each `PackageInputProject` makes the referenced project file and its
+directory tree packed inputs of the owner. The internal project stays
+outside the graph and the generated `.nuspec`.
 
 ### Version-Source Edges and ProjectSystem Consumer Inputs
 
@@ -151,14 +122,20 @@ nodes, the graph discovers these edges by parsing `XmlPeek` tasks whose `Query`
 is `/Project/PropertyGroup/Version/text()` and whose `XmlInputPath` resolves to
 another package node.
 
-`Lakona.ProjectSystem` uses the same structural `XmlPeek` pattern to write
-`GeneratedProjectPackageVersions.g.cs`, but it is an internal non-packable
-module rather than a package node. The separate ProjectSystem consumer guard
-treats its source tree and every referenced runtime package project as release
-inputs of both `Lakona.Tool` and Lakona Hub.
+`Lakona.ProjectSystem` uses the same pattern to write
+`GeneratedProjectPackageVersions.g.cs`. A separate check compares the
+changed paths with the [ProjectSystem inputs](../../scripts/Lakona.VersionGuard/ProjectSystemConsumers/ProjectSystemReleaseInputs.cs)
+shared by Tool and Hub. A match requires new versions of both consumers.
 
-Both rules are intentionally structural; neither uses a package-name allowlist.
-Do not attempt general MSBuild property dataflow analysis.
+- Files under `src/Lakona.ProjectSystem/` except Markdown
+- The complete public [Skill Pack](agent-skills.md) under `skills/**`
+- Repository-level .NET build inputs
+- Project files read by ProjectSystem's version-query `XmlPeek` tasks.
+  A change to the referenced project file counts even if the version
+  text itself stays the same.
+
+Both rules use the XML structure. Avoid package-name allowlists and
+general MSBuild property dataflow analysis.
 
 ## Change Detection
 
@@ -181,16 +158,21 @@ A comparison of two explicit commits reads paths, versions and ProjectSystem
 inputs from those commits. Development checks can also include tracked
 and untracked, non-ignored working tree inputs.
 
-In development, each package and Hub use the first-parent commit that
-introduced their current version. A project edit that keeps its version
-does not reset the boundary. A new project starts at its first commit.
-A merge uses the result seen by the target branch. Local selection needs
-neither release tags nor access to NuGet.
+### Development Comparison
 
-The candidate is `HEAD` in a clean checkout and the working tree when there
-are tracked or untracked edits. An explicit pair of revisions selects a
-single comparison for every project. The commit hook always compares the
-index to its pinned `HEAD`.
+In development, each package and Hub have their own **version boundary**.
+The [history reader](../../scripts/Lakona.VersionGuard/PackageVersions/ProjectVersionHistory.cs)
+follows the first-parent history of `HEAD` to find the commit that
+introduced the project's current committed version. Editing the project
+without changing `<Version>` leaves the boundary intact. A new project's
+history begins with its first commit. At a merge, the comparison uses the
+result seen on the target branch. Local checks need neither release tags
+nor access to NuGet.
+
+The default candidate is `HEAD` in a clean checkout and the working tree
+when tracked or untracked files change. A staged check uses the pinned
+`HEAD` as its base. An [explicit comparison](#local-base-resolution)
+also uses one base for all projects.
 
 ```mermaid
 flowchart TD
@@ -203,52 +185,69 @@ flowchart TD
     E --> V["Report each target only in its own range"]
 ```
 
-A testing package released as `1.0.1` needs another bump if its packed
-README changes later. An unrelated Tool bump cannot hide the change.
-A subsequent bump to `1.0.2` covers the README change. A retry from the
-same tree needs no further bump. The staged check still requires
-affected changes and their bumps together.
+For example, suppose an independent package ships as `1.0.1`. A later edit
+to its packed README requires a new version. An unrelated Tool version
+change cannot hide the edit. Moving the package to `1.0.2` covers that
+README change. Retrying the same tree requires no further bump. The staged
+check still requires the changed inputs and the version bump together.
 
-For each package node:
+For the [upgrade policy](../contributing/nuget-publishing.md#upgrade-and-retry-policy),
+a local version edit must advance from the committed version. If the
+version in the candidate matches `HEAD`, the development check also
+verifies that the most recent committed bump went forward.
 
-1. Read current and base `<Version>`.
-2. Detect whether any file that can affect the packed artifact changed.
-3. Mark `versionChanged` when the `<Version>` value differs.
-4. Mark `artifactChanged` when packed inputs changed or `versionChanged` is
-   true.
+### Packed Inputs
 
-Packed input detection is conservative:
+A package can change through its project directory, a linked file, a
+bundled project, or shared build configuration. Check the candidate
+project's `Compile Include`, `None Include`, `Content Include`, and
+`EmbeddedResource Include` paths and the directories named by
+`PackageInputProject`. The reader resolves paths structurally. It does
+not run MSBuild to expand arbitrary item expressions.
 
-- Include files under the package project directory.
-- Include files linked into the project with `Compile Include`, `None Include`,
-  `EmbeddedResource Include`, or equivalent packable item metadata.
-- Include project directories declared through `PackageInputProject`.
-- Include repository-level build inputs that can affect all package outputs:
-  `Directory.Build.props`, `Directory.Build.targets`, `global.json`, and shared
-  imported `.props` or `.targets` files under repository-owned build paths.
-- Exclude `bin/**`, `obj/**`, editor caches, and generated build outputs.
-- Exclude test projects and docs outside the package directory unless the
-  package explicitly packs them.
+Repository-wide inputs include `Directory.Build.props`,
+`Directory.Build.targets`, `global.json`, and `.props` or `.targets`
+under `build/`. Keep `bin/**`, `obj/**`, editor caches, and generated
+output ignored. Tests and docs outside a package directory only affect
+that package when declared as inputs. Changes anywhere under the
+package directory count conservatively.
 
 ## Required Bump Algorithm
 
-The algorithm computes required version bumps from changed package artifacts and
-the reverse dependency graph.
+Build the graph from the candidate projects. The guard compares version
+values by project path and treats a new package as having a new version.
+In development, committed version values come from `HEAD`. The changed
+input paths for each target go back to its own version boundary. For
+staged and explicit comparisons, both come from the selected range.
+
+1. Mark a package `versionChanged` if its version differs from the base.
+   A package with a version change or a direct packed-input change has
+   `artifactChanged` and enters the required set.
+2. Start the work queue with packages whose **direct inputs** changed.
+   An edit to `<Version>` in the package's own project file normally
+   qualifies because that file is in the package directory.
+3. Walk the reverse edges to all consumers. For `C -> A -> B`, a change
+   to `B` requires a new `A` and a new `C` so the published dependency
+   chain points to the updated artifacts.
+4. Evaluate the full graph for each range, then report missing bumps
+   only for targets in that range. A dependency that already advanced
+   can still require a new version of a consumer released earlier.
+5. Check Tool and Hub against the shared ProjectSystem inputs over each
+   consumer's own range. Hub also has
+   [application-specific release inputs](lakona-hub.md#version-and-publication).
 
 ```mermaid
 flowchart TD
-    C["Add changed artifacts to the required set"] --> I["Schedule each package with changed<br/>packed inputs in this comparison"]
-    I --> W{"Work queue empty?"}
-    W -- "No" --> P["Pop one changed or affected package"]
-    P --> R["Enumerate reverse-edge consumers"]
-    R --> M{"Another consumer?"}
-    M -- "No" --> W
-    M -- "Yes" --> U{"Consumer already scheduled?"}
-    U -- "No" --> A["Record first reason if missing<br/>and schedule the consumer"]
-    U -- "Yes" --> M
-    A --> M
-    W -- "Yes" --> V["Compare required targets with versionChanged"]
-    V --> F["Report every required package<br/>whose version did not change"]
+    D["Changed paths and candidate projects"] --> P["Find changed package artifacts"]
+    P --> R["Require a new version for each"]
+    R --> Q["Schedule packages with changed direct inputs"]
+    Q --> W["Follow reverse edges and schedule each consumer once"]
+    W --> M["Find required packages with unchanged versions"]
+    D --> S["Check shared ProjectSystem inputs for Tool and Hub"]
+    D --> H["Check Hub application inputs"]
+    M --> F["Report each target in its own range"]
+    S --> F
+    H --> F
 ```
 
 The required set records each package's first reason. A separate set tracks
@@ -262,71 +261,34 @@ A reachable cycle terminates under the same rule. A missing bump on a cycle
 includes the return path in its diagnostic. A cycle alone adds no bump or
 separate guard failure.
 
-The transitive walk is required. If `B` changes, `A -> B` must bump. Once `A`
-bumps, `C -> A` must also bump so `C`'s `.nuspec` points at the new `A`
-version.
-
-`Lakona.Tool` and Hub also evaluate the same ProjectSystem inputs,
-including files in `skills/`. Adding, modifying, moving or deleting a
-public skill requires new versions of both consumers. Repository-only
+Adding, modifying, moving or deleting a public skill under `skills/`
+requires new versions of both Tool and Hub. Repository-only
 skills in `.agents/skills/` do not ship. Packages outside the consumer
 graph can advance independently.
 
-The guard reports all failures in one run. A failure message shows:
-
-- the package that must bump,
-- the changed dependency path that forced the bump,
-- the current version,
-- the file or dependency edge that changed.
-
-Example shape:
+The package diagnostic names the package, its current version, the
+reason, and the base commit. A transitive failure shows a path back to
+the changed dependency. Tool and Hub input failures list the relevant
+changed paths.
 
 ```txt
-Lakona.Game.Server must bump because:
-  Lakona.Game.Server changed its packed inputs.
-Current Lakona.Game.Server version is unchanged at <current>.
+Lakona.Game.Server <current>: Lakona.Game.Server changed its packed inputs. (base <commit>)
 ```
 
 ## Expected Behavior
 
-### Runtime Package Change
+| Change | Required version changes |
+| --- | --- |
+| `Lakona.Rpc.Core` source | Bump Core and all direct and transitive package consumers. |
+| `Lakona.Game.Server.Hotfix.Generators` | Its `PackageInputProject` owner is `Lakona.Game.Server`. Hotfix authoring types compiled directly into that server package also count as its own inputs. |
+| `Lakona.Rpc.Analyzers` | Its owner `Lakona.Rpc.Core` changes. Follow the graph through RPC consumers and `Lakona.Game.Server`. |
+| A runtime version embedded in generated projects | The changed runtime project file requires new `Lakona.Tool` and Hub versions. ProjectSystem stays versionless. |
+| Public Skill or ProjectSystem build input | Bump Tool and Hub even when neither adapter implementation changed. |
+| Isolated `src/Lakona.Tool` implementation | Only Tool needs a bump if no other dependency or packed input changed. |
 
-If `Lakona.Rpc.Core` source changes and its version changes, every packable
-package that directly or transitively depends on `Lakona.Rpc.Core` through
-artifact dependency edges must also change version.
-
-### Bundled Hotfix Asset Change
-
-If the internal Hotfix abstractions or generator project changes, its
-`PackageInputProject` owner must publish a new version:
-
-```txt
-Lakona.Game.Server
-```
-
-The ProjectSystem consumer guard then observes the generated
-`Lakona.Game.Server` version input and requires new `Lakona.Tool` and Lakona Hub
-versions, without assigning ProjectSystem a package version.
-
-### Bundled RPC Analyzer Change
-
-If the internal `Lakona.Rpc.Analyzers` project changes, its
-`PackageInputProject` owner `Lakona.Rpc.Core` must publish a new version. The
-normal package graph carries that change through every RPC runtime consumer and
-`Lakona.Game.Server`; the ProjectSystem consumer guard carries the generated
-version change into Tool and Hub without an analyzer-specific rule.
-
-### Tool Template Version Change
-
-If a runtime package version changes and `Lakona.ProjectSystem` embeds that
-version into generated starter projects, `Lakona.Tool` and Lakona Hub must
-change version even if neither adapter implementation changed. ProjectSystem
-remains versionless and non-packable.
-
-### Isolated Tool Code Change
-
-If only `src/Lakona.Tool` implementation changes, only `Lakona.Tool` is
-required to bump unless other graph edges or packed inputs changed.
+For the bundled generator and analyzer cases, follow each owner through
+the package graph. When the resulting version edits touch projects read
+by ProjectSystem, the shared input check also requires Tool and Hub.
 
 ## Execution Model
 
@@ -349,7 +311,7 @@ flowchart LR
 
 ### Local Commit Enforcement
 
-Each clone should configure the tracked hooks with:
+Configure the tracked hooks once per clone.
 
 ```powershell
 pwsh -NoProfile -File scripts/git/install-hooks.ps1
@@ -386,24 +348,22 @@ when another test build exists. The wrappers return 0 for success or a
 documented skip, 1 for missing bumps, 2 for a tool failure and 3 when
 the comparison inputs cannot be determined.
 
-The guard must be fast enough to run on every development finish pass:
+Keep the prepared check fast enough for every development pass.
 
 - It must not restore, build, pack, or query NuGet.
-- It reads only project files, relevant repository metadata, and `git
-  ls-files`, `git log`, `git ls-tree`, `git diff` and `git cat-file` output.
+- It reads project files and local Git metadata using `git ls-files`,
+  `git log`, `git ls-tree`, `git diff`, `git diff-tree`, and `git cat-file`.
 - Projects sharing a version commit share a change list and graph check.
   Staged checks skip the history walk entirely.
 - For the current repository size, the target runtime is under one second after
   the guard is loaded.
 
-The guard must be precise enough that maintainers do not learn to ignore it:
+A failure must give maintainers enough evidence to act.
 
 - It must report all missing version bumps in one failure.
 - It must show the dependency path that forced each bump.
-- It must fail when the comparison base cannot be resolved instead of
-  silently skipping.
-- It must use explicit suppressions for known structural exceptions rather
-  than package-name special cases.
+- It must fail when the comparison base cannot be resolved.
+- It must use explicit suppressions for known structural exceptions.
 
 ## Local Base Resolution
 
@@ -427,9 +387,8 @@ The repository tests and manual NuGet wrapper support paired
 `LAKONA_VERSION_GUARD_BASE` and `LAKONA_VERSION_GUARD_HEAD` overrides.
 The Hub repository test uses `LAKONA_HUB_VERSION_GUARD_BASE` and
 `LAKONA_HUB_VERSION_GUARD_HEAD`. An incomplete pair fails. Without
-overrides, development checks use the anchor selection described in
-[Change Detection](#change-detection). The Hub checks use the Hub project
-and its own release inputs for that selection.
+overrides, development checks use the
+[per-project version boundaries](#development-comparison).
 
 ## CI Enforcement
 
