@@ -30,6 +30,12 @@ its scene after the first paint; each guide loads only its own diagram when it
 approaches the viewport. Reduced-motion and WebGL-failure modes retain the
 static diagrams and working text controls.
 
+Run `npm test` in this directory to check controls during lazy imports and
+animation interruptions. The tests use Node 22 and control completion order.
+For browser verification, start a reload and enable reduced motion while it
+is running. Both reload buttons should become usable again. On a guide page,
+switch stages while its diagram loads and compare the text and diagram.
+
 ## Build
 
 ```bash

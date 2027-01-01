@@ -81,6 +81,7 @@ if (experience) {
   const progressBar = experience.querySelector("[data-runtime-progress]");
   let controller;
   let loading = false;
+  let failed = false;
   let reloading = false;
 
   const setReloadStatus = (message) => {
@@ -95,18 +96,28 @@ if (experience) {
     experience.classList.add("is-reloading");
     setReloadStatus("Replacing behavior · state remains online");
 
-    if (controller) {
-      await controller.reload();
-    } else {
-      await new Promise((resolve) =>
-        window.setTimeout(resolve, reducedMotion.matches ? 180 : 1100),
-      );
+    const scene = controller;
+    try {
+      let completed = true;
+      if (scene) {
+        completed = await scene.reload();
+      } else {
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, reducedMotion.matches ? 180 : 1100),
+        );
+      }
+      setReloadStatus(completed ? "Behavior online · state preserved" : "Demo interrupted · try again");
+    } catch {
+      setReloadStatus("Demo unavailable · try again");
+      if (scene && scene === controller) {
+        failed = true;
+        showFallback();
+      }
+    } finally {
+      experience.classList.remove("is-reloading");
+      for (const button of reloadButtons) button.disabled = false;
+      reloading = false;
     }
-
-    experience.classList.remove("is-reloading");
-    setReloadStatus("Behavior online · state preserved");
-    for (const button of reloadButtons) button.disabled = false;
-    reloading = false;
   };
 
   for (const button of reloadButtons) {
@@ -114,17 +125,22 @@ if (experience) {
   }
 
   const showFallback = () => {
-    experience.classList.remove("is-webgl-ready");
+    const scene = controller;
+    controller = undefined;
+    delete experience.dataset.sceneReady;
+    experience.classList.remove("is-webgl-ready", "is-scene-loading");
     experience.classList.add("is-static-scene");
+    scene?.destroy();
   };
 
   const loadScene = async () => {
-    if (loading || controller || reducedMotion.matches || !canvas || !story) return;
+    if (loading || controller || failed || reducedMotion.matches || !canvas || !story) return;
     loading = true;
     experience.classList.add("is-scene-loading");
 
     try {
       const { createRuntimeScene } = await import("./home-scene.js");
+      if (failed || reducedMotion.matches || !canvas.isConnected || !story.isConnected) return;
       controller = createRuntimeScene({
         canvas,
         story,
@@ -141,6 +157,7 @@ if (experience) {
       experience.classList.remove("is-static-scene");
       experience.dataset.sceneReady = "true";
     } catch (error) {
+      failed = true;
       console.warn("Lakona 3D scene unavailable; using the static composition.", error);
       showFallback();
     } finally {
@@ -159,20 +176,14 @@ if (experience) {
 
   reducedMotion.addEventListener("change", (event) => {
     if (event.matches) {
-      controller?.destroy();
-      controller = undefined;
-      delete experience.dataset.sceneReady;
       showFallback();
-    } else {
-      experience.classList.remove("is-static-scene");
+    } else if (!failed) {
       loadScene();
     }
   });
 
   canvas?.addEventListener("runtime-context-lost", () => {
-    controller?.destroy();
-    controller = undefined;
-    delete experience.dataset.sceneReady;
+    failed = true;
     showFallback();
   });
 }
@@ -236,6 +247,7 @@ for (const guide of document.querySelectorAll("[data-guide-experience]")) {
     guide.dataset.loadState = "loading";
     try {
       const { createGuideScene } = await import("./guide-scene.js");
+      if (failed || reducedMotion.matches || !canvas.isConnected) return;
       controller = createGuideScene({ canvas, type, initialStage: stage });
       guide.classList.add("is-webgl-ready");
       guide.classList.remove("is-static-scene");
@@ -279,22 +291,26 @@ for (const guide of document.querySelectorAll("[data-guide-experience]")) {
     guide.setAttribute("aria-busy", "true");
     status.textContent = pending.status;
     button.textContent = pending.action;
-    const nextStage = type === "assembly" ? 1 : (stage + 1) % states.length;
+    // A scene that arrives during the static transition must start at the
+    // same target as the text, even before the button is enabled again.
+    stage = type === "assembly" ? 1 : (stage + 1) % states.length;
+    const scene = controller;
 
     try {
-      if (controller) {
-        updateStage(await controller.activate(nextStage));
+      if (scene) {
+        await scene.activate(stage);
       } else {
         await new Promise((resolve) => window.setTimeout(resolve, reducedMotion.matches ? 120 : 420));
-        updateStage(nextStage);
       }
     } catch {
-      controller?.destroy();
-      controller = undefined;
-      failed = true;
-      showFallback();
-      updateStage(nextStage);
+      if (scene && scene === controller) {
+        controller = undefined;
+        failed = true;
+        showFallback();
+        scene.destroy();
+      }
     } finally {
+      updateStage(stage);
       guide.removeAttribute("aria-busy");
       button.disabled = false;
       busy = false;
@@ -310,8 +326,7 @@ for (const guide of document.querySelectorAll("[data-guide-experience]")) {
       controller?.destroy();
       controller = undefined;
       showFallback();
-    } else {
-      guide.classList.remove("is-static-scene");
+    } else if (!failed) {
       observeScene();
     }
   });

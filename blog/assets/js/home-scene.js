@@ -179,13 +179,16 @@ export function createRuntimeScene({ canvas, story, onStageChange, onProgress })
 
   return {
     reload() {
+      if (destroyed) return Promise.resolve(false);
       reloadTimeline?.kill();
       return new Promise((resolve) => {
+        const finish = (completed) => {
+          reloadState.amount = 0;
+          resolve(completed);
+        };
         reloadTimeline = gsap.timeline({
-          onComplete: () => {
-            reloadState.amount = 0;
-            resolve();
-          },
+          onComplete: () => finish(true),
+          onInterrupt: () => finish(false),
         });
         reloadTimeline
           .to(reloadState, { amount: 1, duration: 0.55, ease: "power2.inOut" })
@@ -195,8 +198,8 @@ export function createRuntimeScene({ canvas, story, onStageChange, onProgress })
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      renderer.setAnimationLoop(null);
       reloadTimeline?.kill();
+      renderer.setAnimationLoop(null);
       timeline.scrollTrigger?.kill();
       timeline.kill();
       intersectionObserver.disconnect();

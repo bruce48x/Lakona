@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node --test tests/site.test.mjs",
     "dev": "node scripts/dev.mjs",
     "build:js": "node scripts/build-js.mjs",
     "build": "npm run build:js && hugo --minify"

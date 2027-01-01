@@ -51,6 +51,10 @@ jobs:
       - name: Check docs consistency
         run: pwsh -NoProfile -File scripts/rpc/check-docs-consistency.ps1
 
+      - name: Test page interactions
+        working-directory: blog
+        run: npm test
+
       - name: Build Hugo site
         working-directory: blog
         run: |
