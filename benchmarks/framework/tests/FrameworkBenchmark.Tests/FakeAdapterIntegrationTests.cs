@@ -39,6 +39,19 @@ public sealed class FakeAdapterIntegrationTests
     }
 
     [Fact]
+    public async Task ManifestCannotSubstituteForMissingDriverFacts()
+    {
+        using var fixture = new TemporaryFixture();
+        var options = new CoordinatorOptions(fixture.WriteSuite(),
+            [fixture.WriteManifest("normal", "missing-metadata")], fixture.OutputRoot);
+        var summary = await new BenchmarkCoordinator().RunAsync(options, TestContext.Current.CancellationToken);
+        var item = Assert.Single(summary.Cases);
+        Assert.False(item.IsValid);
+        Assert.Contains(item.Errors, error => error.Contains("metadata", StringComparison.Ordinal));
+        Assert.Contains("adapterRevision", item.Result.Metadata.Keys);
+    }
+
+    [Fact]
     public async Task RunAsync_FakeAdapterProducesValidatedBundle()
     {
         using var fixture = new TemporaryFixture();

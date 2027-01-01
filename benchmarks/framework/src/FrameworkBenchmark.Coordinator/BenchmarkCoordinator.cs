@@ -271,13 +271,13 @@ public sealed class BenchmarkCoordinator
             }
 
             var driverResult = BenchmarkJson.Read<CaseResult>(resultFile);
+            var validated = CaseResultValidator.Validate(benchmarkCase, driverResult);
             var result = driverResult with
             {
-                Metadata = MergeAdapterMetadata(manifest, driverResult.Metadata)
+                Metadata = MergeAdapterMetadata(manifest, driverResult.Metadata ?? new Dictionary<string, string>())
             };
-            var validated = CaseResultValidator.Validate(benchmarkCase, result);
             BenchmarkJson.Write(Path.Combine(runDirectory, "histograms", $"{safeCaseId}.json"), result.Histogram);
-            return validated;
+            return validated with { Result = result };
         }
         catch (Exception error)
         {

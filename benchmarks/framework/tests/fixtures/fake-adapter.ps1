@@ -90,7 +90,7 @@ $result = [ordered]@{
     caseId = $case.caseId
     framework = $case.framework
     workload = $case.workload
-    achievedRequestsPerSecond = 4000.0
+    achievedRequestsPerSecond = $completed * 1000.0 / $case.timing.measurementMilliseconds
     outcomes = [ordered]@{
         started = $completed
         completed = $completed
@@ -124,6 +124,7 @@ $result = [ordered]@{
 if ($behavior -eq "corrupt-result") {
     $result.caseId = "wrong-case"
 }
+if ($behavior -eq "missing-metadata") { $result.metadata = @{} }
 
 $resultDirectory = Split-Path -Parent $ResultFile
 New-Item -ItemType Directory -Force -Path $resultDirectory | Out-Null

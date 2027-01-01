@@ -6,6 +6,40 @@ namespace FrameworkBenchmark.Tests;
 
 public sealed class CaseResultValidatorTests
 {
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(4, 999999, false)]
+    [InlineData(1, 1000.0 / 3, true)]
+    public void ThroughputRequiresActualSuccessesAndAgreesWithPlannedDuration(int count, double rate, bool valid)
+    {
+        var original = SuiteExpander.Expand(SuiteExpanderTests.CreateSuite()).Single();
+        var benchmarkCase = original with { Timing = original.Timing with { MeasurementMilliseconds = 3 } };
+        var sample = CreateResult(benchmarkCase);
+        var result = sample with
+        {
+            Outcomes = new CaseOutcomeCounts(count, count, count, 0, 0, 0, 0, 0, 0, 0),
+            AchievedRequestsPerSecond = rate,
+            Histogram = sample.Histogram with
+            {
+                TotalCount = count, Maximum = count == 0 ? 0 : 100,
+                Buckets = count == 0 ? [] : [new HistogramBucket(100, count)]
+            }
+        };
+        Assert.Equal(valid, CaseResultValidator.Validate(benchmarkCase, result).IsValid);
+    }
+
+    [Fact]
+    public void MetadataRequiresNonblankKeysAndDriverFacts()
+    {
+        var benchmarkCase = SuiteExpander.Expand(SuiteExpanderTests.CreateSuite()).Single();
+        var result = CreateResult(benchmarkCase);
+        foreach (var field in new[] { "runtime", "transport", "serializer", " " })
+        {
+            var metadata = new Dictionary<string, string>(result.Metadata) { [field] = " " };
+            Assert.False(CaseResultValidator.Validate(benchmarkCase, result with { Metadata = metadata }).IsValid);
+        }
+    }
+
     [Fact]
     public void Validate_AcceptsCompleteCorrectResult()
     {
@@ -44,6 +78,6 @@ public sealed class CaseResultValidatorTests
             4000,
             new CaseOutcomeCounts(4, 4, 4, 0, 0, 0, 0, 0, 0, 0),
             new LatencyHistogram("microseconds", 1, 60000000, 3, 4, 100, [new HistogramBucket(100, 4)]),
-            new Dictionary<string, string> { ["runtime"] = "fixture" });
+            new Dictionary<string, string> { ["runtime"] = "fixture", ["transport"] = "fixture", ["serializer"] = "json" });
     }
 }

@@ -19,6 +19,11 @@ public static class CaseResultValidator
         {
             errors.Add("achievedRequestsPerSecond must be finite and non-negative");
         }
+        var expectedRate = result.Outcomes.Succeeded * 1000d / benchmarkCase.Timing.MeasurementMilliseconds;
+        if (result.Outcomes.Succeeded <= 0)
+            errors.Add("at least one successful request is required for comparison");
+        if (Math.Abs(expectedRate - result.AchievedRequestsPerSecond) > Math.Abs(expectedRate) * 1e-9)
+            errors.Add("achievedRequestsPerSecond disagrees with succeeded and measurementMilliseconds");
 
         var outcomeValues = new[]
         {
@@ -61,9 +66,11 @@ public static class CaseResultValidator
         }
 
         ValidateHistogram(benchmarkCase, result, errors);
-        if (result.Metadata.Count == 0)
+        if (result.Metadata is null || result.Metadata.Any(pair =>
+                string.IsNullOrWhiteSpace(pair.Key) || string.IsNullOrWhiteSpace(pair.Value)) ||
+            !new[] { "runtime", "transport", "serializer" }.All(result.Metadata.ContainsKey))
         {
-            errors.Add("adapter metadata is required");
+            errors.Add("driver metadata requires runtime, transport, serializer and nonblank keys and values");
         }
 
         return new ValidatedCaseResult(benchmarkCase, result, errors.Count == 0, errors);
