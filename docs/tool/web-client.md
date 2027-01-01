@@ -58,6 +58,8 @@ A compatible listener is required to connect.
 ## Regenerate the Web SDK
 
 From the project root, regenerate all Web clients or choose one by folder name.
+New Web projects put this step in the root README. Adding a Web client puts
+the targeted command in that client's README and leaves your root guide intact.
 
 ```sh
 lakona-tool client generate

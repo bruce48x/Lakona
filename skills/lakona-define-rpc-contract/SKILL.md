@@ -58,4 +58,12 @@ test/build commands that cover their dependency graph and configuration:
 4. Run focused tests for ID stability, serialization, generated client shape, or RPC behavior when the repository provides them.
 5. Inspect diagnostics for duplicate IDs, invalid method shape, serializer ordering, unsupported target APIs, and generator failures.
 
+For each Web client (a page importing `lakona.js`), run
+`lakona-tool client generate --name <folder>` from the project root after
+changing Shared. A clean checkout omits the generated module and declaration
+file. Check imports, callback names and `lakona.d.ts` against the page, then
+exercise the changed operation with the Web JSON endpoint. Preserve 64-bit
+integer values as decimal strings. A server build alone does not update
+the browser SDK.
+
 Report the IDs and contract files changed, compatibility assumptions, commands run, and any behavior that still requires a decision. A successful build proves structural compatibility, not that an untested API has correct product semantics.

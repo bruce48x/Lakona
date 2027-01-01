@@ -1,5 +1,6 @@
 using Lakona.ProjectSystem.Generation.Domain;
 using Lakona.ProjectSystem.Generation.Planning;
+using Lakona.ProjectSystem.Generation.Rendering.Client;
 using Lakona.ProjectSystem.Generation.Rendering.Docs;
 using Xunit;
 
@@ -7,6 +8,49 @@ namespace Lakona.ProjectSystem.Tests.Rendering;
 
 public sealed class GeneratedProjectGuideRendererTests
 {
+    [Fact]
+    public void Web_restore_precedes_startup_and_names_the_ignored_assets()
+    {
+        var spec = Spec(ClientEngine.Web, TransportKind.WebSocket, SerializerKind.Json, DeploymentProfile.None);
+        var builder = new GenerationPlanBuilder("Root");
+        new GeneratedProjectGuideRenderer().AddFiles(spec, builder);
+        var readme = Assert.Single(builder.Build().Files, f => f.RelativePath == "README.md").Content;
+        var restore = readme.IndexOf("lakona-tool client generate", StringComparison.Ordinal);
+        Assert.True(restore >= 0 && restore < readme.IndexOf("lakona-tool run", StringComparison.Ordinal));
+        Assert.Contains("lakona.js", readme[..restore]);
+        Assert.Contains("lakona.d.ts", readme[..restore]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Additional_Web_restore_guide_targets_its_own_directory(bool arena)
+    {
+        var spec = Spec(ClientEngine.Web, TransportKind.WebSocket, SerializerKind.Json, DeploymentProfile.None);
+        var builder = new GenerationPlanBuilder("Root");
+        var endpoint = new ClientEndpoint(LakonaTransport.WebSocket, LakonaSerializer.Json, "localhost", 20123, "/game", true);
+        AdditionalClientRenderer.Render(spec, builder, endpoint, arena);
+        var files = builder.Build().Files;
+        var readme = Assert.Single(files, f => f.RelativePath == "Client/README.md").Content;
+        Assert.Contains("lakona-tool client generate --name MyGame", readme);
+        Assert.Contains("lakona.js", readme);
+        Assert.Contains("lakona.d.ts", readme);
+        Assert.DoesNotContain(files, f => f.RelativePath == "README.md");
+    }
+
+    [Fact]
+    public void Console_hot_reload_explains_the_limits_of_the_one_shot_smoke_test()
+    {
+        var spec = Spec(ClientEngine.Console, TransportKind.Kcp, SerializerKind.MemoryPack, DeploymentProfile.None);
+        var builder = new GenerationPlanBuilder("Root");
+        new GeneratedProjectGuideRenderer().AddFiles(spec, builder);
+        var readme = Assert.Single(builder.Build().Files, f => f.RelativePath == "README.md").Content;
+        Assert.Contains("Smoke succeeded", readme);
+        Assert.Contains("does not measure movement speed", readme);
+        Assert.DoesNotContain("move again", readme);
+        Assert.DoesNotContain("client generate", readme);
+    }
+
     [Fact]
     public void AddFiles_EmitsRootGuideFiles()
     {

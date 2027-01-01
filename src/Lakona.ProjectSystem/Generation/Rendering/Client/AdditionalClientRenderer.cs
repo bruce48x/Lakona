@@ -2,6 +2,7 @@ using System.Text.Json;
 using Lakona.ProjectSystem.Generation.Domain;
 using Lakona.ProjectSystem.Generation.Planning;
 using Lakona.ProjectSystem.Generation.Rendering.Common;
+using Lakona.ProjectSystem.Generation.Rendering.Docs;
 
 namespace Lakona.ProjectSystem.Generation.Rendering.Client;
 
@@ -16,6 +17,18 @@ internal static class AdditionalClientRenderer
         if (engine == ClientEngine.Web) ignore += "\n/lakona.js\n/lakona.d.ts\n";
         builder.AddFile("Client/.gitignore", ignore);
         builder.AddFile("Client/.gitattributes", GitRenderer.RenderGitAttributes(engine).Replace("/Client/", "/"));
+        if (engine == ClientEngine.Web)
+        {
+            builder.AddFile("Client/README.md", $$"""
+                # {{spec.Name}} Web client
+
+                {{GeneratedProjectGuideRenderer.WebRestoreInstructions(spec.Name)}}
+
+                Serve this directory over HTTP and connect to a running WebSocket
+                endpoint using the Web JSON profile. Keep your changes outside
+                the generated SDK files.
+                """);
+        }
 
         if (arena)
         {

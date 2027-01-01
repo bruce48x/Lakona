@@ -24,13 +24,13 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
 
         {{MembershipSetup(spec.MembershipProvider)}}
 
-        From this directory, run the following command and leave the terminal open.
+        {{(spec.ClientEngine == ClientEngine.Web ? WebRestoreInstructions() + "\n\n" : "")}}From this directory, run the following command and leave the terminal open.
 
         ```powershell
         lakona-tool run
         ```
 
-        The equivalent SDK commands build the full solution once and start the host.
+        To build and start just the server with the .NET SDK, use these commands.
 
         ```powershell
         dotnet build "Server/Server.slnx"
@@ -62,7 +62,10 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
         ```
 
         `Lakona:Hotfix:DebugWatcher=On` watches `reload.signal`. Check the server
-        log for activation and move again. A normal build prepares the next startup without signaling the running host. Restore `5f` and rebuild to undo the change.
+        log for activation{{(spec.ClientEngine == ClientEngine.Console
+            ? ". The smoke command exits after printing `Smoke succeeded`. Run it again to verify that the updated server still accepts clients and publishes frames. This check does not measure movement speed."
+            : " and move again.")}}
+        A normal build prepares the next startup without signaling the running host. Restore `5f` and rebuild to undo the change.
         Changes to `Shared/` contracts or `Server/App/` state require a full rebuild
         and restart.
 
@@ -175,6 +178,19 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
             : "")}}
         """;
     }
+
+    internal static string WebRestoreInstructions(string? folder = null) => $$"""
+        A clean checkout omits the generated `lakona.js` and `lakona.d.ts`.
+        From the project root (the directory containing `Shared/`), run this
+        command before opening the page and after changing Shared contracts.
+
+        ```powershell
+        lakona-tool client generate{{(folder is null ? "" : " --name " + folder)}}
+        ```
+
+        Generation requires the .NET 10 SDK and package restore access.
+        Building the server alone does not regenerate these files.
+        """;
 
     private static string RenderGeneratedOptions(LakonaProjectSpec spec)
     {
@@ -297,7 +313,7 @@ internal sealed class GeneratedProjectGuideRenderer : IPlanContributor
             "The Game scene and theme are file-backed. Control custom drawing renders gameplay " +
             "without textures, and the project uses SDK-style package references.",
         ClientEngine.Web =>
-            "Edit Client/index.html, style.css and main.js and refresh the browser. Creating a Web client generates lakona.js and lakona.d.ts. After changing Shared, run `lakona-tool client generate` without starting the server, or restart with `lakona-tool run`. " +
+            "Edit Client/index.html, style.css and main.js and refresh the browser. Keep handwritten code outside the generated SDK files. " +
             "WebSocket uses the web-json-v1 profile with 64-bit integers represented as decimal strings. Deploy Client/ as static files and configure the WebSocket URL in main.js. No npm setup is needed.",
         ClientEngine.Console =>
             "The console client is intended for smoke/load flows and generates no game-engine assets.",
