@@ -361,10 +361,17 @@ namespace Lakona.Game.Client
             if (_disposal is not null || !_apiReady || !ReferenceEquals(_rpcClient, source))
                 return;
             _apiReady = false;
-            SetConnectionState(LakonaGameConnectionState.Reconnecting);
             _dispatcher.ClearCurrent(source);
-            _core.MarkReconnecting();
             var previousRecovery = _recoveryTask;
+            if (!_core.TryBeginRecovery(_options.HasTransportFactory, out var failure))
+            {
+                SetConnectionState(LakonaGameConnectionState.Disconnected);
+                var reason = failure is null ? ex : new InvalidOperationException(failure, ex);
+                _recoveryTask = _scheduler.RunAsync(() => RetireDisconnectedAsync(previousRecovery, source, reason));
+                return;
+            }
+
+            SetConnectionState(LakonaGameConnectionState.Reconnecting);
             var recovery = new RecoveryOperation(source,
                 _options.RecoveryScheduler.GetUtcNow() + _core.SessionResumeWindow, ex, _lifetime.Token);
             _recovery = recovery;
@@ -375,19 +382,34 @@ namespace Lakona.Game.Client
             _recoveryTask = _scheduler.RunAsync(() => RecoverConnectionAsync(previousRecovery, recovery, stopConnection));
         }
 
+        private async Task JoinPreviousRecoveryAsync(Task? previous)
+        {
+            if (previous is null) return;
+            try { await previous.ConfigureAwait(_scheduler.IsSingleThreaded); }
+            catch (Exception error)
+            {
+                _connectionLogger.LogError(error, "Previous game connection recovery failed during handoff.");
+            }
+        }
+
+        private async Task RetireDisconnectedAsync(Task? previous, RpcClientRuntime source, Exception? reason)
+        {
+            // Signal the final outcome without waiting for a slow transport.
+            // DisposeAsync joins this worker even when no retry is possible.
+            try { Disconnected?.Invoke(reason); }
+            finally
+            {
+                await JoinPreviousRecoveryAsync(previous).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await DisposeRecoverySourceAsync(source).ConfigureAwait(_scheduler.IsSingleThreaded);
+            }
+        }
+
         private async Task RecoverConnectionAsync(Task? previousRecovery, RecoveryOperation recovery,
             bool stopConnection)
         {
             try
             {
-                if (previousRecovery is not null)
-                {
-                    try { await previousRecovery.ConfigureAwait(_scheduler.IsSingleThreaded); }
-                    catch (Exception error)
-                    {
-                        _connectionLogger.LogError(error, "Previous game connection recovery failed during handoff.");
-                    }
-                }
+                await JoinPreviousRecoveryAsync(previousRecovery).ConfigureAwait(_scheduler.IsSingleThreaded);
                 lock (_stateGate) ThrowIfRecoveryEnded(recovery, recovery.Token);
                 if (stopConnection)
                 {
@@ -418,7 +440,7 @@ namespace Lakona.Game.Client
                 finally
                 {
                     // A failed or expired recovery still owns its original connection.
-                    try { await DisposeRecoverySourceAsync(recovery).ConfigureAwait(_scheduler.IsSingleThreaded); }
+                    try { await DisposeRecoverySourceAsync(recovery.Source).ConfigureAwait(_scheduler.IsSingleThreaded); }
                     finally { recovery.Dispose(); }
                 }
             }
@@ -482,14 +504,14 @@ namespace Lakona.Game.Client
                     await _options.RecoveryScheduler.DelayAsync(remaining, recovery.DeadlineToken).ConfigureAwait(_scheduler.IsSingleThreaded);
                 }
                 ExpireRecovery(recovery);
-                await DisposeRecoverySourceAsync(recovery).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await DisposeRecoverySourceAsync(recovery.Source).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
             catch (OperationCanceledException) when (recovery.DeadlineToken.IsCancellationRequested) { }
             catch (Exception error)
             {
                 FailRecovery(recovery, error, () => _core.MarkConnectionFailed(new ClientConnectionFailure(
                     ClientConnectionFailureKind.Disconnected, error.Message)));
-                await DisposeRecoverySourceAsync(recovery).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await DisposeRecoverySourceAsync(recovery.Source).ConfigureAwait(_scheduler.IsSingleThreaded);
             }
         }
 
@@ -520,12 +542,12 @@ namespace Lakona.Game.Client
             Disconnected?.Invoke(reason);
         }
 
-        private async Task DisposeRecoverySourceAsync(RecoveryOperation recovery)
+        private async Task DisposeRecoverySourceAsync(RpcClientRuntime source)
         {
             try
             {
-                await _core.StopHeartbeatAsync(recovery.Source).ConfigureAwait(_scheduler.IsSingleThreaded);
-                await recovery.Source.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
+                await _core.StopHeartbeatAsync(source).ConfigureAwait(_scheduler.IsSingleThreaded);
+                await source.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
             }
             catch (Exception error) { _connectionLogger.LogError(error, "Failed game connection cleanup failed."); }
         }

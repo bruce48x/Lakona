@@ -549,7 +549,7 @@ The generated client's `ConnectionState` is a synchronized
 | `Connecting` | Initial transport connection and Game handshake are in progress. |
 | `Connected` | The current connection completed Game initialization or recovery confirmation. |
 | `Reconnecting` | Recovery is pending or in progress, including waiting for the stopped generation to drain, backoff, handshake, and recovery confirmation. |
-| `Disconnected` | The connection is unavailable after recovery rejection, expiry, or a terminal reliable-push cursor storage failure. |
+| `Disconnected` | Recovery was unavailable, rejected or expired, or reliable-push cursor storage failed. |
 | `Disposed` | Disposal has started; the client cannot be used again. Await `DisposeAsync` for cleanup completion. |
 
 `IsConnected` is exactly `ConnectionState == LakonaGameConnectionState.Connected`.
@@ -616,15 +616,28 @@ releasing shared state. Concurrent disposal callers await the same cleanup.
 For generated facade and callback wiring, see
 [RPC Source Generation](rpc/source-generation.md#project-configuration).
 
-After a Game Session is established, network errors, heartbeat RPC failures, or
-heartbeat timeouts start framework-managed recovery. The generated client keeps
+Automatic recovery requires a live Game Session, its resume ticket and a
+transport factory. A stopped RPC runtime can appear as `Reconnecting` while
+the ordered dispatch queue drains. The client decides whether to retry after
+that queue has delivered pending session notices. A `Terminated` or
+`StateLost` session keeps its outcome and discards the ticket. A new login on
+a still-live connection can establish a new session and ticket.
+
+A disconnect before login, a local session without a ticket, or a client
+built with a single transport ends in `ConnectionFailed` with the missing
+prerequisite in `Snapshot.Failure`. The client reports `Disconnected` without
+a new handshake, retry delay or recovery deadline. Pass a transport factory
+to enable recovery. Disposal still waits for the failed connection to stop.
+
+For eligible sessions, network errors, heartbeat RPC failures and heartbeat
+timeouts start framework-managed recovery. The generated client keeps
 the same `LakonaGameClient`, `Api`, service proxies, and callback receivers while
 it replaces the internal RPC connection. A framework-only opaque ticket is sent
 in the handshake; business RPC contracts do not carry resume identity. Calls
 already assigned to the failed connection fail and are never replayed
 automatically.
 
-A heartbeat timeout or RPC failure immediately marks the connection as
+An eligible heartbeat timeout or RPC failure marks the connection as
 `Reconnecting` and stops new business calls from using it. The recovery owner
 stops that connection, fails its pending calls, and starts the same recovery
 flow used for a transport disconnect. A heartbeat failure and the following

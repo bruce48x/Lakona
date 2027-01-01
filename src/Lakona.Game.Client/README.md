@@ -17,6 +17,11 @@ Client projects automatically receive the generated `LakonaGameClient` from
 their Game client reference. Package references and project roles determine
 generation; no client generation switches or assembly markers are required.
 
+Automatic recovery needs a transport factory and a server-issued session
+ticket. The single-transport constructor supports one connection. Disconnecting
+without a recoverable session or replacement transport ends the connection
+without entering a retry loop.
+
 ## Single-threaded players
 
 Use the WebSocket package's Unity assets and pass a transport factory to

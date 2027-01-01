@@ -24,7 +24,67 @@ public sealed class GameHandshakeGateTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Deferred_session_binding_resumes_on_a_new_connection(bool reliablePush)
+    public Task Deferred_session_binding_resumes_on_a_new_connection(bool reliablePush) =>
+        WithBoundSessionAsync(reliablePush, async (provider, client, observer, session, firstId, ct) =>
+        {
+            var sessions = provider.GetRequiredService<IGameSessionRegistry>();
+            var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.ConnectionStateChanged += change =>
+            {
+                if (change.PreviousState == LakonaGameConnectionState.Reconnecting &&
+                    change.CurrentState == LakonaGameConnectionState.Connected)
+                    reconnected.TrySetResult();
+            };
+            Assert.True(provider.GetRequiredService<GameHandshakeConnectionStateRegistry>().TryClose(firstId));
+            await observer.FirstDisconnected.Task.WaitAsync(ct);
+            await reconnected.Task.WaitAsync(ct);
+            Assert.Equal(ClientSessionPhase.Active, client.Snapshot.Phase);
+            Assert.Equal(session.SessionId, client.Snapshot.SessionId);
+            var replacement = await sessions.GetConnectionIdAsync(session, ct);
+            Assert.NotNull(replacement);
+            Assert.NotEqual(firstId, replacement);
+            Assert.Null(await sessions.GetCurrentSessionAsync(firstId, ct));
+            Assert.Equal(session, await sessions.GetCurrentSessionAsync(replacement, ct));
+            Assert.False(await sessions.IsReliableReplayPendingAsync(session, ct));
+        });
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public Task Tcp_termination_reconnects_only_if_the_client_missed_the_notice(bool notify, bool retain) =>
+        WithBoundSessionAsync(true, async (provider, client, observer, session, _, ct) =>
+        {
+            var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var events = 0;
+            client.Disconnected += _ =>
+            {
+                Interlocked.Increment(ref events);
+                disconnected.TrySetResult();
+            };
+            await provider.GetRequiredService<ILakonaGameServer>().TerminateSessionAsync(session,
+                SessionTerminationReason.Policy, "original notice", new SessionTerminationOptions
+                {
+                    NotifyTimeout = notify ? TimeSpan.FromSeconds(3) : TimeSpan.Zero,
+                    KeepTerminalStateForResume = retain
+                }, ct);
+            await disconnected.Task.WaitAsync(ct);
+            Assert.Equal(LakonaGameConnectionState.Disconnected, client.ConnectionState);
+            Assert.Equal(notify || retain ? ClientSessionPhase.Terminated : ClientSessionPhase.StateLost, client.Snapshot.Phase);
+            if (notify)
+            {
+                Assert.Equal(SessionTerminationReason.Policy, client.Snapshot.Termination!.Reason);
+                Assert.Equal("original notice", client.Snapshot.Termination.Message);
+            }
+            await client.DisposeAsync();
+            Assert.Equal(1, events);
+            Assert.Equal(notify ? 1 : 2, observer.Starts);
+        });
+
+    private static async Task WithBoundSessionAsync(bool reliablePush,
+        Func<IServiceProvider, LakonaGameClientLifecycle, RecordingRpcSessionLifecycleObserver,
+            GameSessionKey, string, CancellationToken, Task> verify)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
@@ -55,13 +115,6 @@ public sealed class GameHandshakeGateTests
         {
             await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(
                 () => new TcpTransport(address.Host, address.Port), new JsonRpcSerializer()));
-            var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            client.ConnectionStateChanged += change =>
-            {
-                if (change.PreviousState == LakonaGameConnectionState.Reconnecting &&
-                    change.CurrentState == LakonaGameConnectionState.Connected)
-                    reconnected.TrySetResult();
-            };
             var server = provider.GetRequiredService<ILakonaGameServer>();
             var sessions = provider.GetRequiredService<IGameSessionRegistry>();
             var session = await server.StartSessionAsync("player-a", ct);
@@ -72,17 +125,7 @@ public sealed class GameHandshakeGateTests
             Assert.Equal(session.SessionId, client.Snapshot.SessionId);
             Assert.Equal(reliablePush, await sessions.GetReliablePushPolicyAsync(session, ct));
 
-            Assert.True(provider.GetRequiredService<GameHandshakeConnectionStateRegistry>().TryClose(firstId));
-            await observer.FirstDisconnected.Task.WaitAsync(ct);
-            await reconnected.Task.WaitAsync(ct);
-            Assert.Equal(ClientSessionPhase.Active, client.Snapshot.Phase);
-            Assert.Equal(session.SessionId, client.Snapshot.SessionId);
-            var replacement = await sessions.GetConnectionIdAsync(session, ct);
-            Assert.NotNull(replacement);
-            Assert.NotEqual(firstId, replacement);
-            Assert.Null(await sessions.GetCurrentSessionAsync(firstId, ct));
-            Assert.Equal(session, await sessions.GetCurrentSessionAsync(replacement, ct));
-            Assert.False(await sessions.IsReliableReplayPendingAsync(session, ct));
+            await verify(provider, client, observer, session, firstId, ct);
         }
         finally
         {
@@ -777,6 +820,8 @@ public sealed class GameHandshakeGateTests
 
     private sealed class RecordingRpcSessionLifecycleObserver : IRpcSessionLifecycleObserver
     {
+        private int _starts;
+        public int Starts => Volatile.Read(ref _starts);
         public TaskCompletionSource<string> FirstStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -787,6 +832,7 @@ public sealed class GameHandshakeGateTests
             RpcSessionLifecycleContext context,
             CancellationToken cancellationToken = default)
         {
+            Interlocked.Increment(ref _starts);
             FirstStarted.TrySetResult(context.ConnectionId);
             return default;
         }

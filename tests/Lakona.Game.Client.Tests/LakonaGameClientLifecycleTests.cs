@@ -101,6 +101,8 @@ public sealed class LakonaGameClientLifecycleTests
         AssertState(client, LakonaGameConnectionState.Connected);
         await AssertChange(changes, LakonaGameConnectionState.Created, LakonaGameConnectionState.Connecting);
         await AssertChange(changes, LakonaGameConnectionState.Connecting, LakonaGameConnectionState.Connected);
+        first.EstablishSession();
+        await first.EstablishedAcknowledged.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         var stopped = GameClientTestTransport.Signal();
         using var registration = first.ReceiveCancellation.Register(() => stopped.TrySetResult());
         context.Pause = true;
@@ -534,6 +536,8 @@ public sealed class LakonaGameClientLifecycleTests
         await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(
             () => transports.Dequeue(), new IntegerSerializer()) { RecoveryScheduler = scheduler });
         await client.ConnectAsync(TestContext.Current.CancellationToken);
+        first.EstablishSession();
+        await first.EstablishedAcknowledged.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         first.Disconnect();
         await scheduler.Waiting.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         scheduler.Step();
@@ -567,6 +571,8 @@ public sealed class LakonaGameClientLifecycleTests
         var terminal = GameClientTestTransport.Signal();
         client.Disconnected += _ => terminal.TrySetResult();
         await client.ConnectAsync(TestContext.Current.CancellationToken);
+        first.EstablishSession();
+        await first.EstablishedAcknowledged.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         first.Disconnect();
         await scheduler.Waiting.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         scheduler.Step();
@@ -650,6 +656,8 @@ public sealed class LakonaGameClientLifecycleTests
         client.Disconnected += _ => terminal.TrySetResult();
         var changes = ObserveChanges(client);
         await client.ConnectAsync(TestContext.Current.CancellationToken);
+        first.EstablishSession();
+        await first.EstablishedAcknowledged.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         first.Disconnect();
         await scheduler.Waiting.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         scheduler.Step();
@@ -754,6 +762,8 @@ public sealed class LakonaGameClientLifecycleTests
         var terminalEvents = 0;
         client.Disconnected += _ => terminalEvents++;
         await client.ConnectAsync(TestContext.Current.CancellationToken);
+        first.EstablishSession();
+        await first.EstablishedAcknowledged.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         first.Disconnect();
         await scheduler.Waiting.Task.WaitAsync(Deadline, TestContext.Current.CancellationToken);
         if (handshake)

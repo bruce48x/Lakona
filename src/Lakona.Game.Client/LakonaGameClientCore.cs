@@ -24,7 +24,6 @@ namespace Lakona.Game.Client
         private TimeSpan _heartbeatInterval = TimeSpan.FromSeconds(15);
         private TimeSpan _heartbeatTimeout = TimeSpan.FromSeconds(45);
         private TimeSpan _sessionResumeWindow = TimeSpan.FromSeconds(60);
-        private string? _resumeTicket;
 
         internal event Action<RpcClientRuntime, GameHeartbeatReply?, Exception?>? HeartbeatCompleted;
 
@@ -67,19 +66,16 @@ namespace Lakona.Game.Client
 
         public string? ResumeTicket
         {
-            get { return _resumeTicket; }
+            get { return _sessions.ReadBinding().Ticket; }
         }
 
         public async ValueTask ApplyGameSessionEstablishedAsync(
             GameSessionEstablished established,
             CancellationToken cancellationToken = default)
         {
-            ValidateSessionEstablished(established);
-
-            await StartSessionAsync(
-                established.SessionId,
-                cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
-            _resumeTicket = established.ResumeTicket;
+            var apply = await PrepareGameSessionEstablishedAsync(established, cancellationToken)
+                .ConfigureAwait(_scheduler.IsSingleThreaded);
+            apply();
         }
 
         // Read external cursor storage before committing under the connection owner's lock.
@@ -88,11 +84,7 @@ namespace Lakona.Game.Client
         {
             ValidateSessionEstablished(established);
             var sequence = await _reliablePush.LoadSessionSequenceAsync(established.SessionId, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
-            return () =>
-            {
-                _sessions.StartSession(established.SessionId, sequence);
-                _resumeTicket = established.ResumeTicket;
-            };
+            return () => _sessions.StartSession(established.SessionId, sequence, established.ResumeTicket);
         }
 
         private static void ValidateSessionEstablished(GameSessionEstablished established)
@@ -295,13 +287,14 @@ namespace Lakona.Game.Client
         {
             lock (_receiptLock)
             {
-                if (_resumeTicket is not null && ReliablePushEnabled && _receiptRuntime?.HasDiscardedNotifications == true)
+                var binding = _sessions.ReadBinding();
+                if (binding.Ticket is not null && ReliablePushEnabled && _receiptRuntime?.HasDiscardedNotifications == true)
                     throw new GameSessionRecoveryRejectedException(GameSessionRecoveryStatus.StateRefreshRequired,
                         "Shutdown discarded queued notifications before dispatch.");
                 return new GameClientHello
                 {
-                    ResumeTicket = _resumeTicket,
-                    LastReceivedSequence = _resumeTicket is null || !ReliablePushEnabled ? 0 : _reliablePush.LastReceivedSequence
+                    ResumeTicket = binding.Ticket,
+                    LastReceivedSequence = binding.Ticket is null || !ReliablePushEnabled ? 0 : binding.Session.LastReliableSequence
                 };
             }
         }
@@ -413,6 +406,9 @@ namespace Lakona.Game.Client
                 sessionId,
                 _reliablePush.LastReceivedSequence);
         }
+
+        internal bool TryBeginRecovery(bool hasFactory, out string? failure) =>
+            _sessions.TryBeginRecovery(hasFactory, out failure);
 
         public void MarkReconnecting()
         {

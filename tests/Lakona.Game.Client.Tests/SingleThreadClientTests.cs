@@ -111,6 +111,9 @@ public sealed class SingleThreadClientTests
         loop.Drain();
         Assert.True(connecting.IsCompleted);
         await connecting;
+        peer.EstablishSession();
+        loop.Drain();
+        Assert.True(peer.EstablishedAcknowledged.Task.IsCompleted);
         peer.Disconnect();
         loop.Drain();
         loop.Advance(1);

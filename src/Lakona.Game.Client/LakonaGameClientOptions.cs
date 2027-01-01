@@ -36,10 +36,12 @@ namespace Lakona.Game.Client
             set => _rpcOptions.LoggerFactory = value;
         }
 
+        internal bool HasTransportFactory => _transportFactory is not null;
+
         internal RpcClientRuntime CreateRpcClient() => new RpcClientRuntime(_rpcOptions);
 
         /// <summary>
-        ///     Creates game client options from a transport and serializer.
+        ///     Creates single-connection options. Use the factory overload for automatic session recovery.
         /// </summary>
         public LakonaGameClientOptions(ITransport transport, IRpcSerializer serializer)
         {
