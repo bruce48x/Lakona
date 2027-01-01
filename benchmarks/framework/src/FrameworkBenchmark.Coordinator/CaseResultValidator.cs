@@ -60,7 +60,7 @@ public static class CaseResultValidator
         if (result.Outcomes.Rejected != 0 || result.Outcomes.Corrupt != 0 ||
             result.Outcomes.Misrouted != 0 || result.Outcomes.TimedOut != 0 ||
             result.Outcomes.Disconnected != 0 || result.Outcomes.CanceledAtDrain != 0 ||
-            result.Outcomes.DuplicateResponses != 0)
+            result.Outcomes.DuplicateResponses is > 0)
         {
             errors.Add("correctness threshold requires every error outcome to be zero");
         }
@@ -68,6 +68,7 @@ public static class CaseResultValidator
         ValidateHistogram(benchmarkCase, result, errors);
         if (result.Metadata is null || result.Metadata.Any(pair =>
                 string.IsNullOrWhiteSpace(pair.Key) || string.IsNullOrWhiteSpace(pair.Value)) ||
+            (result.Outcomes.DuplicateResponses is null && !result.Metadata.ContainsKey("duplicateObservation")) ||
             !new[] { "runtime", "transport", "serializer" }.All(result.Metadata.ContainsKey))
         {
             errors.Add("driver metadata requires runtime, transport, serializer and nonblank keys and values");
@@ -85,6 +86,7 @@ public static class CaseResultValidator
             histogram.SignificantDigits != benchmarkCase.Histogram.SignificantDigits)
         {
             errors.Add("histogram configuration does not match the case command");
+            return;
         }
 
         if (histogram.TotalCount != result.Outcomes.Completed)
@@ -92,24 +94,41 @@ public static class CaseResultValidator
             errors.Add($"histogram totalCount ({histogram.TotalCount}) does not equal completed ({result.Outcomes.Completed})");
         }
 
-        if (histogram.Maximum < 0 || histogram.Maximum > histogram.HighestTrackableValue)
-        {
-            errors.Add("histogram maximum is outside the configured range");
-        }
+        if (histogram.OverflowCount != 0 || histogram.Maximum > histogram.HighestTrackableValue)
+            errors.Add($"histogram exceeds the configured range (overflowCount {histogram.OverflowCount})");
+        if (histogram.TotalCount < 0 || (histogram.TotalCount == 0 ? histogram.Maximum != 0 : histogram.Maximum <= 0))
+            errors.Add("histogram maximum is inconsistent with totalCount");
 
+        try
+        {
+            ValidateBuckets(histogram, errors);
+        }
+        catch (OverflowException) { errors.Add("histogram exceeds the supported numeric range"); }
+    }
+
+    private static void ValidateBuckets(LatencyHistogram histogram, List<string> errors)
+    {
+        long Round(long value) => HistogramBucketQuantizer.UpperBound(value, histogram.SignificantDigits);
+        var first = Round(histogram.LowestDiscernibleValue);
+        var last = histogram.TotalCount == 0 ? 0 : Round(Math.Clamp(
+            histogram.Maximum, histogram.LowestDiscernibleValue, histogram.HighestTrackableValue));
         long previousBound = 0;
         long bucketTotal = 0;
         foreach (var bucket in histogram.Buckets)
         {
-            if (bucket.UpperBound <= previousBound || bucket.Count < 0)
+            if (bucket.UpperBound <= previousBound || bucket.Count <= 0 ||
+                bucket.UpperBound < first || bucket.UpperBound > last || Round(bucket.UpperBound) != bucket.UpperBound)
             {
-                errors.Add("histogram buckets must have increasing bounds and non-negative counts");
+                errors.Add("histogram buckets require increasing quantized bounds and positive counts");
                 break;
             }
 
             previousBound = bucket.UpperBound;
-            bucketTotal += bucket.Count;
+            bucketTotal = checked(bucketTotal + bucket.Count);
         }
+
+        if (previousBound != last)
+            errors.Add("histogram final bucket does not match the rounded maximum");
 
         if (bucketTotal != histogram.TotalCount)
         {

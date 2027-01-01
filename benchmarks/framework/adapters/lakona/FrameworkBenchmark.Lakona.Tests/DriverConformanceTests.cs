@@ -1,3 +1,4 @@
+using FrameworkBenchmark.Contracts;
 using FrameworkBenchmark.Lakona.Contracts;
 using FrameworkBenchmark.Lakona.Driver;
 using Xunit;

@@ -218,19 +218,18 @@ export function request(
   client: PomeloClient,
   message: object,
   timeoutMilliseconds: number,
-  onLateResponse: () => void = () => undefined,
+  onDuplicate: () => void = () => undefined,
   route = "connector.echoHandler.echo",
   drainEnd?: bigint): Promise<any> {
   return new Promise((accept, reject) => {
     let settled = false;
-    let expiredAtDrain = false;
+    let received = false;
     const onDisconnect = () => finish(() => reject(new DisconnectError("Pinus client disconnected.")));
     const now = process.hrtime.bigint();
     const requestEnd = now + BigInt(timeoutMilliseconds) * 1_000_000n;
     const canceledAtDrain = drainEnd !== undefined && drainEnd <= requestEnd;
     const deadline = canceledAtDrain ? drainEnd! : requestEnd;
     const expire = () => finish(() => {
-      expiredAtDrain = canceledAtDrain;
       reject(canceledAtDrain
         ? new DrainCanceledError("Pinus drain deadline reached.")
         : new TimeoutError("Pinus request timed out."));
@@ -255,8 +254,13 @@ export function request(
       client.request(route, message, response => {
         if (!settled && process.hrtime.bigint() >= deadline) {
           expire();
-        } else if (!finish(() => accept(response)) && !expiredAtDrain) {
-          onLateResponse();
+        } else if (received) {
+          onDuplicate();
+        } else {
+          finish(() => {
+            received = true;
+            accept(response);
+          });
         }
       });
     } catch (error) {
@@ -322,6 +326,7 @@ class Accumulator {
   public canceledAtDrain = 0;
   public duplicateResponses = 0;
   private maximum = 0;
+  private overflowCount = 0;
   private readonly buckets = new Map<number, number>();
 
   public constructor(private readonly command: CaseCommand) {}
@@ -330,7 +335,8 @@ class Accumulator {
     const value = Math.max(
       this.command.histogram.lowestDiscernibleValue,
       Math.min(this.command.histogram.highestTrackableValue, microseconds));
-    this.maximum = Math.max(this.maximum, value);
+    this.maximum = Math.max(this.maximum, microseconds);
+    if (microseconds > this.command.histogram.highestTrackableValue) this.overflowCount++;
     const upperBound = quantizeUpperBound(value, this.command.histogram.significantDigits);
     this.buckets.set(upperBound, (this.buckets.get(upperBound) ?? 0) + 1);
   }
@@ -361,12 +367,14 @@ class Accumulator {
         significantDigits: command.histogram.significantDigits,
         totalCount: this.completed,
         maximum: this.maximum,
+        overflowCount: this.overflowCount,
         buckets: [...this.buckets.entries()]
           .sort(([left], [right]) => left - right)
           .map(([upperBound, count]) => ({ upperBound, count }))
       },
       metadata: {
         runtime: process.version,
+        duplicateObservation: "repeat callbacks for completed requests before the result snapshot",
         transport: "Pinus hybridconnector WebSocket",
         serializer: "Pinus JSON (protobuf disabled)",
         clientLibrary: "pomelo-jsclient-websocket 0.1.1",

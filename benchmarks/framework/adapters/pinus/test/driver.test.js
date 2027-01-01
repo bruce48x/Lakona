@@ -53,14 +53,31 @@ test("three-digit histogram buckets round upward deterministically", () => {
   assert.equal(quantizeUpperBound(21657, 3), 21700);
 });
 
-test("request classifies timeout and observes a late duplicate", async () => {
+test("request separates a late response after timeout from duplicate completions", async () => {
   const client = new FakeClient();
   let duplicates = 0;
   await assert.rejects(
     request(client, {}, 5, () => duplicates++),
     error => error.constructor.name === "TimeoutError");
   client.respond({ ok: true });
-  assert.equal(duplicates, 1);
+  assert.equal(duplicates, 0);
+});
+
+test("overflow preserves real latency and duplicate callbacks are explicit", async () => {
+  const client = new FakeClient();
+  const input = command(10000, 10000);
+  input.histogram.highestTrackableValue = 50;
+  client.request = (_route, message, callback) => setTimeout(() => {
+    const response = { ...message, terminalNode: "connector-server-1" };
+    callback(response);
+    callback(response);
+  }, 150);
+  const result = await measureClients([client], input);
+  assert.ok(result.histogram.maximum > 50);
+  assert.equal(result.histogram.overflowCount, 1);
+  assert.equal(result.histogram.buckets[0].upperBound, 50);
+  assert.equal(result.outcomes.duplicateResponses, 1);
+  assert.match(result.metadata.duplicateObservation, /callback/);
 });
 
 test("request rejects when the native client disconnects", async () => {

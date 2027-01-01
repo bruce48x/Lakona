@@ -84,6 +84,24 @@ public sealed class DrainTests
     }
 
     [Fact]
+    public async Task HistogramOverflowKeepsTrueMaximumAndUnavailableDuplicateCount()
+    {
+        var command = Command(10000, 10000) with { Histogram = new("microseconds", 1, 50, 3) };
+        async ValueTask<EchoResponse> Respond(EchoRequest request, CancellationToken token)
+        {
+            await Task.Delay(150, token);
+            return new() { RequestId = request.RequestId, Payload = request.Payload, TerminalNode = "frontdoor-1" };
+        }
+        var result = await DriverProgram.MeasureAsync(command, [Respond]);
+        Assert.True(result.Histogram.Maximum > 50);
+        Assert.Equal(50, Assert.Single(result.Histogram.Buckets).UpperBound);
+        using var json = System.Text.Json.JsonDocument.Parse(
+            System.Text.Json.JsonSerializer.Serialize(result, BenchmarkJson.Options));
+        Assert.Equal(1, json.RootElement.GetProperty("histogram").GetProperty("overflowCount").GetInt32());
+        Assert.Null((long?)result.Outcomes.DuplicateResponses);
+    }
+
+    [Fact]
     public async Task ResponseDuringDrainStillCompletesNormally()
     {
         async ValueTask<EchoResponse> Respond(EchoRequest request, CancellationToken token)

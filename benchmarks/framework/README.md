@@ -54,6 +54,22 @@ Startup and driver failures follow the same
 cleanup path; inspect `run-manifest.json` and the run's `logs/` directory for
 the actionable failure details.
 
+## Interpreting driver evidence
+
+The driver must report nonblank runtime, transport and serializer values.
+A comparable case needs a success and a matching rate computed as successes
+divided by the configured measurement duration, within 1e-9 relative error.
+The histogram retains the raw maximum in microseconds. Only bucket placement
+is clamped. A nonzero `overflowCount` disqualifies that case from comparison.
+The final rounded bucket may legitimately exceed the configured limit.
+
+`duplicateResponses` counts repeat client completions until the snapshot.
+Pinus observes callbacks after an accepted reply. An initial reply after a
+timeout is late and excluded. Lakona exposes one completion and reports
+`null` (unobservable). Neither value measures duplicate wire frames.
+Consumers of older, numeric-only results should accept the nullable field
+and treat missing overflow counts as zero for historical display only.
+
 ## Validation
 
 Run the neutral harness tests and compile the native Lakona adapter with

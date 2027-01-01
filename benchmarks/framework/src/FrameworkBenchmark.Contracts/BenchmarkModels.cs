@@ -100,7 +100,7 @@ public sealed record CaseOutcomeCounts(
     long TimedOut,
     long Disconnected,
     long CanceledAtDrain,
-    long DuplicateResponses);
+    long? DuplicateResponses);
 
 public sealed record LatencyHistogram(
     string Unit,
@@ -109,7 +109,8 @@ public sealed record LatencyHistogram(
     int SignificantDigits,
     long TotalCount,
     long Maximum,
-    IReadOnlyList<HistogramBucket> Buckets);
+    IReadOnlyList<HistogramBucket> Buckets,
+    long OverflowCount = 0);
 
 public sealed record HistogramBucket(long UpperBound, long Count);
 

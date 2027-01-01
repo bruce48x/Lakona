@@ -288,6 +288,7 @@ internal static class DriverProgram
         private long disconnected;
         private long canceledAtDrain;
         private long maximum;
+        private long overflowCount;
 
         public ResultAccumulator(HistogramConfiguration configuration)
         {
@@ -312,7 +313,9 @@ internal static class DriverProgram
             var upperBound = HistogramBucketQuantizer.UpperBound(value, configuration.SignificantDigits);
             buckets.AddOrUpdate(upperBound, 1, static (_, count) => count + 1);
             Interlocked.Increment(ref completed);
-            InterlockedExtensions.Max(ref maximum, value);
+            InterlockedExtensions.Max(ref maximum, microseconds);
+            if (microseconds > configuration.HighestTrackableValue)
+                Interlocked.Increment(ref overflowCount);
         }
 
         public CaseResult CreateResult(CaseCommand command)
@@ -327,7 +330,7 @@ internal static class DriverProgram
                 timedOut,
                 disconnected,
                 canceledAtDrain,
-                0);
+                null);
             var histogramBuckets = buckets
                 .OrderBy(static pair => pair.Key)
                 .Select(static pair => new HistogramBucket(pair.Key, pair.Value))
@@ -339,7 +342,8 @@ internal static class DriverProgram
                 configuration.SignificantDigits,
                 completed,
                 maximum,
-                histogramBuckets);
+                histogramBuckets,
+                overflowCount);
             return new CaseResult(
                 BenchmarkSchemaVersions.V1,
                 command.CaseId,
@@ -351,6 +355,7 @@ internal static class DriverProgram
                 new Dictionary<string, string>
                 {
                     ["runtime"] = $".NET {Environment.Version}",
+                    ["duplicateObservation"] = "not observable through the single-completion RPC API",
                     ["transport"] = "Lakona.Game WebSocket; handshake before warmup",
                     ["serializer"] = "MemoryPack 1.21.4",
                     ["clientLibrary"] = $"Lakona.Game.Client {typeof(LakonaGameClientOptions).Assembly.GetName().Version}",
