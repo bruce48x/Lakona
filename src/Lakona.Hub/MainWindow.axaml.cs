@@ -400,25 +400,7 @@ public sealed partial class MainWindow : Window
 
     private void OpenPackageArtifact_Click(object? sender, RoutedEventArgs e)
     {
-        if (packagingForm?.ArtifactPath is not { } artifactPath)
-        {
-            return;
-        }
-
-        var directory = Path.GetDirectoryName(artifactPath);
-        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
-        {
-            return;
-        }
-
-        try
-        {
-            _ = Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
-        }
-        catch (Exception exception) when (IsLaunchFailure(exception))
-        {
-            ShowFeedback(Localization.Text.OpenProjectFolderFailed(exception.Message));
-        }
+        packagingForm?.OpenArtifactFolder();
     }
 
     private void OpenPackageLog_Click(object? sender, RoutedEventArgs e)

@@ -245,7 +245,14 @@ Packaging behavior belongs to the public `ILakonaProjectPackager` boundary in
 `lakona-tool`, and neither adapter may maintain its own publish, manifest,
 checksum, or archive implementation. Progress is bounded to the active dialog,
 supports cancellation, and exposes the completed artifact path without adding
-Hub-owned files to the project. Packaging child processes run without creating
+Hub-owned files to the project. Once the backend delivers the archive, a
+completion notification or folder-launch failure cannot undo that delivery.
+ProjectSystem exposes synchronous completion observer errors through
+`LakonaPackageResult.CompletionNotice`.
+Hub keeps the success message and archive path, shows any folder error beside
+the result, and lets **Open artifact folder** retry without rebuilding.
+Closing the dialog suppresses late updates and folder launches.
+Packaging child processes run without creating
 a console window so focus remains in Hub; the same ProjectSystem process runner
 keeps `lakona-tool` from opening a second console window during packaging.
 

@@ -6,6 +6,40 @@ namespace Lakona.ProjectSystem.Tests;
 public sealed class LakonaProjectPackagerTests
 {
     [Fact]
+    public async Task Completion_observer_cannot_turn_a_delivered_package_into_a_failure()
+    {
+        var root = CreateProjectRoot();
+        try
+        {
+            var progress = new FailingCompletionProgress();
+            var packager = new LakonaProjectPackager(new RecordingPackageBackend(), TimeProvider.System);
+            var result = await packager.PackAsync(
+                new LakonaPackageRequest(root, LakonaPackageKind.Hotfix),
+                progress, TestContext.Current.CancellationToken);
+
+            Assert.True(progress.Reported);
+            Assert.Equal("Progress window closed.", result.CompletionNotice);
+            Assert.Equal(Path.Combine(root, "Server", "Build", "hotfix.zip"), result.ArtifactPath);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class FailingCompletionProgress : IProgress<LakonaPackageProgress>
+    {
+        internal bool Reported { get; private set; }
+
+        public void Report(LakonaPackageProgress value)
+        {
+            if (value.Stage != LakonaPackageStage.Completed) return;
+            Reported = true;
+            throw new IOException("Progress window closed.");
+        }
+    }
+
+    [Fact]
     public async Task PackAsync_packages_a_linux_server_from_the_standard_project_shape()
     {
         var root = CreateProjectRoot();

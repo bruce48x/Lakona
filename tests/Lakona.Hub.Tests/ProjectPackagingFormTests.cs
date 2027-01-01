@@ -293,6 +293,35 @@ public sealed class ProjectPackagingFormTests
     }
 
     [Fact]
+    public async Task Folder_failure_preserves_the_package_and_does_not_publish_a_build_failure()
+    {
+        var root = CreateProjectRoot(nameof(Folder_failure_preserves_the_package_and_does_not_publish_a_build_failure));
+        var launcher = new RecordingArtifactFolderLauncher { Error = new IOException("Explorer unavailable\nDetails") };
+        var calls = 0;
+        var packager = new RecordingPackager { OnPack = () => calls++ };
+        using var form = new ProjectPackagingForm(root, CreateDotNetExecutablePath(root), packager,
+            new HubLocalization(HubLanguage.English), launcher,
+            new FileFailureLogStore(Path.Combine(root, "logs"), "package"));
+
+        await form.PackageAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(form.HasArtifact);
+        Assert.Equal(form.ArtifactPath, launcher.OpenedArtifactPath);
+        Assert.StartsWith(form.Text.PackageSucceeded, form.StatusText, StringComparison.Ordinal);
+        Assert.Contains("Explorer unavailable", form.StatusText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Details", form.StatusText, StringComparison.Ordinal);
+        Assert.False(form.HasFailureLog);
+        launcher.Error = null;
+        form.OpenArtifactFolder();
+        Assert.Equal(form.Text.PackageSucceeded, form.StatusText);
+        Assert.Equal(2, launcher.Calls);
+        form.Dispose();
+        form.OpenArtifactFolder();
+        Assert.Equal(2, launcher.Calls);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public void Selecting_hotfix_hides_and_omits_the_runtime()
     {
         var projectRoot = CreateProjectRoot(nameof(Selecting_hotfix_hides_and_omits_the_runtime));
@@ -498,11 +527,15 @@ public sealed class ProjectPackagingFormTests
 
     private sealed class RecordingArtifactFolderLauncher : IArtifactFolderLauncher
     {
+        public Exception? Error { get; set; }
+        public int Calls { get; private set; }
         public string? OpenedArtifactPath { get; private set; }
 
         public void OpenContainingFolder(string artifactPath)
         {
             OpenedArtifactPath = artifactPath;
+            Calls++;
+            if (Error is not null) throw Error;
         }
     }
 }

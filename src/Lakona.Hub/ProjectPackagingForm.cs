@@ -297,19 +297,36 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
         StatusText = Text.PackagingStarted;
         try
         {
+            var result = await CreatePackageAsync(request, operation);
+            if (result is null || disposed) return;
+
+            // Delivery is final. Ignore queued progress before opening the folder.
+            packagingCancellation = null;
+            ArtifactPath = result.ArtifactPath;
+            StatusText = Text.PackageSucceeded;
+            OpenArtifactFolder();
+        }
+        finally
+        {
+            packagingCancellation = null;
+            IsPackaging = false;
+        }
+    }
+
+    private async Task<LakonaPackageResult?> CreatePackageAsync(
+        LakonaPackageRequest request, CancellationTokenSource operation)
+    {
+        try
+        {
             var progress = new FormProgress(update =>
             {
                 if (!disposed && packagingCancellation == operation)
                     UpdateProgress(update);
             });
-            var result = await packager.PackAsync(
+            return await packager.PackAsync(
                 request,
                 progress,
                 operation.Token);
-            if (disposed) return;
-            ArtifactPath = result.ArtifactPath;
-            StatusText = Text.PackageSucceeded;
-            if (!disposed) artifactFolderLauncher.OpenContainingFolder(result.ArtifactPath);
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
         {
@@ -317,7 +334,7 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
         }
         catch (Exception exception)
         {
-            if (disposed) return;
+            if (disposed) return null;
             StatusText = Text.PackageFailed(FirstLine(exception.Message));
             try
             {
@@ -328,10 +345,21 @@ public sealed class ProjectPackagingForm : INotifyPropertyChanged, IDisposable
                 FailureLogPath = null;
             }
         }
-        finally
+        return null;
+    }
+
+    internal void OpenArtifactFolder()
+    {
+        if (disposed || ArtifactPath is not { } path) return;
+        try
         {
-            packagingCancellation = null;
-            IsPackaging = false;
+            artifactFolderLauncher.OpenContainingFolder(path);
+            if (!disposed) StatusText = Text.PackageSucceeded;
+        }
+        catch (Exception exception)
+        {
+            if (!disposed)
+                StatusText = $"{Text.PackageSucceeded} {Text.OpenProjectFolderFailed(FirstLine(exception.Message))}";
         }
     }
 

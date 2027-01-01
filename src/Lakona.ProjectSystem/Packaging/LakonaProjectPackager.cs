@@ -40,7 +40,11 @@ public sealed record LakonaPackageResult(
     string ArtifactPath,
     string? RuntimeIdentifier,
     string Configuration,
-    string Version);
+    string Version)
+{
+    /// <summary>Set if the completion observer failed after the archive was delivered.</summary>
+    public string? CompletionNotice { get; init; }
+}
 
 public interface ILakonaProjectPackager
 {
@@ -170,9 +174,16 @@ public sealed class LakonaProjectPackager : ILakonaProjectPackager
             runtimeIdentifier,
             request.Configuration,
             version);
-        progress?.Report(new LakonaPackageProgress(
-            LakonaPackageStage.Completed,
-            $"Package created at '{result.ArtifactPath}'."));
+        try
+        {
+            progress?.Report(new LakonaPackageProgress(
+                LakonaPackageStage.Completed,
+                $"Package created at '{result.ArtifactPath}'."));
+        }
+        catch (Exception exception)
+        {
+            return result with { CompletionNotice = exception.Message };
+        }
         return result;
     }
 
