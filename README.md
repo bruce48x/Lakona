@@ -5,7 +5,7 @@
 [![NuGet](https://img.shields.io/nuget/v/Lakona.Game.Server.svg?label=NuGet)](https://www.nuget.org/packages/Lakona.Game.Server)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512BD4.svg)](https://dotnet.microsoft.com)
 [![Unity](https://img.shields.io/badge/Unity-2022-000000.svg?logo=unity)](https://unity.com)
-[![Godot](https://img.shields.io/badge/Godot-4.x-478CBF.svg?logo=godot-engine)](https://godotengine.org)
+[![Godot](https://img.shields.io/badge/Godot-4.6-478CBF.svg?logo=godot-engine)](https://godotengine.org)
 
 Build realtime game servers in C#, share contracts with Unity or Godot, and
 reload replaceable game logic while runtime-owned state stays in place.
@@ -64,8 +64,8 @@ that you can build and use without Hub. See the [Hub documentation](docs/tool/la
   deployment examples.
 - [Game.Unity.MMO](samples/Game.Unity.MMO) — a server-authoritative Unity
   sample using shared contracts and realtime state synchronization.
-- [Game.Godot.Chat](samples/Game.Godot.Chat) — a compact Godot .NET sample for
-  the shortest client/server path.
+- [Game.Godot.Chat](samples/Game.Godot.Chat/README.md) — run a server and two
+  Godot 4.6 .NET clients, then verify reconnection and message replay.
 
 Focused RPC examples for JSON, WebSocket, TCP, KCP, MemoryPack, and mixed
 transports are available under [`samples/Rpc.*`](samples).
@@ -107,7 +107,7 @@ Use `Lakona.Tool` for terminal workflows and CI. Advanced integrations can use
 under [`src/`](src).
 
 Supported targets include .NET 10 server projects, .NET Standard 2.1 shared and
-client packages, Unity 2022 LTS, Godot 4.x .NET, and Windows, Linux, and macOS.
+client packages, Unity 2022 LTS, Godot 4.6 .NET, and Windows, Linux, and macOS.
 
 <a id="learn-more"></a>
 
@@ -140,7 +140,7 @@ Prerequisites:
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
 - [Unity 2022 LTS](https://unity.com/releases/editor/archive) or
-  [Godot 4.x .NET](https://godotengine.org/download/archive/)
+  [Godot 4.6 .NET](https://godotengine.org/download/archive/)
 
 Install the project tool and create a Unity starter project:
 
