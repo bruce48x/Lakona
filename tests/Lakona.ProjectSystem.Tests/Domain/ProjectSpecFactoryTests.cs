@@ -5,6 +5,27 @@ namespace Lakona.ProjectSystem.Tests.Domain;
 
 public sealed class ProjectSpecFactoryTests
 {
+    [Theory]
+    [InlineData("Team/Game")]
+    [InlineData(@"Team\Game")]
+    [InlineData("..")]
+    [InlineData("C:game")]
+    [InlineData("AUX.txt")]
+    [InlineData("bad.")]
+    public void RejectsNonportableProjectDirectories(string name)
+    {
+        Assert.Throws<LakonaProjectCreationException>(() => ProjectLayout.Create(name, "out"));
+    }
+
+    [Fact]
+    public void RelativeParentIsBoundOnceAndUnicodeLeafIsTrimmed()
+    {
+        var layout = ProjectLayout.Create("  星球 大战!  ", "team");
+        Assert.Equal("星球 大战!", layout.ProjectName);
+        Assert.Equal(Path.GetFullPath("team"), layout.OutputPath);
+        Assert.Equal(Path.GetFullPath(Path.Combine("team", "星球 大战!")), layout.RootPath);
+    }
+
     [Fact]
     public void Create_UsesOptionsAndResolvesDefaults()
     {

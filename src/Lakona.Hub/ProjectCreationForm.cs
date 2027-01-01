@@ -198,6 +198,8 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
 
             try
             {
+                if (!LakonaProjectCreationRules.IsValidProjectName(ProjectName)
+                    || !Path.IsPathFullyQualified(OutputDirectory.Trim())) return Text.InvalidProjectPath;
                 return Path.GetFullPath(Path.Combine(OutputDirectory.Trim(), ProjectName.Trim()));
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
@@ -216,8 +218,7 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
                 return Text.ProjectNameRequired;
             }
 
-            var name = ProjectName.Trim();
-            if (name is "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            if (!LakonaProjectCreationRules.IsValidProjectName(ProjectName))
             {
                 return Text.InvalidProjectName;
             }
@@ -229,10 +230,11 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
 
             try
             {
-                if (!Path.IsPathFullyQualified(Path.GetFullPath(OutputDirectory.Trim())))
+                if (!Path.IsPathFullyQualified(OutputDirectory.Trim()))
                 {
                     return Text.FullOutputPathRequired;
                 }
+                _ = Path.GetFullPath(OutputDirectory.Trim());
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
@@ -259,7 +261,7 @@ public sealed class ProjectCreationForm : INotifyPropertyChanged
 
         return new LakonaProjectCreationRequest(
             ProjectName.Trim(),
-            OutputDirectory.Trim(),
+            Path.GetFullPath(OutputDirectory.Trim()),
             SelectedClient.Id switch
             {
                 "unity" => LakonaClientEngine.Unity,

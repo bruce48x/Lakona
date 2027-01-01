@@ -124,12 +124,23 @@ public sealed class ProjectCreationFormTests
     [InlineData("")]
     [InlineData("..")]
     [InlineData("bad/name")]
+    [InlineData("NUL.txt")]
+    [InlineData("bad.")]
     public void InvalidProjectName_PreventsCreation(string projectName)
     {
         var form = Form(HubLanguage.SimplifiedChinese);
         form.ProjectName = projectName;
 
         Assert.False(form.CanCreate);
+    }
+
+    [Fact]
+    public void RelativeLocationDoesNotDependOnHubWorkingDirectory()
+    {
+        var form = Form(HubLanguage.SimplifiedChinese);
+        form.OutputDirectory = "Relative";
+        Assert.False(form.CanCreate);
+        Assert.False(Path.IsPathFullyQualified(form.TargetPath));
     }
 
     [Fact]

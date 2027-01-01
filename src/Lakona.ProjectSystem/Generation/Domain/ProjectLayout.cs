@@ -15,8 +15,11 @@ internal sealed record ProjectLayout(
 {
     public static ProjectLayout Create(string projectName, string? outputPath)
     {
-        var effectiveOutputPath = string.IsNullOrWhiteSpace(outputPath) ? Directory.GetCurrentDirectory() : outputPath;
-        var safeName = string.IsNullOrWhiteSpace(projectName) ? "MyGame" : projectName;
+        if (!LakonaProjectCreationRules.IsValidProjectName(projectName))
+            throw new LakonaProjectCreationException("Choose a single portable directory name for the project. Use --output for its parent.");
+        var safeName = projectName.Trim();
+        var effectiveOutputPath = string.IsNullOrWhiteSpace(outputPath)
+            ? Directory.GetCurrentDirectory() : Path.GetFullPath(outputPath);
         var asciiWords = GetAsciiWords(safeName);
         var compactName = string.Concat(asciiWords);
         if (string.IsNullOrEmpty(compactName))

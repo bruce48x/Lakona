@@ -2,6 +2,20 @@ namespace Lakona.ProjectSystem;
 
 public static class LakonaProjectCreationRules
 {
+    // A new project is one portable directory entry. Client-only reservations
+    // such as Shared and Server do not apply to the project itself.
+    public static bool IsValidProjectName(string? value)
+    {
+        var name = value?.Trim();
+        if (string.IsNullOrEmpty(name) || name.EndsWith('.') || name.Any(char.IsControl)
+            || name.IndexOfAny(['<', '>', ':', '"', '/', '\\', '|', '?', '*']) >= 0)
+            return false;
+
+        var stem = name.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
+        return stem is not ("CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$")
+            && !(stem.Length == 4 && stem[..3] is "COM" or "LPT" && "123456789¹²³".Contains(stem[3]));
+    }
+
     public const LakonaTransport DefaultTransport = LakonaTransport.Kcp;
     public const LakonaSerializer DefaultSerializer = LakonaSerializer.MemoryPack;
 

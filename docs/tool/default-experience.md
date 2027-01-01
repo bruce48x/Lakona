@@ -14,6 +14,12 @@ These capabilities are part of the default application model. The tool should re
 
 ## Browser projects
 
+Project names identify one portable directory entry after trimming outer
+whitespace. Unicode and internal spaces are supported. Migrate scripts using
+`--name Team/Game` to `--output Team --name Game`. The CLI resolves a
+relative parent once from the current working directory. Hub requires a
+fully qualified parent and previews the resulting absolute project path.
+
 `lakona-tool new --name Arena --client-engine web` selects WebSocket and JSON
 without additional prompts. The [Web client](web-client.md) runs the same
 arena in an HTML page with no engine installation. Creating or adding a

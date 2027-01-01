@@ -6,7 +6,7 @@ internal sealed class ProjectSpecFactory
 {
     public LakonaProjectSpec Create(LakonaProjectCreationRequest request)
     {
-        var projectName = string.IsNullOrWhiteSpace(request.ProjectName) ? "MyGame" : request.ProjectName;
+        var projectName = request.ProjectName ?? "MyGame";
         var clientEngine = Map(request.ClientEngine);
         if (clientEngine == ClientEngine.Web &&
             (request.Transport != LakonaTransport.WebSocket || request.Serializer != LakonaSerializer.Json))
@@ -21,7 +21,7 @@ internal sealed class ProjectSpecFactory
             request.ClientEngineVersion is { } version ? Map(version) : null);
 
         return new LakonaProjectSpec(
-            projectName,
+            layout.ProjectName,
             layout,
             clientEngine,
             clientEngineVersion,
