@@ -403,7 +403,7 @@ public sealed class RpcServerHostBuilder
     public RpcServerHostBuilder UseAcceptor(IRpcConnectionAcceptor acceptor)
     {
         ArgumentNullException.ThrowIfNull(acceptor);
-        _acceptorFactory = _ => ValueTask.FromResult(acceptor);
+        _acceptorFactory = _ => new ValueTask<IRpcConnectionAcceptor>(acceptor);
         return this;
     }
 }

@@ -66,7 +66,7 @@ internal static class GeneratorTestHost
             out var appGeneratorDiagnostics);
 
         var appResult = new GeneratorRunResult(
-            string.Join(Environment.NewLine, updatedApp.SyntaxTrees.Skip(1).Select(static tree => tree.ToString())),
+            GeneratedSource(updatedApp),
             appGeneratorDiagnostics,
             updatedApp.GetDiagnostics());
 
@@ -92,7 +92,7 @@ internal static class GeneratorTestHost
             out var hotfixGeneratorDiagnostics);
 
         var hotfixResult = new GeneratorRunResult(
-            string.Join(Environment.NewLine, updatedHotfix.SyntaxTrees.Skip(1).Select(static tree => tree.ToString())),
+            GeneratedSource(updatedHotfix),
             hotfixGeneratorDiagnostics,
             updatedHotfix.GetDiagnostics());
 
@@ -143,7 +143,7 @@ internal static class GeneratorTestHost
             out var hotfixGeneratorDiagnostics);
 
         var result = new GeneratorRunResult(
-            string.Join(Environment.NewLine, updatedHotfix.SyntaxTrees.Skip(1).Select(static tree => tree.ToString())),
+            GeneratedSource(updatedHotfix),
             appGeneratorDiagnostics.Concat(hotfixGeneratorDiagnostics).ToArray(),
             updatedHotfix.GetDiagnostics());
 
@@ -180,9 +180,7 @@ internal static class GeneratorTestHost
             out var diagnostics);
 
         var result = new GeneratorRunResult(
-            string.Join(
-                Environment.NewLine,
-                updated.SyntaxTrees.Skip(1).Select(static tree => tree.ToString())),
+            GeneratedSource(updated),
             diagnostics,
             updated.GetDiagnostics());
 
@@ -220,11 +218,17 @@ internal static class GeneratorTestHost
             out var diagnostics);
 
         return new GeneratorRunResult(
-            string.Join(
-                Environment.NewLine,
-                updated.SyntaxTrees.Skip(1).Select(static tree => tree.ToString())),
+            GeneratedSource(updated),
             diagnostics,
             updated.GetDiagnostics());
+    }
+
+    private static string GeneratedSource(Compilation compilation)
+    {
+        var generated = compilation.SyntaxTrees.Skip(1).ToArray();
+        var violations = generated.SelectMany(ValueTaskUsage.Violations).ToArray();
+        Xunit.Assert.True(violations.Length == 0, string.Join(Environment.NewLine, violations));
+        return string.Join(Environment.NewLine, generated.Select(tree => tree.ToString()));
     }
 
     private static MetadataReference[] CreateDefaultReferences()

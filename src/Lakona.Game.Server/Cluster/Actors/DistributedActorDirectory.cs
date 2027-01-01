@@ -415,7 +415,7 @@ internal sealed class DistributedActorDirectory :
     internal ValueTask<ActorDirectorySnapshotReply> HandleActivationSnapshotAsync(
         ActorDirectoryActivationSnapshotRequest request,
         CancellationToken cancellationToken) =>
-        ServeSnapshotAsync(request.View, _ => ValueTask.FromResult(ReadActivationSnapshot(request)),
+        ServeSnapshotAsync(request.View, _ => new ValueTask<ActorDirectorySnapshotReply>(ReadActivationSnapshot(request)),
             UnavailableSnapshot, cancellationToken);
 
     private static ActorDirectorySnapshotReply UnavailableSnapshot(long view) => new() { Available = false, View = view };
@@ -462,7 +462,7 @@ internal sealed class DistributedActorDirectory :
     internal ValueTask<ActorDirectoryAcknowledgeReply> HandleAcknowledgeAsync(
         ActorDirectorySnapshotAcknowledgeRequest request,
         CancellationToken cancellationToken) =>
-        ServeSnapshotAsync(request.View, _ => ValueTask.FromResult(ApplyAcknowledgement(request)),
+        ServeSnapshotAsync(request.View, _ => new ValueTask<ActorDirectoryAcknowledgeReply>(ApplyAcknowledgement(request)),
             static view => new ActorDirectoryAcknowledgeReply { Applied = false, View = view }, cancellationToken);
 
     private ActorDirectoryAcknowledgeReply ApplyAcknowledgement(ActorDirectorySnapshotAcknowledgeRequest request)

@@ -396,7 +396,7 @@ public sealed partial class HotfixManager
     }
 
     private static ValueTask JoinShutdown(Task shutdown) =>
-        shutdown.IsCompleted ? ValueTask.CompletedTask : new ValueTask(shutdown);
+        shutdown.IsCompleted ? default : new ValueTask(shutdown);
 
     private async Task CompleteShutdownAsync(TaskCompletionSource completion, CancellationToken cancellationToken)
     {

@@ -83,7 +83,7 @@ namespace Lakona.Game.Server.Hotfix.Generators
             builder.AppendLine("            method.MethodName,");
             builder.AppendLine("            method.RemoteMethodId,");
             builder.AppendLine("            request,");
-            builder.AppendLine("            (actorId, value, ct) => global::System.Threading.Tasks.ValueTask.FromResult(global::Lakona.Game.Server.Actors.HotfixActorMailboxDispatch.TryTell<TActor, TRequest>(");
+            builder.AppendLine("            (actorId, value, ct) => new global::System.Threading.Tasks.ValueTask<global::Lakona.Game.Server.Actors.ActorTellResult>(global::Lakona.Game.Server.Actors.HotfixActorMailboxDispatch.TryTell<TActor, TRequest>(");
             builder.AppendLine("                runtime, actorId, runtimeAccessor, method.RemoteMethodId, value, admissionGate, ct)),");
             builder.AppendLine("            cancellationToken);");
             builder.AppendLine("    }");
