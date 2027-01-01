@@ -23,6 +23,10 @@ blog/        Hugo article sources
   behind explicit interfaces owned by Core.
 - `Lakona.Rpc.Client` and `Lakona.Rpc.Server` depend on `Lakona.Rpc.Core`, not
   on concrete transport or serializer packages.
+- Grant internal access only to a test assembly that exercises an internal
+  member of the provider. When removing or moving its last use, rebuild the
+  consumer in Debug and Release without that grant, run the affected tests
+  and check the provider's assembly metadata.
 - Transport packages own transport behavior without leaking transport-specific
   assumptions into core RPC code. Serializer packages do not own transport,
   session, or dispatch behavior.

@@ -6,6 +6,25 @@ namespace Lakona.RepositoryGuards.Tests;
 
 public sealed class PackageOwnershipRepositoryTests
 {
+    [Theory]
+    [InlineData("Lakona.Rpc.Server", "Lakona.Game.Cluster.Rpc.Tests")]
+    [InlineData("Lakona.Hub.Installation", "Lakona.Hub.Tests")]
+    public void Public_only_consumers_do_not_receive_internal_access(string provider, string consumer)
+    {
+        var path = Path.Combine(RepositoryRoot.Find(), "src", provider, $"{provider}.csproj");
+        Assert.DoesNotContain(consumer, DeclaredFriends(XDocument.Load(path)), StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static IEnumerable<string> DeclaredFriends(XDocument project) =>
+        project.Descendants("InternalsVisibleTo")
+            .Select(static element => (string?)element.Attribute("Include") ?? "")
+            .Concat(project.Descendants("AssemblyAttribute")
+                .Where(static element => (string?)element.Attribute("Include") is
+                    "System.Runtime.CompilerServices.InternalsVisibleTo" or
+                    "System.Runtime.CompilerServices.InternalsVisibleToAttribute")
+                .Select(static element => (string?)element.Element("_Parameter1") ?? ""))
+            .Select(static value => value.Split(',')[0].Trim());
+
     [Fact]
     public void Project_system_is_an_internal_module_without_package_identity()
     {
@@ -224,19 +243,7 @@ public sealed class PackageOwnershipRepositoryTests
         {
             var owner = Path.GetFileNameWithoutExtension(projectPath);
             var project = XDocument.Load(projectPath);
-            var targets = project
-                .Descendants("InternalsVisibleTo")
-                .Select(static element => (string?)element.Attribute("Include"))
-                .Concat(project
-                    .Descendants("AssemblyAttribute")
-                    .Where(static attribute => string.Equals(
-                        (string?)attribute.Attribute("Include"),
-                        "System.Runtime.CompilerServices.InternalsVisibleTo",
-                        StringComparison.Ordinal))
-                    .SelectMany(static attribute => attribute
-                        .Elements()
-                        .Where(static parameter => parameter.Name.LocalName == "_Parameter1")
-                        .Select(static parameter => parameter.Value.Trim())));
+            var targets = DeclaredFriends(project);
 
             productionFriends.AddRange(targets
                 .Where(static target => IsProductionFriend(target))
