@@ -28,18 +28,23 @@ internal static class NotificationProxyTestHost
             var channel = await channelReady.Task.WaitAsync(deadline.Token);
             using var caller = new CancellationTokenSource();
             await invoke(channel, caller.Token);
-            Assert.Equal(acceptsToken ? caller.Token : CancellationToken.None, transport.LastToken);
             using var frame = TransportFrame.CopyOf(transport.Push!);
             using var push = RpcEnvelopeCodec.DecodePush(frame);
             Assert.Equal(42, push.ServiceId);
             Assert.Equal(2, push.MethodId);
             Assert.Equal("{\"Value\":7}", System.Text.Encoding.UTF8.GetString(push.Payload.Memory.Span));
 
-            caller.Cancel();
+            // A session can link the caller's token with its own shutdown token.
+            // Observe cancellation while the transport owns the active write.
+            transport.OnPush = caller.Cancel;
             if (acceptsToken)
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await invoke(channel, caller.Token));
             else
                 await invoke(channel, caller.Token); // No token parameter must keep the default send behavior.
+            Assert.True(caller.IsCancellationRequested);
+            transport.OnPush = null;
+            if (acceptsToken)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await invoke(channel, caller.Token));
 
             var expected = new IOException("send failed");
             transport.SendError = expected;
@@ -71,7 +76,7 @@ internal static class NotificationProxyTestHost
     {
         private int _received;
         public bool IsConnected { get; private set; } = true;
-        public CancellationToken LastToken { get; private set; }
+        public Action? OnPush { get; set; }
         public byte[]? Push { get; private set; }
         public Exception? SendError { get; set; }
         public ValueTask ConnectAsync(CancellationToken ct = default) => default;
@@ -79,7 +84,7 @@ internal static class NotificationProxyTestHost
         {
             if (RpcEnvelopeCodec.PeekFrameType(frame.Span) == RpcFrameType.Push)
             {
-                LastToken = ct;
+                OnPush?.Invoke();
                 ct.ThrowIfCancellationRequested();
                 if (SendError is not null) throw SendError;
                 Push = frame.ToArray();
