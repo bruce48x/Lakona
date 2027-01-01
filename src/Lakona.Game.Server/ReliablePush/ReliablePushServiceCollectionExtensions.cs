@@ -11,19 +11,7 @@ public static class ReliablePushServiceCollectionExtensions
     public static IServiceCollection AddLakonaGameServerReliablePush(
         this IServiceCollection services,
         Action<ReliablePushOptions>? configure = null)
-    {
-        var options = new ReliablePushOptions();
-        configure?.Invoke(options);
-        if (options.MaxPendingPerSession <= 0 || options.MaxPendingBytesPerSession <= 0 || options.MaxPendingBytesPerProcess <= 0)
-            throw new ArgumentOutOfRangeException(nameof(configure), "Reliable push retention limits must be positive.");
-
-        services.TryAddSingleton(options);
-        services.TryAddSingleton<IReliablePushReplayBuffer, ReliablePushReplayBuffer>();
-        services.TryAddSingleton<IReliablePushRuntime, ReliablePushRuntime>();
-        services.TryAddEnumerable(
-            ServiceDescriptor.Singleton<IGameSessionLifecycleHandler, ReliablePushSessionLifecycleHandler>());
-        return services;
-    }
+        => Register(services, new ReliablePushOptions(), configure);
 
     public static IServiceCollection AddLakonaGameServerReliablePush(
         this IServiceCollection services,
@@ -31,25 +19,31 @@ public static class ReliablePushServiceCollectionExtensions
         Action<ReliablePushOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
-
-        return services.AddLakonaGameServerReliablePush(options =>
-        {
-            var section = GetRuntimeSection(configuration).GetSection("ReliablePush");
-            if (int.TryParse(section["MaxPendingPerSession"], out var maxPending))
-            {
-                options.MaxPendingPerSession = maxPending;
-            }
-
-            options.MaxPendingBytesPerSession = LakonaConfigurationReader.ReadInt(section,
-                nameof(options.MaxPendingBytesPerSession), options.MaxPendingBytesPerSession);
-            options.MaxPendingBytesPerProcess = LakonaConfigurationReader.ReadInt(section,
-                nameof(options.MaxPendingBytesPerProcess), options.MaxPendingBytesPerProcess);
-            configure?.Invoke(options);
-        });
+        return Register(services, ReliablePushOptions.FromConfiguration(
+            configuration.GetSection("Lakona:ReliablePush")), configure);
     }
 
-    private static IConfigurationSection GetRuntimeSection(IConfiguration configuration)
+    internal static void AddRuntimeReliablePush(this IServiceCollection services)
     {
-        return configuration.GetSection("Lakona");
+        services.TryAddSingleton(provider => provider.GetRequiredService<LakonaGameRuntimeOptions>().ReliablePush);
+        AddServices(services);
+    }
+
+    private static IServiceCollection Register(IServiceCollection services, ReliablePushOptions options,
+        Action<ReliablePushOptions>? configure)
+    {
+        configure?.Invoke(options);
+        options.Validate();
+        services.TryAddSingleton(options);
+        AddServices(services);
+        return services;
+    }
+
+    private static void AddServices(IServiceCollection services)
+    {
+        services.TryAddSingleton<IReliablePushReplayBuffer, ReliablePushReplayBuffer>();
+        services.TryAddSingleton<IReliablePushRuntime, ReliablePushRuntime>();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IGameSessionLifecycleHandler, ReliablePushSessionLifecycleHandler>());
     }
 }

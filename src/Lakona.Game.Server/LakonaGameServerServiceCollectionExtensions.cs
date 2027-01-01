@@ -96,14 +96,7 @@ public static class LakonaGameServerServiceCollectionExtensions
             options.Sessions.Cleanup.ApplyTo(sessionOptions);
         });
 
-        if (configuration is null)
-        {
-            services.AddLakonaGameServerReliablePush();
-        }
-        else
-        {
-            services.AddLakonaGameServerReliablePush(configuration);
-        }
+        services.AddRuntimeReliablePush();
 
         services.AddLogging();
         services.AddLakonaGameRuntimeValidation();

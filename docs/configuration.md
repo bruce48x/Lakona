@@ -283,6 +283,15 @@ records retained per Game Session and defaults to 256.
 positive. These legacy key names now describe replay history. The process
 budget is shared across streams.
 
+The full host resolves `ReliablePushOptions` from the same bound runtime options
+used for validation. Standalone `AddLakonaGameServerReliablePush(configuration)`
+uses the same three integer keys. Its optional configuration callback can
+override valid limits before registration. The first registration wins when
+the full host is added later. In that case the runtime options still describe
+the configuration file and the registered `ReliablePushOptions` are effective.
+The replay buffer captures these limits when constructed. Changing the options
+object afterwards cannot resize existing history.
+
 A full window evicts the oldest records first. Active delivery and replay
 keep their bytes charged until they finish. When a new record cannot fit,
 the gateway advances that stream's replay floor and still attempts live

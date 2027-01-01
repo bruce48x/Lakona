@@ -104,24 +104,12 @@ public sealed class LakonaGameRuntimeOptions
             Cluster = BindCluster(section.GetSection("Cluster")),
             Heartbeat = LakonaGameHeartbeatOptions.FromConfiguration(section.GetSection("Heartbeat")),
             Sessions = LakonaSessionHostingOptions.FromConfiguration(section.GetSection("Sessions")),
-            ReliablePush = BindReliablePush(section.GetSection("ReliablePush")),
+            ReliablePush = ReliablePushOptions.FromConfiguration(section.GetSection("ReliablePush")),
             Notifications = LakonaNotificationOptions.FromConfiguration(
                 section.GetSection("Notifications")),
             Timers = LakonaTimerHostingOptions.FromConfiguration(section.GetSection("Timers")),
             Health = LakonaHealthOptions.FromConfiguration(section.GetSection("Health")),
             Management = LakonaManagementOptions.FromConfiguration(section.GetSection("Management"))
-        };
-    }
-
-    private static ReliablePushOptions BindReliablePush(IConfiguration section)
-    {
-        var defaults = new ReliablePushOptions();
-        return new ReliablePushOptions
-        {
-            MaxPendingPerSession = LakonaConfigurationReader.ReadInt(
-                section,
-                "MaxPendingPerSession",
-                defaults.MaxPendingPerSession)
         };
     }
 
