@@ -22,24 +22,11 @@ internal sealed class DotNetCommandRunner : IDotNetCommandRunner
         ArgumentException.ThrowIfNullOrWhiteSpace(workingDirectory);
         ArgumentNullException.ThrowIfNull(arguments);
 
+        cancellationToken.ThrowIfCancellationRequested();
         var startInfo = CreateStartInfo(workingDirectory, arguments);
 
         using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start dotnet.");
-        using var cancellationRegistration = cancellationToken.Register(
-            static state =>
-            {
-                var process = (Process)state!;
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-            },
-            process);
-        var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        var output = await outputTask.ConfigureAwait(false);
-        var error = await errorTask.ConfigureAwait(false);
+        var (output, error) = await ChildCommand.CaptureAsync(process, cancellationToken).ConfigureAwait(false);
         return new DotNetCommandResult(process.ExitCode, output, error);
     }
 

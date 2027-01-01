@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text;
 using Lakona.ProjectSystem.Generation.Execution;
 
 namespace Lakona.ProjectSystem.Generation.Infrastructure;
@@ -26,7 +25,8 @@ internal sealed class GitCommandRunner : IGitCommandRunner
             startInfo.ArgumentList.Add(arg);
         }
 
-        Process? process = null;
+        cancellationToken.ThrowIfCancellationRequested();
+        Process? process;
         try
         {
             process = Process.Start(startInfo);
@@ -41,37 +41,10 @@ internal sealed class GitCommandRunner : IGitCommandRunner
             return new GitCommandResult(-1, "", "Failed to start git process.");
         }
 
-        var stdOut = new StringBuilder();
-        var stdErr = new StringBuilder();
-
-        process.OutputDataReceived += (_, e) =>
+        using (process)
         {
-            if (e.Data is not null) stdOut.AppendLine(e.Data);
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is not null) stdErr.AppendLine(e.Data);
-        };
-
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-
-        try
-        {
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            var (output, error) = await ChildCommand.CaptureAsync(process, cancellationToken).ConfigureAwait(false);
+            return new GitCommandResult(process.ExitCode, output.TrimEnd(), error.TrimEnd());
         }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            throw;
-        }
-
-        return new GitCommandResult(
-            process.ExitCode,
-            stdOut.ToString().TrimEnd(),
-            stdErr.ToString().TrimEnd());
     }
 }

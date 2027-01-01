@@ -140,18 +140,18 @@ internal static class UnityPackageResolver
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
-        try { await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false); }
+        string log;
+        try
+        {
+            var (output, error) = await ChildCommand.CaptureAsync(process, deadline.Token).ConfigureAwait(false);
+            log = output + error;
+        }
         catch (OperationCanceledException)
         {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync().ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             throw new LakonaProjectCreationException("Unity package resolution timed out after 3 minutes.");
         }
 
-        var log = await output.ConfigureAwait(false) + await error.ConfigureAwait(false);
         if (process.ExitCode != 0)
             throw new LakonaProjectCreationException($"Cannot resolve Unity dependencies for netstandard2.1. {log.Trim()}");
     }
