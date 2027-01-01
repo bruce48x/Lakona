@@ -8,7 +8,7 @@ internal static class LinuxServerArchive
         | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
     private const UnixFileMode Execute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
 
-    public static void Create(string root, string destination, string entryAssembly, CancellationToken cancellationToken)
+    public static async Task CreateAsync(string root, string destination, string entryAssembly, CancellationToken cancellationToken)
     {
         var appHost = Path.GetFileNameWithoutExtension(entryAssembly);
         using var archive = new ZipOutputStream(File.Open(destination, FileMode.CreateNew, FileAccess.Write));
@@ -36,7 +36,7 @@ internal static class LinuxServerArchive
             if (!directory)
             {
                 using var input = File.OpenRead(item.FullName);
-                input.CopyTo(archive);
+                await input.CopyToAsync(archive, cancellationToken).ConfigureAwait(false);
             }
             archive.CloseEntry();
         }

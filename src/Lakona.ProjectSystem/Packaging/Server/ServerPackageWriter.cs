@@ -224,40 +224,11 @@ internal sealed class ServerPackageWriter : IServerPackageWriter
 
             await validator.ValidateAsync(stagedApp, manifest, cancellationToken).ConfigureAwait(false);
 
-            var temporaryZipPath = Path.Combine(outputDirectory, $".{Path.GetFileName(finalZipPath)}.{Guid.NewGuid():N}.tmp");
-            try
-            {
-                if (File.Exists(temporaryZipPath))
-                {
-                    File.Delete(temporaryZipPath);
-                }
-
-                if (request.RuntimeIdentifier.StartsWith("linux-", StringComparison.OrdinalIgnoreCase))
-                {
-                    LinuxServerArchive.Create(stagedApp, temporaryZipPath, request.EntryAssembly, cancellationToken);
-                }
-                else
-                {
-                    ZipFile.CreateFromDirectory(stagedApp, temporaryZipPath);
-                }
-                try
-                {
-                    File.Move(temporaryZipPath, finalZipPath);
-                }
-                catch (IOException exception) when (File.Exists(finalZipPath) || Directory.Exists(finalZipPath))
-                {
-                    throw new InvalidOperationException($"Package already exists: '{finalZipPath}'.", exception);
-                }
-
-                return finalZipPath;
-            }
-            finally
-            {
-                if (File.Exists(temporaryZipPath))
-                {
-                    File.Delete(temporaryZipPath);
-                }
-            }
+            return await PackageArchive.PublishAsync(finalZipPath,
+                (path, token) => request.RuntimeIdentifier.StartsWith("linux-", StringComparison.OrdinalIgnoreCase)
+                    ? LinuxServerArchive.CreateAsync(stagedApp, path, request.EntryAssembly, token)
+                    : ZipFile.CreateFromDirectoryAsync(stagedApp, path, token), cancellationToken)
+                .ConfigureAwait(false);
         }
         finally
         {

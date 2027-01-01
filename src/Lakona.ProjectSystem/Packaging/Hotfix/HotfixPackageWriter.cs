@@ -147,30 +147,9 @@ internal sealed class HotfixPackageWriter
                 throw new InvalidOperationException($"Package already exists: '{zipPath}'.");
             }
 
-            var temporaryZipPath = Path.Combine(
-                outputDirectory,
-                $".{Path.GetFileName(zipPath)}.{Guid.NewGuid():N}.tmp");
-            try
-            {
-                ZipFile.CreateFromDirectory(staging, temporaryZipPath);
-                try
-                {
-                    File.Move(temporaryZipPath, zipPath);
-                }
-                catch (IOException exception) when (File.Exists(zipPath) || Directory.Exists(zipPath))
-                {
-                    throw new InvalidOperationException($"Package already exists: '{zipPath}'.", exception);
-                }
-
-                return zipPath;
-            }
-            finally
-            {
-                if (File.Exists(temporaryZipPath))
-                {
-                    File.Delete(temporaryZipPath);
-                }
-            }
+            return await PackageArchive.PublishAsync(zipPath,
+                (path, token) => ZipFile.CreateFromDirectoryAsync(staging, path, token), cancellationToken)
+                .ConfigureAwait(false);
         }
         finally
         {
