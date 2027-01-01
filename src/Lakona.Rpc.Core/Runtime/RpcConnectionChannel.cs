@@ -36,6 +36,9 @@ public sealed class RpcConnectionChannel : IDisposable
 
     public bool TimedOut => _keepAliveState.TimedOut;
 
+    /// <summary>The first write failure for which the transport also reported disconnection.</summary>
+    public Exception? TerminalWriteFailure => _sender.TerminalFailure;
+
     /// <summary>
     ///     Resets connection activity after a transport has connected or reconnected.
     /// </summary>

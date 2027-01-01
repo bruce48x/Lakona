@@ -40,6 +40,19 @@ arbitrary third-party implementation cooperates. See
 
 ## Completion, Cancellation, And Connection State
 
+Await `RpcClientRuntime.StartAsync` before calling a method. A call in
+`Created` or `Connecting` throws `InvalidOperationException` before reserving
+an ID, encoding or entering the transport, even for a preconnected endpoint.
+Move any early calls in existing wrappers after startup completes.
+
+A failed request write while the transport still reports a usable connection
+fails that call. When a failed write also reports `IsConnected == false`, the
+serialized writer stops entering the transport for later frames. The client
+uses its normal shutdown and response drain, preserving the first terminal
+reason. A transport that cannot guarantee frame boundaries after a partial
+write must mark itself disconnected before reporting the failure. No request
+is retried automatically.
+
 A successful send means the implementation has accepted the complete frame and
 no longer borrows the caller's memory. It does not prove peer receipt or RPC
 execution; transports may buffer data or retransmit it after the send completes.

@@ -204,6 +204,36 @@ public sealed class RpcClientLifecycleTests
         Assert.Equal(current, change.CurrentState);
     }
 
+    [Fact]
+    public async Task CreatedAndConnectingRejectCallsEvenWithAnOpenTransport()
+    {
+        var transport = new PausedConnectTransport(false) { AlreadyOpen = true };
+        await using var client = new RpcClientRuntime(transport, new JsonRpcSerializer());
+        var encodes = 0;
+        void Reject()
+        {
+            Assert.Throws<InvalidOperationException>(() => { _ = client.CallRawAsync(1, 1, _ => encodes++); });
+            Assert.Equal(0, encodes);
+            Assert.Equal(0, transport.SendCount);
+        }
+
+        Reject();
+        var connecting = client.StartAsync().AsTask();
+        try
+        {
+            await transport.Connecting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Reject();
+        }
+        finally { transport.Release.TrySetResult(); }
+        await connecting;
+        using var cancel = new CancellationTokenSource();
+        var call = client.CallRawAsync(1, 1, _ => encodes++, cancel.Token).AsTask();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+        Assert.Equal(1, encodes);
+        Assert.Equal(1, transport.SendCount);
+    }
+
     private sealed class PausedConnectTransport(bool observeCancellation) : ITransport
     {
         public TaskCompletionSource Connecting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -212,7 +242,9 @@ public sealed class RpcClientLifecycleTests
         public int DisposeCount;
         public int ReceiveCount;
         public Exception? ConnectError;
-        public bool IsConnected { get; private set; }
+        public int SendCount;
+        public bool AlreadyOpen;
+        public bool IsConnected => AlreadyOpen;
         public async ValueTask ConnectAsync(CancellationToken ct = default)
         {
             using var registration = ct.Register(() => Canceled.TrySetResult());
@@ -220,16 +252,20 @@ public sealed class RpcClientLifecycleTests
             await Release.Task;
             if (observeCancellation) ct.ThrowIfCancellationRequested();
             if (ConnectError is not null) throw ConnectError;
-            IsConnected = true;
+            AlreadyOpen = true;
         }
-        public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default) => default;
+        public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
+        {
+            SendCount++;
+            return default;
+        }
         public async ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
             Interlocked.Increment(ref ReceiveCount);
             await Task.Delay(Timeout.InfiniteTimeSpan, ct);
             return TransportFrame.Empty;
         }
-        public ValueTask DisposeAsync() { DisposeCount++; IsConnected = false; return default; }
+        public ValueTask DisposeAsync() { DisposeCount++; AlreadyOpen = false; return default; }
     }
 
     private sealed class FailingKeepAliveTransport : ITransport

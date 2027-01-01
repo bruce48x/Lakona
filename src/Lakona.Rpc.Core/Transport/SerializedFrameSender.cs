@@ -14,6 +14,9 @@ internal sealed class SerializedFrameSender : IDisposable
     private int _pendingFrames;
     private bool _draining;
     private bool _disposed;
+    private volatile Exception? _terminalFailure;
+
+    internal Exception? TerminalFailure => _terminalFailure;
 
     public SerializedFrameSender(ITransport transport, RpcKeepAliveState keepAliveState)
     {
@@ -31,6 +34,8 @@ internal sealed class SerializedFrameSender : IDisposable
         lock (_gate)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(SerializedFrameSender));
+            if (_terminalFailure is { } failure)
+                throw new InvalidOperationException("The transport closed during a frame write.", failure);
             if (frame.Length > MaximumPendingBytes - _pendingBytes || _pendingFrames >= MaximumPendingFrames)
                 throw new InvalidOperationException("RPC send queue capacity exceeded (128 MiB or 65536 frames per connection).");
             _pendingBytes += frame.Length;
@@ -79,14 +84,26 @@ internal sealed class SerializedFrameSender : IDisposable
     {
         while (true)
         {
-            Exception? failure = null;
-            try
+            // Only this drain may enter the transport. Latch a confirmed close
+            // before the next frame, even if the client has not resumed yet.
+            var failure = _terminalFailure;
+            if (failure is null)
             {
-                work.Cancellation.ThrowIfCancellationRequested();
-                await _transport.SendFrameAsync(work.Frame, work.Cancellation).ConfigureAwait(_scheduler.IsSingleThreaded);
-                _keepAliveState.MarkSent();
+                var writing = false;
+                try
+                {
+                    work.Cancellation.ThrowIfCancellationRequested();
+                    writing = true;
+                    await _transport.SendFrameAsync(work.Frame, work.Cancellation).ConfigureAwait(_scheduler.IsSingleThreaded);
+                    writing = false;
+                    _keepAliveState.MarkSent();
+                }
+                catch (Exception error) when (writing && !_transport.IsConnected)
+                {
+                    _terminalFailure = failure = error;
+                }
+                catch (Exception error) { failure = error; }
             }
-            catch (Exception error) { failure = error; }
 
             var completion = work.Completion;
             var cancellation = work.Cancellation;

@@ -230,8 +230,12 @@ public class RpcClientRuntimeTests
 
         await client.StartAsync();
 
+        await serverTransport.ConnectAsync();
         var callTask = client.CallAsync(EchoMethod, "pending").AsTask();
-        await Task.Delay(50);
+        using (var requestFrame = await serverTransport.ReceiveFrameAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
+        using (var request = RpcEnvelopeCodec.DecodeRequest(requestFrame))
+            Assert.Equal("pending", serializer.Deserialize<string>(request.Payload.Memory));
+        Assert.False(callTask.IsCompleted);
         await client.DisposeAsync();
 
         await Assert.ThrowsAsync<ObjectDisposedException>(() => callTask);
@@ -262,6 +266,10 @@ public class RpcClientRuntimeTests
 
         Assert.Equal("send failed", ex.Message);
         Assert.Equal(0, GetPendingRequestCount(client));
+        Assert.Equal(RpcClientConnectionState.Connected, client.ConnectionState);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.CallAsync(EchoMethod, "next").AsTask());
+        Assert.Equal(2, transport.SendCount);
 
         await client.DisposeAsync();
     }
@@ -341,11 +349,14 @@ public class RpcClientRuntimeTests
         await server.StartAsync();
 
         var client = new RpcClientRuntime(clientTransport, serializer);
-        client.RegisterNotificationHandler(NotifyNotificationMethod, _ => throw new InvalidOperationException("notification exploded"));
+        var observed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.NotificationHandlerException += context => observed.TrySetResult(context.Exception);
+        var failure = new InvalidOperationException("notification exploded");
+        client.RegisterNotificationHandler(NotifyNotificationMethod, _ => throw failure);
 
         await client.StartAsync();
         await server.SendNotificationAsync(1, 1, "boom");
-        await Task.Delay(50);
+        Assert.Same(failure, await observed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
 
         var response = await client.CallAsync(EchoMethod, "still-alive");
         Assert.Equal("STILL-ALIVE", response);
@@ -960,6 +971,7 @@ public class RpcClientRuntimeTests
     private sealed class ThrowingSendClientTransport : ITransport
     {
         public bool IsConnected { get; private set; }
+        public int SendCount { get; private set; }
 
         public ValueTask ConnectAsync(CancellationToken ct = default)
         {
@@ -969,6 +981,7 @@ public class RpcClientRuntimeTests
 
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
         {
+            SendCount++;
             throw new InvalidOperationException("send failed");
         }
 

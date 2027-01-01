@@ -391,20 +391,24 @@ namespace Lakona.Rpc.Client
                         elapsed, response.ErrorMessage, rpcMethod, snapshot);
                 }
             });
-            var id = _pending.Reserve(ref _nextId, call);
-            if (call.Task.IsCompleted) return call.Task;
+            uint id;
+            // A connected socket does not imply that the runtime owns its receive
+            // and dispatch loops yet. Publish the pending call and send together.
+            lock (_lifecycleGate)
+            {
+                ThrowIfDisposed();
+                if (_sendsStopped || _connection.TerminalWriteFailure is not null)
+                    throw new InvalidOperationException("RPC connection has ended.", _disconnectReason ?? _connection.TerminalWriteFailure);
+                if (_connectionState != RpcClientConnectionState.Connected)
+                    throw new InvalidOperationException("Await StartAsync before making RPC calls.");
+                id = _pending.Reserve(ref _nextId, call);
+                if (call.Task.IsCompleted) return call.Task;
+                _activeSends++;
+            }
             TransportFrame? frame = null;
-            var ownsSend = false;
+            var ownsSend = true;
             try
             {
-                // Reserve before encoding: shutdown must also join calls already creating their frame.
-                lock (_lifecycleGate)
-                {
-                    if (_sendsStopped)
-                        throw new InvalidOperationException("RPC connection has ended.", _disconnectReason);
-                    _activeSends++;
-                    ownsSend = true;
-                }
                 ct.ThrowIfCancellationRequested();
                 frame = encode(id);
                 var snapshot = captureRequest?.Invoke();
@@ -444,7 +448,8 @@ namespace Lakona.Rpc.Client
             {
                 // Connection shutdown drains received responses before failing remaining calls.
                 // Its write cancellation must not win that race or replace the disconnect reason.
-                if (!_cts.IsCancellationRequested) _pending.Fail(id, error);
+                if (_connection.TerminalWriteFailure is { } terminal) StopConnection(terminal);
+                else if (!_cts.IsCancellationRequested) _pending.Fail(id, error);
             }
             finally { CompleteSend(); }
         }
@@ -852,6 +857,7 @@ namespace Lakona.Rpc.Client
 
         private void StopConnection(Exception? error = null)
         {
+            error = _connection.TerminalWriteFailure ?? error;
             if (error is not null)
                 Interlocked.CompareExchange(ref _disconnectReason, error, null);
             bool cancel;
