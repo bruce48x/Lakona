@@ -559,9 +559,10 @@ public sealed class LakonaAspNetCoreHttpHostTests
                 ]
             }
         };
-        var registry = new LakonaApplicationHttpEndpointRegistry(runtime);
+        await using var services = new ServiceCollection().AddLogging().AddRouting()
+            .AddSingleton(runtime).AddSingleton<LakonaApplicationHttpEndpointRegistry>().BuildServiceProvider();
+        var registry = services.GetRequiredService<LakonaApplicationHttpEndpointRegistry>();
         var invoker = new RecordingHotfixServiceInvoker();
-        await using var services = new ServiceCollection().BuildServiceProvider();
         var empty = new HotfixRuntimeSnapshot(invoker, services);
         var initial = new HotfixRuntimeSnapshot(
             invoker,
@@ -608,9 +609,10 @@ public sealed class LakonaAspNetCoreHttpHostTests
                 ]
             }
         };
-        var registry = new LakonaApplicationHttpEndpointRegistry(runtime);
+        await using var services = new ServiceCollection().AddLogging().AddRouting()
+            .AddSingleton(runtime).AddSingleton<LakonaApplicationHttpEndpointRegistry>().BuildServiceProvider();
+        var registry = services.GetRequiredService<LakonaApplicationHttpEndpointRegistry>();
         var invoker = new RecordingHotfixServiceInvoker();
-        await using var services = new ServiceCollection().BuildServiceProvider();
         var empty = new HotfixRuntimeSnapshot(invoker, services);
         var candidate = new HotfixRuntimeSnapshot(
             invoker,
@@ -627,6 +629,88 @@ public sealed class LakonaAspNetCoreHttpHostTests
             "references unknown service 'missing'",
             exception.Message,
             StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/jobs/{id}", "/JOBS/{name}", true)]
+    [InlineData("/jobs/{id:int}", "/jobs/{n:int}", true)]
+    [InlineData("/jobs/{id:missingPolicy}", "/jobs/list", true)]
+    [InlineData("/jobs/{id:min(bad)}", "/jobs/list", true)]
+    [InlineData("/jobs/{id}", "/jobs/list", false)]
+    [InlineData("/jobs/{id:int}", "/jobs/{name:alpha}", false)]
+    [InlineData("/jobs/{id:int}", "/jobs/{name}", false)]
+    public async Task Manifest_checks_routes_with_the_configured_matcher_before_publication(
+        string first, string second, bool rejected)
+    {
+        var runtime = new LakonaGameRuntimeOptions
+        {
+            Http = new LakonaHttpOptions
+            {
+                Listeners = [new LakonaHttpListenerOptions
+                {
+                    Id = "ingress", Port = 80, Services = ["a", "b"]
+                }]
+            }
+        };
+        await using var services = new ServiceCollection().AddLogging().AddRouting()
+            .AddSingleton(runtime).AddSingleton<LakonaApplicationHttpEndpointRegistry>().BuildServiceProvider();
+        var registry = services.GetRequiredService<LakonaApplicationHttpEndpointRegistry>();
+        var invoker = new RecordingHotfixServiceInvoker();
+        var empty = new HotfixRuntimeSnapshot(invoker, services);
+        var candidate = new HotfixRuntimeSnapshot(invoker, services,
+            [new HotfixHttpEndpointDescriptor("a", "GET", first), new HotfixHttpEndpointDescriptor("b", "GET", second)]);
+        var ct = TestContext.Current.CancellationToken;
+        if (rejected)
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                registry.ValidateAsync(empty, candidate, ct).AsTask());
+            Assert.Contains(first, error.Message);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                registry.PrepareAsync(empty, candidate, ct).AsTask());
+            Assert.Empty(registry.GetSource("ingress").Endpoints);
+        }
+        else
+        {
+            await registry.ValidateAsync(empty, candidate, ct);
+            await using var publication = await registry.PrepareAsync(empty, candidate, ct);
+            await publication.ActivateAsync(ct);
+            Assert.Equal(2, registry.GetSource("ingress").Endpoints.Count);
+        }
+    }
+
+    [Fact]
+    public async Task Literal_route_still_outranks_parameter_in_Kestrel()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var port = GetFreePort();
+        var runtime = new LakonaGameRuntimeOptions
+        {
+            Http = new LakonaHttpOptions
+            {
+                Listeners = [new LakonaHttpListenerOptions
+                {
+                    Id = "ingress", Port = port, Services = ["a", "b"]
+                }]
+            }
+        };
+        var gate = new DistributedWorkAdmissionGate();
+        gate.Open();
+        await using var app = BuildApplication(runtime, services =>
+        {
+            services.AddSingleton<IHotfixRuntimeAccessor>(
+                new RecordingHotfixRuntimeAccessor(new RecordingHotfixServiceInvoker()));
+            services.AddSingleton<IDistributedWorkAdmissionGate>(gate);
+            services.AddSingleton(new HotfixHttpEndpointDescriptor("a", "GET", "/jobs/{id}"));
+            services.AddSingleton(new HotfixHttpEndpointDescriptor("b", "GET", "/jobs/list"));
+        });
+        await app.StartAsync(ct);
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            Assert.Equal("PaymentContract:", await http.GetStringAsync($"http://127.0.0.1:{port}/jobs/list", ct));
+            Assert.Equal("OperationsContract:", await http.GetStringAsync($"http://127.0.0.1:{port}/jobs/abc", ct));
+        }
+        finally { await app.StopAsync(ct); }
     }
 
     private static WebApplication BuildApplication(

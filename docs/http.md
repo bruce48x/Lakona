@@ -109,6 +109,14 @@ listener id + HTTP method + route pattern
 Different listeners may therefore expose the same method and path without
 sharing the same handler contract. Duplicate ids, conflicting bind addresses,
 and duplicate route keys fail validation before any listener opens.
+During initial publication the host parses routes with ASP.NET Core and
+resolves each inline policy through the host's `ParameterPolicyFactory`.
+For a single listener and method, changing only parameter names does not
+distinguish two matches. For example, `/jobs/{id}` conflicts with
+`/jobs/{name}`, while `/jobs/list` retains literal priority over either.
+Distinct constraints remain eligible for routing. Applications must ensure
+their matches do not overlap at equal priority, particularly for custom
+constraints whose behavior cannot be inferred from their declarations.
 Physical-listener selection happens before ASP.NET route matching, so a literal,
 parameterized, catch-all, or differently cased route exposed on one listener
 cannot shadow or make routing ambiguous on another listener. Method and route

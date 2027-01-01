@@ -13,11 +13,13 @@ internal sealed class LakonaApplicationHttpEndpointRegistry :
     IHotfixRuntimePublicationParticipant
 {
     private readonly LakonaGameRuntimeOptions _runtime;
+    private readonly ParameterPolicyFactory _policies;
     private readonly IReadOnlyDictionary<string, LakonaApplicationHttpEndpointDataSource> _sources;
     private IReadOnlyList<HotfixHttpEndpointDescriptor>? _manifest;
 
-    public LakonaApplicationHttpEndpointRegistry(LakonaGameRuntimeOptions runtime)
+    public LakonaApplicationHttpEndpointRegistry(LakonaGameRuntimeOptions runtime, ParameterPolicyFactory policies)
     {
+        _policies = policies;
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _sources = runtime.Http.Listeners.ToDictionary(
             static listener => listener.Id,
@@ -57,22 +59,21 @@ internal sealed class LakonaApplicationHttpEndpointRegistry :
         cancellationToken.ThrowIfCancellationRequested();
 
         var candidateManifest = candidate.HttpEndpoints.ToArray();
-        ValidateCandidateManifest(candidateManifest);
+        var patterns = ValidateCandidateManifest(candidateManifest);
         if (_manifest is not null)
         {
             return new ValueTask<IHotfixRuntimePublicationTransaction>(
                 NoopHotfixRuntimePublicationTransaction.Instance);
         }
 
-        var nextEndpoints = BuildEndpoints(candidateManifest);
+        var nextEndpoints = BuildEndpoints(candidateManifest, patterns);
         return new ValueTask<IHotfixRuntimePublicationTransaction>(
             new PublicationTransaction(this, candidateManifest, nextEndpoints));
     }
 
-    private void ValidateCandidateManifest(
+    private RoutePattern[] ValidateCandidateManifest(
         IReadOnlyList<HotfixHttpEndpointDescriptor> candidateManifest)
     {
-        ValidateManifest(candidateManifest);
         if (_manifest is not null
             && !ManifestEquals(_manifest, candidateManifest))
         {
@@ -80,12 +81,15 @@ internal sealed class LakonaApplicationHttpEndpointRegistry :
                 "Application HTTP route manifest differs from the initial Hotfix generation. " +
                 "Adding, removing, or changing an HTTP service, method, or route requires a process restart.");
         }
+        return _manifest is null ? ValidateManifest(candidateManifest) : [];
     }
 
-    private void ValidateManifest(IReadOnlyList<HotfixHttpEndpointDescriptor> manifest)
+    private RoutePattern[] ValidateManifest(IReadOnlyList<HotfixHttpEndpointDescriptor> manifest)
     {
-        foreach (var endpoint in manifest)
+        var patterns = new RoutePattern[manifest.Count];
+        for (var slot = 0; slot < manifest.Count; slot++)
         {
+            var endpoint = manifest[slot];
             if (IsManagementRoute(endpoint.RoutePattern))
             {
                 throw new InvalidOperationException(
@@ -94,7 +98,13 @@ internal sealed class LakonaApplicationHttpEndpointRegistry :
 
             try
             {
-                _ = RoutePatternFactory.Parse(endpoint.RoutePattern);
+                var pattern = RoutePatternFactory.Parse(endpoint.RoutePattern);
+                foreach (var parameter in pattern.Parameters)
+                {
+                    foreach (var policy in parameter.ParameterPolicies)
+                        _ = _policies.Create(parameter, policy);
+                }
+                patterns[slot] = pattern;
             }
             catch (Exception exception)
             {
@@ -118,24 +128,22 @@ internal sealed class LakonaApplicationHttpEndpointRegistry :
                 }
             }
 
-            var duplicate = manifest
-                .Where(endpoint => listener.Services.Contains(
-                    endpoint.Service,
-                    StringComparer.OrdinalIgnoreCase))
-                .GroupBy(
-                    static endpoint => (endpoint.Method, endpoint.RoutePattern),
-                    HttpRouteKeyComparer.Instance)
-                .FirstOrDefault(static group => group.Count() > 1);
-            if (duplicate is not null)
+            var routes = new Dictionary<(string Method, RoutePattern Pattern), string>(HttpRouteKeyComparer.Instance);
+            for (var slot = 0; slot < manifest.Count; slot++)
             {
-                throw new InvalidOperationException(
-                    $"HTTP listener '{listener.Id}' has duplicate route {duplicate.Key.Method} {duplicate.Key.RoutePattern}.");
+                var endpoint = manifest[slot];
+                if (!listener.Services.Contains(endpoint.Service, StringComparer.OrdinalIgnoreCase)) continue;
+                var key = (endpoint.Method, patterns[slot]);
+                if (!routes.TryAdd(key, endpoint.RoutePattern))
+                    throw new InvalidOperationException(
+                        $"HTTP listener '{listener.Id}' has duplicate route {endpoint.Method} {routes[key]} and {endpoint.RoutePattern}.");
             }
         }
+        return patterns;
     }
 
     private IReadOnlyDictionary<string, IReadOnlyList<Endpoint>> BuildEndpoints(
-        IReadOnlyList<HotfixHttpEndpointDescriptor> manifest)
+        IReadOnlyList<HotfixHttpEndpointDescriptor> manifest, RoutePattern[] patterns)
     {
         var endpoints = new Dictionary<string, IReadOnlyList<Endpoint>>(
             StringComparer.OrdinalIgnoreCase);
@@ -158,7 +166,7 @@ internal sealed class LakonaApplicationHttpEndpointRegistry :
                         context,
                         listener,
                         endpointSlot),
-                    RoutePatternFactory.Parse(descriptor.RoutePattern),
+                    patterns[slot],
                     order: 0)
                 {
                     DisplayName =
@@ -264,25 +272,43 @@ internal sealed class LakonaApplicationHttpEndpointRegistry :
         public ValueTask DisposeAsync() => default;
     }
 
-    private sealed class HttpRouteKeyComparer :
-        IEqualityComparer<(string Method, string RoutePattern)>
+    // Names carry values to handlers, but do not distinguish incoming URLs.
+    // Compare segment structure and identical policies, not arbitrary constraint overlap.
+    private sealed class HttpRouteKeyComparer : IEqualityComparer<(string Method, RoutePattern Pattern)>
     {
         public static HttpRouteKeyComparer Instance { get; } = new();
 
-        public bool Equals(
-            (string Method, string RoutePattern) x,
-            (string Method, string RoutePattern) y)
+        public bool Equals((string Method, RoutePattern Pattern) x, (string Method, RoutePattern Pattern) y)
         {
-            return x.Method.Equals(y.Method, StringComparison.OrdinalIgnoreCase)
-                && x.RoutePattern.Equals(y.RoutePattern, StringComparison.OrdinalIgnoreCase);
+            if (!StringComparer.OrdinalIgnoreCase.Equals(x.Method, y.Method)
+                || x.Pattern.InboundPrecedence != y.Pattern.InboundPrecedence
+                || x.Pattern.PathSegments.Count != y.Pattern.PathSegments.Count) return false;
+            for (var index = 0; index < x.Pattern.PathSegments.Count; index++)
+            {
+                var left = x.Pattern.PathSegments[index].Parts;
+                var right = y.Pattern.PathSegments[index].Parts;
+                if (left.Count != right.Count) return false;
+                for (var part = 0; part < left.Count; part++)
+                    if (!SamePart(left[part], right[part])) return false;
+            }
+            return true;
         }
 
-        public int GetHashCode((string Method, string RoutePattern) obj)
+        private static bool SamePart(RoutePatternPart left, RoutePatternPart right) => (left, right) switch
         {
-            return HashCode.Combine(
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Method),
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.RoutePattern));
-        }
+            (RoutePatternLiteralPart a, RoutePatternLiteralPart b) =>
+                StringComparer.OrdinalIgnoreCase.Equals(a.Content, b.Content),
+            (RoutePatternSeparatorPart a, RoutePatternSeparatorPart b) =>
+                StringComparer.OrdinalIgnoreCase.Equals(a.Content, b.Content),
+            (RoutePatternParameterPart a, RoutePatternParameterPart b) =>
+                a.IsCatchAll == b.IsCatchAll
+                && a.ParameterPolicies.Select(policy => policy.Content)
+                    .SequenceEqual(b.ParameterPolicies.Select(policy => policy.Content), StringComparer.Ordinal),
+            _ => false
+        };
+
+        public int GetHashCode((string Method, RoutePattern Pattern) key) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(key.Method), key.Pattern.InboundPrecedence);
     }
 }
 
