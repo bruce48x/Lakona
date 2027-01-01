@@ -42,11 +42,11 @@ public sealed class ReliablePushByteBudgetTests
         foreach (var cursor in new long[] { -1, 0, 1544, 1802, long.MaxValue })
         {
             Assert.False(history.CanReplayFrom(A, cursor));
-            Assert.False(await history.TryReplayAsync(A, cursor, Send, () => throw new InvalidOperationException(), Token));
+            Assert.False(await history.TryReplayAsync(A, () => new(cursor), Send, () => throw new InvalidOperationException(), Token));
         }
-        Assert.True(await history.TryReplayAsync(A, 1801, Send, cancellationToken: Token));
+        Assert.True(await history.TryReplayAsync(A, static () => new(1801L), Send, cancellationToken: Token));
         Assert.Empty(delivered);
-        Assert.True(await history.TryReplayAsync(A, 1545, Send, cancellationToken: Token));
+        Assert.True(await history.TryReplayAsync(A, static () => new(1545L), Send, cancellationToken: Token));
         Assert.Equal(Enumerable.Range(1546, 256).Select(i => (long)i), delivered);
         Assert.Equal(1802, await history.TryPublishAsync(A, "next", 1802, static () => new(true), Send, Token));
     }
@@ -120,7 +120,7 @@ public sealed class ReliablePushByteBudgetTests
         await Publish(A, Token);
         await Publish(A, Token);
         var delivered = new List<long>();
-        var replay = history.TryReplayAsync(A, 0, async record =>
+        var replay = history.TryReplayAsync(A, static () => new(0L), async record =>
         {
             entered.TrySetResult();
             await release.Task.WaitAsync(Token);

@@ -156,20 +156,29 @@ public sealed class EndpointEncodedNotificationTests
         Assert.Equal(ClientNotificationStatus.Accepted, router.EnqueueGenerated<IEndpointProbeNotifications, EndpointProbePayload>(
             key, ServiceId, MethodId, nameof(IEndpointProbeNotifications.OnValue), payload));
         await router.WaitForIdleAsync(key, ct);
-        var first = await ReceiveAsync();
+        var first = await ReceiveAsync(client);
         if (reliable)
         {
             payload.Value = -1;
-            await owner.GetRequiredService<IReliablePushRuntime>().TryReplayAsync(key, connectionId, ct);
-            Assert.Equal(first, await ReceiveAsync());
+            const string replacementId = "resumed-connection";
+            LoopbackTransport.CreatePair(out var replacementClient, out var replacementTransport);
+            await using var resumed = replacementClient;
+            await using var replacement = TestRpcSession.Create(replacementTransport, ownerSerializer, true, connectionId: replacementId);
+            await resumed.ConnectAsync(ct);
+            await replacement.StartAsync(ct);
+            owner.GetRequiredService<GameFrameworkConnectionRegistry>().Set(replacementId, new RpcNotificationChannel(replacement));
+            await sessions.PrepareProfiledSessionBindingAsync(key, replacementId, profile, ct);
+            await sessions.CommitSessionBindingAsync(key, replacementId, ct);
+            Assert.True(await owner.GetRequiredService<IReliablePushRuntime>().TryReplayAsync(key, replacementId, ct));
+            Assert.Equal(first, await ReceiveAsync(resumed));
         }
 
         Assert.Equal(remote ? 0 : 1, ownerSerializer.Writes);
         Assert.Equal(remote ? 1 : 0, remoteSerializer.Writes);
 
-        async Task<byte[]> ReceiveAsync()
+        async Task<byte[]> ReceiveAsync(ITransport peer)
         {
-            using var frame = await client.ReceiveFrameAsync(ct);
+            using var frame = await peer.ReceiveFrameAsync(ct);
             using var push = RpcEnvelopeCodec.DecodePush(frame);
             Assert.Equal(ServiceId, push.ServiceId);
             Assert.Equal(MethodId, push.MethodId);

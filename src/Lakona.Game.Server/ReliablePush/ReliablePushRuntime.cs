@@ -119,8 +119,7 @@ internal sealed class ReliablePushRuntime : IReliablePushRuntime
         if (!await _sessions.GetReliablePushPolicyAsync(session, cancellationToken).ConfigureAwait(false))
             return true;
 
-        var cursor = _policies?.GetBindingPolicy(connectionId).LastReceivedSequence ?? 0;
-        return await _history.TryReplayAsync(session, cursor, async record =>
+        return await _history.TryReplayAsync(session, GetPendingCursorAsync, async record =>
         {
             if (await _sessions.GetConnectionIdAsync(session, cancellationToken).ConfigureAwait(false) != connectionId)
                 throw new InvalidOperationException("The connection was replaced during reliable replay.");
@@ -133,6 +132,15 @@ internal sealed class ReliablePushRuntime : IReliablePushRuntime
             if (!await _sessions.TryMarkReliableReplayReadyAsync(session, connectionId, cancellationToken).ConfigureAwait(false))
                 throw new InvalidOperationException("The connection can no longer complete reliable replay.");
         }, cancellationToken).ConfigureAwait(false);
+
+        async ValueTask<long?> GetPendingCursorAsync()
+        {
+            var pending = await _sessions.IsReliableReplayPendingAsync(session, cancellationToken).ConfigureAwait(false);
+            if (await _sessions.GetCurrentSessionAsync(connectionId, cancellationToken).ConfigureAwait(false) != session)
+                throw new InvalidOperationException("The connection no longer owns the replay binding.");
+            if (!pending) return null;
+            return _policies?.GetBindingPolicy(connectionId).LastReceivedSequence ?? 0;
+        }
     }
 
     private async ValueTask<ClientNotificationStatus> DispatchRecordAsync(

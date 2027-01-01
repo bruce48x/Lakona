@@ -259,9 +259,11 @@ public sealed partial class ReliablePushRecoveryOrderingTests
     }
 
     // The real history owns allocation, retention, locking and replay. Only entry to one operation is delayed.
-    private sealed class PausedBuffer : IReliablePushReplayBuffer
+    private sealed class PausedBuffer(int maxPending = 256) : IReliablePushReplayBuffer
     {
-        private readonly ReliablePushReplayBuffer _inner = new(new ReliablePushOptions());
+        private readonly ReliablePushReplayBuffer _inner = new(new ReliablePushOptions { MaxPendingPerSession = maxPending });
+        private int _attempts;
+        public TaskCompletionSource SecondReplayQueued { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool? PauseReplay { get; set; }
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Continue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -273,11 +275,14 @@ public sealed partial class ReliablePushRecoveryOrderingTests
             return await _inner.TryPublishAsync(ownerKey, kind, payload, canPublish, deliver, cancellationToken, retainedBytes);
         }
 
-        public async ValueTask<bool> TryReplayAsync(GameSessionKey ownerKey, long cursor, Func<ReliablePushRecord, ValueTask> deliver,
+        public async ValueTask<bool> TryReplayAsync(GameSessionKey ownerKey, Func<ValueTask<long?>> getPendingCursor,
+            Func<ReliablePushRecord, ValueTask> deliver,
             Func<ValueTask>? onReplayed = null, CancellationToken cancellationToken = default)
         {
             if (PauseReplay == true) await PauseAsync(cancellationToken);
-            return await _inner.TryReplayAsync(ownerKey, cursor, deliver, onReplayed, cancellationToken);
+            var replay = _inner.TryReplayAsync(ownerKey, getPendingCursor, deliver, onReplayed, cancellationToken);
+            if (Interlocked.Increment(ref _attempts) == 2) SecondReplayQueued.TrySetResult();
+            return await replay;
         }
 
         private async Task PauseAsync(CancellationToken cancellationToken)

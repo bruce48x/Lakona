@@ -225,7 +225,13 @@ public sealed partial class ReliablePushDiagnosticsTests
         Assert.Equal(33, evidence.Measurements.Sum(m => m.Value));
         Assert.False(await sessions.IsReliableContinuityLostAsync(session, Token));
         callback.Failure = null;
-        await runtime.TryReplayAsync(session, "first", Token);
+        await sessions.PrepareProfiledSessionBindingAsync(session, "resumed", "json", Token);
+        await sessions.CommitSessionBindingAsync(session, "resumed", Token);
+        await using var resumed = new TestCallbackConnection(sessions, "resumed", callback);
+        runtime = new ReliablePushRuntime(history,
+            new LocalClientNotificationCommandDispatcher(resumed.Resolver, sessions, evidence, clock), sessions,
+            TestNotificationProfiles.JsonCommands());
+        Assert.True(await runtime.TryReplayAsync(session, "resumed", Token));
         Assert.Equal(1, callback.Deliveries);
         Assert.Equal(ClientNotificationStatus.Accepted, await runtime.PublishAsync(session, Command(session), Token));
     }

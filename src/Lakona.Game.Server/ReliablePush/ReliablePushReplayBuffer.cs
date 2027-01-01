@@ -10,7 +10,8 @@ internal interface IReliablePushReplayBuffer
 
     bool CanReplayFrom(GameSessionKey session, long cursor);
 
-    ValueTask<bool> TryReplayAsync(GameSessionKey session, long cursor, Func<ReliablePushRecord, ValueTask> deliver,
+    ValueTask<bool> TryReplayAsync(GameSessionKey session, Func<ValueTask<long?>> getPendingCursor,
+        Func<ReliablePushRecord, ValueTask> deliver,
         Func<ValueTask>? onReplayed = null, CancellationToken cancellationToken = default);
 
     ValueTask RemoveAsync(GameSessionKey session, CancellationToken cancellationToken = default);
@@ -82,10 +83,11 @@ internal sealed class ReliablePushReplayBuffer : IReliablePushReplayBuffer
             return _streams.TryGetValue(session, out var stream) ? stream.Covers(cursor) : cursor == 0;
     }
 
-    public async ValueTask<bool> TryReplayAsync(GameSessionKey session, long cursor,
+    public async ValueTask<bool> TryReplayAsync(GameSessionKey session, Func<ValueTask<long?>> getPendingCursor,
         Func<ReliablePushRecord, ValueTask> deliver, Func<ValueTask>? onReplayed = null,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(getPendingCursor);
         ArgumentNullException.ThrowIfNull(deliver);
         cancellationToken.ThrowIfCancellationRequested();
         // Even empty recovery must serialize opening the gate with the first live publication.
@@ -94,10 +96,15 @@ internal sealed class ReliablePushReplayBuffer : IReliablePushReplayBuffer
         await stream.Serial.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // A preceding confirmation may have opened live delivery. In that
+            // case the old handshake cursor no longer describes a replay.
+            stream.EnsureActive();
+            var pending = await getPendingCursor().ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (pending is not { } cursor) return true;
             ReliablePushRecord[] suffix;
             lock (_gate)
             {
-                stream.EnsureActive();
                 if (!stream.Covers(cursor)) return false;
                 suffix = new ReliablePushRecord[checked((int)(stream.Last - cursor))];
                 var index = 0;

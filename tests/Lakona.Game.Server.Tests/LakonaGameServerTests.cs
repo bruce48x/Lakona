@@ -881,6 +881,21 @@ public sealed class LakonaGameServerTests
         Assert.Single(notifier.Notifications);
     }
 
+    private static async Task<TestCallbackConnection> BindReplayTargetAsync(
+        IServiceProvider provider, GameSessionKey session, TestCallback callback)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var sessions = provider.GetRequiredService<IGameSessionRegistry>();
+        provider.GetRequiredService<GameConnectionDeliveryPolicyRegistry>()
+            .Set("replacement", true, "test-endpoint", "json");
+        await sessions.PrepareProfiledSessionBindingAsync(session, "replacement", "json", ct);
+        await sessions.CommitSessionBindingAsync(session, "replacement", ct);
+        Assert.True(await sessions.IsReliableReplayPendingAsync(session, ct));
+        return new TestCallbackConnection(sessions,
+            provider.GetRequiredService<GameFrameworkConnectionRegistry>(),
+            provider.GetRequiredService<GameSessionCallbackProxyRegistry>(), "replacement", callback);
+    }
+
     [Fact]
     public async Task OnlyExplicitRecoveryReplaysReliablePush()
     {
@@ -891,7 +906,6 @@ public sealed class LakonaGameServerTests
         await using var provider = services.BuildServiceProvider();
         var server = provider.GetRequiredService<ILakonaGameServer>();
         var notifications = provider.GetRequiredService<IClientNotifications>();
-        var reliablePush = provider.GetRequiredService<IReliablePushRuntime>();
         var callback = new TestCallback();
         provider.GetRequiredService<GameConnectionDeliveryPolicyRegistry>()
             .Set("connection-a", true, "test-endpoint", "json");
@@ -922,7 +936,10 @@ public sealed class LakonaGameServerTests
         await heartbeat.HeartbeatAsync("connection-a", new GameHeartbeatRequest { SessionId = session.SessionId },
             TestContext.Current.CancellationToken);
         Assert.Equal(["payload"], callback.Delivered);
-        Assert.True(await reliablePush.TryReplayAsync(session, "connection-a", TestContext.Current.CancellationToken));
+        await using var replacement = await BindReplayTargetAsync(provider, session, callback);
+        var reply = await heartbeat.HeartbeatAsync("replacement", new GameHeartbeatRequest { SessionId = session.SessionId },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(GameHeartbeatStatus.Ok, reply.Status);
         Assert.Equal(["payload", "payload"], callback.Delivered);
     }
 
@@ -960,7 +977,8 @@ public sealed class LakonaGameServerTests
                 "payload");
         await ((ClientNotificationCommandRouter)provider.GetRequiredService<IClientNotificationCommandRouter>())
             .WaitForIdleAsync(session, TestContext.Current.CancellationToken);
-        await reliablePush.TryReplayAsync(session, "connection-a", TestContext.Current.CancellationToken);
+        await using var replacement = await BindReplayTargetAsync(provider, session, callback);
+        Assert.True(await reliablePush.TryReplayAsync(session, "replacement", TestContext.Current.CancellationToken));
 
         Assert.Equal(ClientNotificationStatus.Accepted, publish);
         Assert.Equal(["payload", "payload"], callback.Delivered);
@@ -1215,7 +1233,7 @@ public sealed class LakonaGameServerTests
 
         Assert.False(history.CanReplayFrom(session, 1));
         var replayed = new List<ReliablePushRecord>();
-        await history.TryReplayAsync(session, 0, record => { replayed.Add(record); return default; },
+        await history.TryReplayAsync(session, static () => new(0L), record => { replayed.Add(record); return default; },
             cancellationToken: ct);
         Assert.Empty(replayed);
         await history.TryPublishAsync(new GameSessionKey("player-c", "next-session"), "fits", payload, static () => new(true), _ => default, ct, retainedBytes: payload.Length);

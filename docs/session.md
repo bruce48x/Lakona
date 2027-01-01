@@ -1072,6 +1072,12 @@ an atomic check confirms the same connection still owns the binding. An
 empty replay uses the same barrier. A canceled or failed replay leaves the
 hold in place. Ordinary heartbeats never replay history.
 
+Concurrent confirmations recheck the binding and its replay hold after
+entering the session's delivery queue. Once one confirmation succeeds,
+later confirmations for that binding skip the old cursor, even if live
+messages have advanced the history. A failed attempt leaves the next
+confirmation free to retry. A replacement binding must confirm separately.
+
 ### Client receipt and application state
 
 The client waits for framework session initialization, suppresses duplicates
