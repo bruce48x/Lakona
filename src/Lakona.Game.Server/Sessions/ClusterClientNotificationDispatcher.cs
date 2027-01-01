@@ -6,7 +6,7 @@ namespace Lakona.Game.Server.Sessions;
 
 internal sealed class ClientNotificationBatchOptions
 {
-    public TimeSpan Window { get; set; } = TimeSpan.FromMilliseconds(10);
+    public TimeSpan Window { get; set; }
 
     public int MaximumBatchSize { get; set; } = 256;
 

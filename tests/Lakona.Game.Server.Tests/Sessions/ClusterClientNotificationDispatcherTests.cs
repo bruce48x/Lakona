@@ -1,6 +1,8 @@
 using Lakona.Game.Cluster;
 using Lakona.Game.Cluster.Rpc;
 using Lakona.Game.Server.Sessions;
+using Lakona.Game.Server.Configuration;
+using Microsoft.Extensions.Configuration;
 using Lakona.Game.Server.Observability;
 using Lakona.Game.Server.Tests.Testing;
 using Lakona.Rpc.Core;
@@ -11,6 +13,38 @@ namespace Lakona.Game.Server.Tests.Sessions;
 
 public sealed class ClusterClientNotificationDispatcherTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(10)]
+    public async Task Serial_sends_flush_immediately_unless_a_window_is_configured(int? milliseconds)
+    {
+        var settings = new Dictionary<string, string?>();
+        if (milliseconds is { } window) settings["Lakona:Notifications:BatchWindowMilliseconds"] = window.ToString();
+        var options = LakonaGameRuntimeOptions.FromConfiguration(
+            new ConfigurationBuilder().AddInMemoryCollection(settings).Build()).Notifications.ToBatchOptions();
+        Assert.Equal(TimeSpan.FromMilliseconds(milliseconds ?? 0), options.Window);
+        if (milliseconds is null) Assert.Equal(options.Window, new ClientNotificationBatchOptions().Window);
+
+        var clock = new FakeTimeProvider();
+        var client = new RecordingRpcClient();
+        var target = CreateTarget("gateway-1", 1);
+        await using var dispatcher = new ClusterClientNotificationDispatcher(new RecordingClientFactory(client), options, clock);
+        for (var i = 0; i < 3; i++)
+        {
+            var pending = dispatcher.DispatchAsync(target, CreateCommand($"m{i}"), TestContext.Current.CancellationToken);
+            if (milliseconds is > 0)
+            {
+                Assert.False(pending.IsCompleted);
+                Assert.Equal(i, client.Requests.Count);
+                clock.Advance(options.Window);
+            }
+            Assert.Equal(ClientNotificationStatus.Accepted, await pending.AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
+        }
+        Assert.Equal(["m0", "m1", "m2"], client.Requests.Select(batch => Assert.Single(batch.Commands).MethodName));
+    }
+
     [Fact]
     public async Task Pending_byte_budget_records_backpressure()
     {

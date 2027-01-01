@@ -1258,10 +1258,16 @@ reliable sequence assignment, serialization, and the actual callback send.
 Clustered delivery additionally bounds the total pending commands
 per process. Admission returns `Backpressure` when either the per-session or
 process-wide capacity is full. Remote commands are grouped by the exact gateway
-incarnation and `GameSessionKey` (both owner key and session id), and flushed
-after at most 10 milliseconds by default; applications
-may configure `Lakona:Notifications:BatchWindowMilliseconds`, including zero
-for immediate flush. The target defaults are 256 pending commands per session
+incarnation and `GameSessionKey` (both owner key and session id). The producer
+waits for each remote reply before taking the next command for the same session.
+Even a backlog cannot feed a second command into that batch. The default now
+flushes immediately. Set `Lakona:Notifications:BatchWindowMilliseconds` to `10`
+to retain the previous delay. A positive window can combine concurrent inputs
+for the same key at the dispatcher, at the cost of delaying isolated sends.
+Immediate delivery may increase the instantaneous RPC rate. It preserves FIFO,
+the per-session reply barrier and the existing wire format.
+
+The target defaults are 256 pending commands per session
 and a provisional, configurable 65,536 pending commands per process; the latter
 must be confirmed by Room fan-out measurements and never becomes unbounded.
 `MaximumBatchSize` and `MaximumBatchBytes` also flush remote batches early.

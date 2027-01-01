@@ -5,7 +5,8 @@ namespace Lakona.Game.Server.Sessions;
 
 public sealed class LakonaNotificationOptions
 {
-    public int BatchWindowMilliseconds { get; init; } = 10;
+    /// <summary>Additional coalescing delay for concurrent dispatches. Serial production sends default to immediate flush.</summary>
+    public int BatchWindowMilliseconds { get; init; }
 
     public int MaximumBatchSize { get; init; } = 256;
 

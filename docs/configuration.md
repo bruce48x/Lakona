@@ -44,7 +44,7 @@ client RPC endpoint configuration.
       }
     },
     "Notifications": {
-      "BatchWindowMilliseconds": 10,
+      "BatchWindowMilliseconds": 0,
       "MaximumBatchSize": 256,
       "MaximumBatchBytes": 262144,
       "MaximumPendingPerSession": 256,
@@ -445,8 +445,9 @@ connection with cluster membership.
 gateway/session batching (each batch contains one exact gateway incarnation
 and one `GameSessionKey`):
 
-- `BatchWindowMilliseconds`: maximum remote batching wait; default `10`, and
-  `0` flushes immediately.
+- `BatchWindowMilliseconds`: maximum additional remote batching wait, default
+  `0` (immediate flush). Set `10` explicitly to retain the previous delay. A
+  positive window can only combine concurrent dispatches for one session.
 - `MaximumBatchSize`: maximum commands in one remote batch; default `256`.
 - `MaximumBatchBytes`: approximate serialized byte threshold for combining small
   notifications; default `262144`. A larger individual notification is immediately
