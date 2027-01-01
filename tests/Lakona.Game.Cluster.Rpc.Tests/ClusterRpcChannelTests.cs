@@ -59,7 +59,7 @@ public sealed class ClusterRpcChannelTests
         public ValueTask<IRpcConnectionAcceptor> ListenAsync(
             ClusterEndpoint endpoint,
             CancellationToken cancellationToken = default) =>
-            ValueTask.FromResult<IRpcConnectionAcceptor>(new SingleConnectionAcceptor(transport));
+            new ValueTask<IRpcConnectionAcceptor>(new SingleConnectionAcceptor(transport));
     }
 
     private sealed class SingleConnectionAcceptor(ITransport transport) : IRpcConnectionAcceptor

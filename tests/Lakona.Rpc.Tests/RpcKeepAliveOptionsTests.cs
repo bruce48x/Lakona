@@ -64,7 +64,7 @@ public sealed class RpcKeepAliveOptionsTests
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default) => default;
 
         public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default) =>
-            ValueTask.FromResult(TransportFrame.Empty);
+            new ValueTask<TransportFrame>(TransportFrame.Empty);
 
         public ValueTask DisposeAsync() => default;
     }

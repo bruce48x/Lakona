@@ -571,7 +571,7 @@ public sealed class HotfixAdminTests
                 null,
                 _validateStatus == HotfixReloadStatus.Failed ? ["validation failed"] : _warnings,
                 _validateStatus == HotfixReloadStatus.Failed ? "validation failed" : null);
-            return ValueTask.FromResult(result);
+            return new ValueTask<HotfixReloadResult>(result);
         }
 
         public async ValueTask<HotfixReloadResult> ValidateAsync(
@@ -598,7 +598,7 @@ public sealed class HotfixAdminTests
                 null,
                 _reloadStatus == HotfixReloadStatus.Failed ? ["reload failed"] : _warnings,
                 _reloadStatus == HotfixReloadStatus.Failed ? "reload failed" : null);
-            return ValueTask.FromResult(result);
+            return new ValueTask<HotfixReloadResult>(result);
         }
 
         private static HotfixSnapshot Snapshot(string? version, HotfixReloadStatus status)

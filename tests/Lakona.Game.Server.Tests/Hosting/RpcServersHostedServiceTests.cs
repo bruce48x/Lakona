@@ -315,7 +315,7 @@ public sealed class RpcServersHostedServiceTests
 
         public ValueTask DisposeAsync()
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -337,7 +337,7 @@ public sealed class RpcServersHostedServiceTests
         public ValueTask DisposeAsync()
         {
             _disposed.TrySetResult();
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 }

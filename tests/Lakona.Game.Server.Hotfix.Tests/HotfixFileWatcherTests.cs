@@ -404,7 +404,7 @@ public sealed class HotfixFileWatcherTests
 
         public ValueTask<HotfixAssemblySourceResult> ResolveAsync(CancellationToken cancellationToken = default)
         {
-            return ValueTask.FromResult(new HotfixAssemblySourceResult(
+            return new ValueTask<HotfixAssemblySourceResult>(new HotfixAssemblySourceResult(
                 "test",
                 _path,
                 Path.GetDirectoryName(_path)!));
@@ -433,7 +433,7 @@ public sealed class HotfixFileWatcherTests
 
         public ValueTask<HotfixReloadResult> ValidateAsync(CancellationToken cancellationToken = default)
         {
-            return ValueTask.FromResult(_result);
+            return new ValueTask<HotfixReloadResult>(_result);
         }
 
         public ValueTask<HotfixReloadResult> ValidateAsync(
@@ -447,7 +447,7 @@ public sealed class HotfixFileWatcherTests
         {
             _reloadCalled.TrySetResult();
             if (ThrowOnReload) throw new IOException("Reload failed.");
-            return ValueTask.FromResult(_result);
+            return new ValueTask<HotfixReloadResult>(_result);
         }
 
         public async Task<bool> WaitForReloadAsync(TimeSpan timeout, CancellationToken cancellationToken)

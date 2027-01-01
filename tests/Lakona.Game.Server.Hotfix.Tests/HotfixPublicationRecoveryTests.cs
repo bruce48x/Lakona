@@ -107,7 +107,7 @@ public sealed class HotfixPublicationRecoveryTests
         {
             Prepared++;
             if (CloseDuringPreparation) candidate.Retire();
-            return ValueTask.FromResult<IHotfixRuntimePublicationTransaction>(this);
+            return new ValueTask<IHotfixRuntimePublicationTransaction>(this);
         }
 
         public ValueTask ActivateAsync(CancellationToken cancellationToken) => default;

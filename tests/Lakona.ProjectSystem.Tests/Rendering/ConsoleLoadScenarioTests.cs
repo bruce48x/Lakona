@@ -41,7 +41,7 @@ public sealed class ConsoleLoadScenarioTests
                     public ValueTask ConnectAsync(CancellationToken token) => default;
                     public ValueTask DisposeAsync() => default;
                     public ValueTask<LoginReply?> LoginAsync(LoginRequest request) =>
-                        ValueTask.FromResult<LoginReply?>(reply == "null" ? null : new LoginReply(reply == "ok", "refused"));
+                        new ValueTask<LoginReply?>(reply == "null" ? null : new LoginReply(reply == "ok", "refused"));
                     public ValueTask SubmitInputAsync(PlayerInput input) => throw new InvalidOperationException("stop after login");
                 }
             }

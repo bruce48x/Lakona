@@ -9,10 +9,12 @@
   <Import Project="../../scripts/Lakona.VersionGuard/NuGetVersioning.props" />
   <ItemGroup>
     <ProjectReference Include="../../scripts/Lakona.VersionGuard/Lakona.VersionGuard.csproj" />
+    <Compile Include="../Support/ValueTaskUsage.cs" Link="Testing/ValueTaskUsage.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" PrivateAssets="all" />
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
     <PackageReference Include="xunit.v3" Version="3.2.1" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />

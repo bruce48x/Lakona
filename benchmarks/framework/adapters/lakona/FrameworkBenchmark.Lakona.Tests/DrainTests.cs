@@ -14,7 +14,7 @@ public sealed class DrainTests
         {
             disposed.Add(index);
             if (index == 0) throw new InvalidOperationException("cleanup");
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 

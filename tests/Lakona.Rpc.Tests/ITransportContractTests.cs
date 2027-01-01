@@ -51,23 +51,23 @@ public sealed class ITransportContractTests
         {
             ConnectCount++;
             IsConnected = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
-            return ValueTask.FromResult(TransportFrame.Empty);
+            return new ValueTask<TransportFrame>(TransportFrame.Empty);
         }
 
         public ValueTask DisposeAsync()
         {
             IsConnected = false;
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 }

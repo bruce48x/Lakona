@@ -72,7 +72,7 @@ public sealed partial class HotfixActivationRetryTests
             HotfixRuntimeSnapshot previous, HotfixRuntimeSnapshot candidate, CancellationToken cancellationToken)
         {
             Candidate = candidate;
-            return ValueTask.FromResult<IHotfixRuntimePublicationTransaction>(this);
+            return new ValueTask<IHotfixRuntimePublicationTransaction>(this);
         }
 
         public ValueTask ActivateAsync(CancellationToken cancellationToken)

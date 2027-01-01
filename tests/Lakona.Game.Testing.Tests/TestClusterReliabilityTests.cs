@@ -248,7 +248,7 @@ public sealed class TestClusterReliabilityTests
         public ValueTask DisposeAsync()
         {
             dispose?.Invoke();
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -294,7 +294,7 @@ public sealed class TestClusterReliabilityTests
         public ValueTask DisposeAsync()
         {
             Disposed = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 

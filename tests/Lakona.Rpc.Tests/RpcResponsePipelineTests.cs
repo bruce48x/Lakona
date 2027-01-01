@@ -17,7 +17,7 @@ public sealed class RpcResponsePipelineTests
         await using var transport = new RecordingTransport();
         var registry = new RpcServiceRegistry();
         registry.RegisterRaw(1, 1, (_, _, _, _) =>
-            ValueTask.FromResult(new RpcRawResult(status, new byte[] { 4, 5 }, error)));
+            new ValueTask<RpcRawResult>(new RpcRawResult(status, new byte[] { 4, 5 }, error)));
         await using var session = CreateSession(transport, registry);
         using var connection = new RpcConnectionChannel(transport, RpcKeepAliveOptions.Disabled);
         var logger = new RecordingLogger();
@@ -64,7 +64,7 @@ public sealed class RpcResponsePipelineTests
                 if (outcome == "publication failure") throw new InvalidOperationException("private detail");
             });
             ownedResponse = RpcServerResponse.Encode(request.RequestId, RpcStatus.Ok, new byte[] { 1 });
-            return ValueTask.FromResult(ownedResponse);
+            return new ValueTask<RpcServerResponse>(ownedResponse);
         });
         await using var session = CreateSession(transport, registry);
         using var connection = new RpcConnectionChannel(transport, RpcKeepAliveOptions.Disabled);
@@ -111,7 +111,7 @@ public sealed class RpcResponsePipelineTests
     {
         await using var transport = new RecordingTransport { FailSend = failSend };
         var registry = new RpcServiceRegistry();
-        registry.Register(1, 1, (_, _, _) => ValueTask.FromResult(default(RpcServerResponse)));
+        registry.Register(1, 1, (_, _, _) => new ValueTask<RpcServerResponse>(default(RpcServerResponse)));
         await using var session = CreateSession(transport, registry);
         using var connection = new RpcConnectionChannel(transport, RpcKeepAliveOptions.Disabled);
         var dispatcher = new ServerRequestDispatcher(registry, null, connection, new RecordingLogger());

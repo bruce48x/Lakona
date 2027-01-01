@@ -824,12 +824,12 @@ public class RpcClientRuntimeTests
         public ValueTask ConnectAsync(CancellationToken ct = default)
         {
             IsConnected = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public async ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
@@ -841,7 +841,7 @@ public class RpcClientRuntimeTests
         public ValueTask DisposeAsync()
         {
             IsConnected = false;
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -857,7 +857,7 @@ public class RpcClientRuntimeTests
         public ValueTask ConnectAsync(CancellationToken ct = default)
         {
             IsConnected = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
@@ -865,7 +865,7 @@ public class RpcClientRuntimeTests
             using var ownedFrame = TransportFrame.CopyOf(frame.Span);
             using var request = RpcEnvelopeCodec.DecodeRequest(ownedFrame);
             _sentRequestIds.Enqueue(request.RequestId);
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public async ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
@@ -877,7 +877,7 @@ public class RpcClientRuntimeTests
         {
             IsConnected = false;
             _responses.Writer.TryComplete();
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public void Complete(uint requestId, byte[] payload)
@@ -976,7 +976,7 @@ public class RpcClientRuntimeTests
         public ValueTask ConnectAsync(CancellationToken ct = default)
         {
             IsConnected = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
@@ -994,7 +994,7 @@ public class RpcClientRuntimeTests
         public ValueTask DisposeAsync()
         {
             IsConnected = false;
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 

@@ -95,7 +95,7 @@ public sealed partial class MembershipTableHostedServiceTests
         table.Fail = !wroteRow;
         table.AfterUpdate = (entry, _) => entry.Status == MembershipTableStatus.Stopping
             ? ValueTask.FromException(new IOException("The response was lost."))
-            : ValueTask.CompletedTask;
+            : default;
 
         await services.GetRequiredService<IClusterNodeDescriptorRefresher>().MarkUnavailableAsync();
         Assert.False(gate.IsOpen);
@@ -141,7 +141,7 @@ public sealed partial class MembershipTableHostedServiceTests
                 if (entry.Status == MembershipTableStatus.Stopping) Interlocked.Increment(ref attempts);
                 if (loseFinalReply && entry.Status == MembershipTableStatus.Dead)
                     throw new IOException("The final response was lost.");
-                return ValueTask.CompletedTask;
+                return default;
             };
 
             var first = service.BeginStoppingAsync(token);

@@ -97,3 +97,6 @@ blog/        Hugo article sources
 - Allowed `ValueTask` patterns are `return default;`,
   `return new ValueTask<T>(value);`, and `async ValueTask<T>` methods returning
   a value. Do not use `ValueTask.CompletedTask` or `ValueTask.FromResult(...)`.
+  This applies to source, generated C#, samples and tests. The repository
+  guard checks direct C# member access, and the Hotfix generator tests check
+  the emitted syntax trees. Documentation examples are checked separately.

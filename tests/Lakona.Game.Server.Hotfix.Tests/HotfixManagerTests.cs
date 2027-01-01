@@ -357,7 +357,7 @@ public sealed class HotfixManagerTests
         {
             events.Add("prepare");
             if (FailPrepare) throw new InvalidOperationException("preparation failed");
-            return ValueTask.FromResult<IHotfixRuntimePublicationTransaction>(
+            return new ValueTask<IHotfixRuntimePublicationTransaction>(
                 new Transaction(events, FailActivation, FailCommit, failDispose, CancelActivation));
         }
 
@@ -1629,7 +1629,7 @@ public sealed class HotfixManagerTests
 
         public ValueTask<HotfixAssemblySourceResult> ResolveAsync(CancellationToken cancellationToken = default)
         {
-            return ValueTask.FromResult(new HotfixAssemblySourceResult(
+            return new ValueTask<HotfixAssemblySourceResult>(new HotfixAssemblySourceResult(
                 "test",
                 _path,
                 Path.GetDirectoryName(_path)!));
@@ -1668,7 +1668,7 @@ public sealed class HotfixManagerTests
                 Path,
                 System.IO.Path.GetDirectoryName(Path) ?? Environment.CurrentDirectory);
             AfterResolve?.Invoke();
-            return ValueTask.FromResult(result);
+            return new ValueTask<HotfixAssemblySourceResult>(result);
         }
     }
 

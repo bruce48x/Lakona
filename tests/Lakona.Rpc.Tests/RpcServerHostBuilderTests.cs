@@ -1201,7 +1201,7 @@ public class RpcServerHostBuilderTests
 
         public ValueTask DisposeAsync()
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -1222,7 +1222,7 @@ public class RpcServerHostBuilderTests
         public ValueTask DisposeAsync()
         {
             _onDispose();
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -1356,7 +1356,7 @@ public class RpcServerHostBuilderTests
         public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
             IsConnected = false;
-            return ValueTask.FromResult(TransportFrame.Empty);
+            return new ValueTask<TransportFrame>(TransportFrame.Empty);
         }
 
         public ValueTask DisposeAsync()
@@ -1739,7 +1739,7 @@ public static class TestGeneratedBinder
 {
     public static void BindAll(RpcServiceRegistry registry)
     {
-        registry.Register(7, 9, static (session, request, ct) => ValueTask.FromResult(
+        registry.Register(7, 9, static (session, request, ct) => new ValueTask<RpcServerResponse>(
             RpcServerResponse.Encode(request.RequestId, RpcStatus.Ok, ReadOnlyMemory<byte>.Empty)));
     }
 }

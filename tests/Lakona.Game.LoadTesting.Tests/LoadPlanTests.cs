@@ -18,7 +18,7 @@ public sealed class LoadPlanTests
         {
             starts.Add(clock.GetElapsedTime(origin));
             clock.Advance(TimeSpan.FromMilliseconds(45));
-            return ValueTask.CompletedTask;
+            return default;
         });
         var summary = await new LoadRunner(clock).RunAsync(scenario,
             new(4, TimeSpan.FromMilliseconds(90), TimeSpan.FromMilliseconds(duration)),

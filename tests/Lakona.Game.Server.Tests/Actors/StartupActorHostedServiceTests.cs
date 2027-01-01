@@ -210,7 +210,7 @@ public sealed class StartupActorHostedServiceTests
         {
             Assert.NotSame(candidate, HotfixDispatchRuntimeScope.CurrentSnapshot);
             prepared = candidate;
-            return ValueTask.FromResult<IHotfixRuntimePublicationTransaction>(this);
+            return new ValueTask<IHotfixRuntimePublicationTransaction>(this);
         }
 
         public ValueTask ActivateAsync(CancellationToken cancellationToken)

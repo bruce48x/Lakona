@@ -222,7 +222,7 @@ public sealed partial class MembershipTableHostedServiceTests
         {
             if (row.Status == MembershipTableStatus.Active)
                 observed.Add((row.StartupActors.Count, gate.IsOpen));
-            return ValueTask.CompletedTask;
+            return default;
         };
 
         await host.StartAsync(token);

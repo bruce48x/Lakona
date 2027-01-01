@@ -406,7 +406,7 @@ public class RpcSessionTests
                 var target = response.GetSpan(payload.Length);
                 payload.Span.CopyTo(target);
                 response.Advance(payload.Length);
-                return ValueTask.CompletedTask;
+                return default;
             },
             serviceName: "ControlService",
             methodName: "EchoWriter");
@@ -561,7 +561,7 @@ public class RpcSessionTests
         {
             Interlocked.Increment(ref handledConnections);
             using var payload = server.Serializer.SerializeFrame(server.ConnectionId);
-            return ValueTask.FromResult(RpcServerResponse.Encode(
+            return new ValueTask<RpcServerResponse>(RpcServerResponse.Encode(
                 req.RequestId,
                 RpcStatus.Ok,
                 payload.Memory));
@@ -1309,7 +1309,7 @@ public class RpcSessionTests
         public ValueTask ConnectAsync(CancellationToken ct = default)
         {
             IsConnected = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public async ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
@@ -1323,14 +1323,14 @@ public class RpcSessionTests
 
         public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
-            return ValueTask.FromResult(TransportFrame.Empty);
+            return new ValueTask<TransportFrame>(TransportFrame.Empty);
         }
 
         public ValueTask DisposeAsync()
         {
             IsConnected = false;
             Interlocked.Increment(ref _disposeCount);
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         private void UpdateMaxConcurrentSends(int value)
@@ -1362,25 +1362,25 @@ public class RpcSessionTests
         {
             ConnectCount++;
             IsConnected = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
             IsConnected = false;
             if (ConnectCount == 1 && firstError is not null) throw firstError;
-            return ValueTask.FromResult(TransportFrame.Empty);
+            return new ValueTask<TransportFrame>(TransportFrame.Empty);
         }
 
         public ValueTask DisposeAsync()
         {
             IsConnected = false;
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -1391,12 +1391,12 @@ public class RpcSessionTests
         public ValueTask ConnectAsync(CancellationToken ct = default)
         {
             IsConnected = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public async ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
@@ -1408,7 +1408,7 @@ public class RpcSessionTests
         public ValueTask DisposeAsync()
         {
             IsConnected = false;
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -1419,7 +1419,7 @@ public class RpcSessionTests
         public ValueTask ConnectAsync(CancellationToken ct = default)
         {
             IsConnected = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
@@ -1429,13 +1429,13 @@ public class RpcSessionTests
 
         public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
-            return ValueTask.FromResult(TransportFrame.Empty);
+            return new ValueTask<TransportFrame>(TransportFrame.Empty);
         }
 
         public ValueTask DisposeAsync()
         {
             IsConnected = false;
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -1467,12 +1467,12 @@ public class RpcSessionTests
             if (_connections.Count == 0)
                 return ValueTask.FromCanceled<RpcAcceptedConnection>(ct.IsCancellationRequested ? ct : new CancellationToken(true));
 
-            return ValueTask.FromResult(_connections.Dequeue());
+            return new ValueTask<RpcAcceptedConnection>(_connections.Dequeue());
         }
 
         public ValueTask DisposeAsync()
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         private sealed class DisposableConnectionTransport : ITransport
@@ -1489,27 +1489,27 @@ public class RpcSessionTests
 
             public ValueTask ConnectAsync(CancellationToken ct = default)
             {
-                return ValueTask.CompletedTask;
+                return default;
             }
 
             public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
             {
-                return ValueTask.CompletedTask;
+                return default;
             }
 
             public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
             {
-                return ValueTask.FromResult(TransportFrame.Empty);
+                return new ValueTask<TransportFrame>(TransportFrame.Empty);
             }
 
             public ValueTask DisposeAsync()
             {
                 if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                    return ValueTask.CompletedTask;
+                    return default;
 
                 Interlocked.Decrement(ref _owner._activeTransportCount);
                 Interlocked.Increment(ref _owner._disposedTransportCount);
-                return ValueTask.CompletedTask;
+                return default;
             }
         }
     }
@@ -1526,7 +1526,7 @@ public class RpcSessionTests
 
         public ValueTask DisposeAsync()
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -1617,12 +1617,12 @@ public class RpcSessionTests
             if (_connections.Count == 0)
                 return ValueTask.FromCanceled<RpcAcceptedConnection>(ct.IsCancellationRequested ? ct : new CancellationToken(true));
 
-            return ValueTask.FromResult(_connections.Dequeue());
+            return new ValueTask<RpcAcceptedConnection>(_connections.Dequeue());
         }
 
         public ValueTask DisposeAsync()
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 
@@ -1642,24 +1642,24 @@ public class RpcSessionTests
         public ValueTask ConnectAsync(CancellationToken ct = default)
         {
             IsConnected = true;
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask SendFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct = default)
         {
-            return ValueTask.CompletedTask;
+            return default;
         }
 
         public ValueTask<TransportFrame> ReceiveFrameAsync(CancellationToken ct = default)
         {
-            return ValueTask.FromResult(TransportFrame.Empty);
+            return new ValueTask<TransportFrame>(TransportFrame.Empty);
         }
 
         public ValueTask DisposeAsync()
         {
             IsConnected = false;
             Interlocked.Increment(ref _disposeCount);
-            return ValueTask.CompletedTask;
+            return default;
         }
     }
 

@@ -266,7 +266,7 @@ public sealed class ClusterClientNotificationDispatcherTests
         public ValueTask<IRpcClient> GetClientAsync(
             RouteLocation target,
             CancellationToken cancellationToken = default) =>
-            ValueTask.FromResult(client);
+            new ValueTask<IRpcClient>(client);
     }
 
     private sealed class RecordingRpcClient : IRpcClient

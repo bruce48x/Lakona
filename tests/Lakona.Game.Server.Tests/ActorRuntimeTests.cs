@@ -245,7 +245,7 @@ public sealed class ActorRuntimeTests
         await Assert.ThrowsAsync<ActorNotFoundException>(async () =>
             await runtime.AskAsync<SelfDeactivatingActor, string>(
                 actorId,
-                static (_, _) => ValueTask.FromResult("unreachable"),
+                static (_, _) => new ValueTask<string>("unreachable"),
                 TestContext.Current.CancellationToken));
     }
 
@@ -688,7 +688,7 @@ public sealed class ActorRuntimeTests
 
         var value = await runtime.AskAsync<CounterActor, int>(
             id,
-            static (actor, _) => ValueTask.FromResult(actor.Value),
+            static (actor, _) => new ValueTask<int>(actor.Value),
             cancellationToken);
 
         Assert.Equal(100, value);
@@ -952,7 +952,7 @@ public sealed class ActorRuntimeTests
             static (actor, _) =>
             {
                 actor.Count++;
-                return ValueTask.CompletedTask;
+                return default;
             },
             cancellationToken);
         var second = runtime.TryTell<BlockingActor>(
@@ -960,7 +960,7 @@ public sealed class ActorRuntimeTests
             static (actor, _) =>
             {
                 actor.Count++;
-                return ValueTask.CompletedTask;
+                return default;
             },
             cancellationToken);
 
@@ -969,7 +969,7 @@ public sealed class ActorRuntimeTests
 
         var count = await runtime.AskAsync<BlockingActor, int>(
             id,
-            static (actor, _) => ValueTask.FromResult(actor.Count),
+            static (actor, _) => new ValueTask<int>(actor.Count),
             cancellationToken);
 
         Assert.Equal(ActorTellResult.Accepted, first);
@@ -1002,7 +1002,7 @@ public sealed class ActorRuntimeTests
         var ex = await Assert.ThrowsAnyAsync<ActorCallException>(async () =>
             await runtime.AskAsync<CounterActor, int>(
                 id,
-                static (actor, _) => ValueTask.FromResult(actor.Value),
+                static (actor, _) => new ValueTask<int>(actor.Value),
                 cancellationToken));
 
         Assert.Equal(ActorCallStatus.ActorNotFound, ex.Status);
@@ -1196,7 +1196,7 @@ public sealed class ActorRuntimeTests
             static (actor, _) =>
             {
                 actor.Count++;
-                return ValueTask.CompletedTask;
+                return default;
             },
             cancellationToken);
 
@@ -1396,7 +1396,7 @@ public sealed class ActorRuntimeTests
 
         public ValueTask<string> EchoAsync(string value, CancellationToken cancellationToken = default)
         {
-            return ValueTask.FromResult($"{Context.Id.Value}:{value}");
+            return new ValueTask<string>($"{Context.Id.Value}:{value}");
         }
 
         public async ValueTask<string[]> GetMessagesAsync()
@@ -1411,7 +1411,7 @@ public sealed class ActorRuntimeTests
         public ValueTask<string> CompleteAsync()
         {
             Context.RequestDeactivation();
-            return ValueTask.FromResult("completed");
+            return new ValueTask<string>("completed");
         }
 
         public ValueTask FailAsync()
@@ -1433,7 +1433,7 @@ public sealed class ActorRuntimeTests
                 static (actor, _) =>
                 {
                     actor._value++;
-                    return ValueTask.CompletedTask;
+                    return default;
                 },
                 cancellationToken);
 
@@ -1619,6 +1619,6 @@ public sealed class TypedRoomActor : Actor<RuntimeRoomId>
 {
     public ValueTask<string> EchoAsync(string value, CancellationToken cancellationToken = default)
     {
-        return ValueTask.FromResult($"{Context.Id.Value}:{value}");
+        return new ValueTask<string>($"{Context.Id.Value}:{value}");
     }
 }

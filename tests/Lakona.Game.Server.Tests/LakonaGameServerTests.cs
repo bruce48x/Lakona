@@ -1695,7 +1695,7 @@ public sealed class LakonaGameServerTests
                 RequestedPath: @"C:\app\hotfix\Server.Hotfix.dll",
                 Diagnostics: ["missing assembly"],
                 ErrorMessage: "Reload failed");
-            return ValueTask.FromResult(result);
+            return new ValueTask<HotfixReloadResult>(result);
         }
     }
 }

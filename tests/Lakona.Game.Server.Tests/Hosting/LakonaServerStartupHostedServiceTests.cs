@@ -218,7 +218,7 @@ public sealed class LakonaServerStartupHostedServiceTests
     private sealed class DescriptorProbe(Func<CancellationToken, Task> publish) : IClusterNodeDescriptorRefresher
     {
         public ValueTask RefreshAsync(CancellationToken cancellationToken) => new(publish(cancellationToken));
-        public ValueTask MarkUnavailableAsync() => ValueTask.CompletedTask;
+        public ValueTask MarkUnavailableAsync() => default;
     }
 
     private static IHost CreateHost(

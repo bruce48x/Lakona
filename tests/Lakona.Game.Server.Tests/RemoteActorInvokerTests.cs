@@ -331,7 +331,7 @@ public sealed class RemoteActorInvokerTests
             LastAsk = invocation;
             AskCalls.Add(invocation);
             OnAsk?.Invoke();
-            return ValueTask.FromResult(askResults.Count > 0 ? askResults.Dequeue() : AskResult);
+            return new ValueTask<RemoteActorInvocationResult>(askResults.Count > 0 ? askResults.Dequeue() : AskResult);
         }
 
         public ValueTask<RemoteActorInvocationResult> TellAsync(
@@ -339,7 +339,7 @@ public sealed class RemoteActorInvokerTests
             CancellationToken cancellationToken)
         {
             LastTell = invocation;
-            return ValueTask.FromResult(RemoteActorInvocationResult.Accepted());
+            return new ValueTask<RemoteActorInvocationResult>(RemoteActorInvocationResult.Accepted());
         }
     }
 

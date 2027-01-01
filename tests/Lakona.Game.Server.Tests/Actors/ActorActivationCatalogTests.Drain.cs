@@ -60,7 +60,7 @@ public sealed partial class ActorActivationCatalogTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => dispatcher.AskExactAsync(
                 typeof(HostedTestActor), second, claim.ActivationId, (_, _) => default, token).AsTask());
             await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.AskAsync<HostedTestActor, int>(
-                second, (_, _) => ValueTask.FromResult(42), token).AsTask());
+                second, (_, _) => new ValueTask<int>(42), token).AsTask());
             await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.TellAsync(
                 typeof(HostedTestActor), second, NewWork, token).AsTask());
 

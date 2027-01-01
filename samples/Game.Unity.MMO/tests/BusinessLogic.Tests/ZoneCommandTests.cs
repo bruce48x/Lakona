@@ -84,7 +84,7 @@ public sealed class ZoneCommandTests
         var (zone, behavior, character, target) = CreateZone((id, connection) =>
         {
             Assert.True(bindings.Add(connection));
-            return ValueTask.FromResult(new GameSessionKey(id, connection));
+            return new ValueTask<GameSessionKey>(new GameSessionKey(id, connection));
         });
         target.IsMonster = true;
         for (var i = 1; i < WorldProtocol.MaxCharacters; i++)
@@ -255,7 +255,7 @@ public sealed class ZoneCommandTests
         var target = new ZoneEntity { EntityId = "target", X = 50, Health = 100, MaxHealth = 100 };
         entities.Add(character.EntityId, character);
         entities.Add(target.EntityId, target);
-        start ??= static (id, connection) => ValueTask.FromResult(new GameSessionKey(id, connection));
+        start ??= static (id, connection) => new ValueTask<GameSessionKey>(new GameSessionKey(id, connection));
         return (zone, new ZoneBehavior(new ZoneNotifier(new NoNotifications()), start), character, target);
     }
 

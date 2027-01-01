@@ -1272,7 +1272,7 @@ public sealed partial class HotfixActorClusterHandlerTests
         {
             if (Current.View.CompareTo(after) > 0)
             {
-                return ValueTask.FromResult(Current);
+                return new ValueTask<ClusterMembershipSnapshot>(Current);
             }
 
             return new ValueTask<ClusterMembershipSnapshot>(
@@ -1482,7 +1482,7 @@ public sealed partial class HotfixActorClusterHandlerTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return ValueTask.FromResult(client);
+            return new ValueTask<IRpcClient>(client);
         }
     }
 

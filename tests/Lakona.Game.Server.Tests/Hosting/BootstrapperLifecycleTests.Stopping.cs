@@ -115,7 +115,7 @@ public sealed partial class BootstrapperLifecycleTests
 
         public ValueTask<IHotfixRuntimePublicationTransaction> PrepareAsync(
             HotfixRuntimeSnapshot previous, HotfixRuntimeSnapshot candidate, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<IHotfixRuntimePublicationTransaction>(
+            new ValueTask<IHotfixRuntimePublicationTransaction>(
                 Pause ? this : NoopHotfixRuntimePublicationTransaction.Instance);
 
         public async ValueTask ActivateAsync(CancellationToken cancellationToken)
