@@ -169,8 +169,11 @@ public sealed class ActorClusterNetworkTests
         private readonly FakeTimeProvider timers = new();
         public volatile bool ControlTimers;
 
-        // Invocation deadlines use wall-clock UTC. Keep that clock real and
-        // control only timer delivery, so later calls still have valid deadlines.
+        // Keep absolute UTC comparable across nodes. The caller's local budget
+        // must advance on the same monotonic clock as its timer callbacks.
+        public override long TimestampFrequency => timers.TimestampFrequency;
+        public override long GetTimestamp() => timers.GetTimestamp();
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
             ControlTimers
                 ? timers.CreateTimer(callback, state, dueTime, period)
