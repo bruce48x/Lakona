@@ -70,12 +70,16 @@ Application HTTP 示例见
 
 ```powershell
 dotnet test samples/Game.Unity.Agar/tests/BusinessLogic.Tests/BusinessLogic.Tests.csproj
+pwsh -NoProfile -File tests/Scripts/test-agar-server-ctl-script.ps1
 pwsh -NoProfile -File scripts/game/ci/test-agar-three-node.ps1
 ```
 
 持久化测试使用真实 PostgreSQL/Redis；可先在样例目录启动上述数据库服务，
 或通过 `AGAR_TEST_POSTGRES`、`AGAR_TEST_REDIS` 指定专用实例。
 普通规则测试不需要数据库。
+
+控制脚本测试在独立进程中替代 Docker 和就绪探测，检查停启顺序、
+所选拓扑、保留数据卷和失败退出。该测试也随仓库守卫运行。
 
 三节点 E2E 的参数和排障见
 [专用验证 skill](../../.agents/skills/agar-three-node-e2e/SKILL.md)；
