@@ -15,9 +15,19 @@ python benchmarks/rpc-reliability/report.py artifacts/rpc-reliability/my-run
 Use a **new output directory** for every source or harness change. The runner
 exports the specified baseline revision and snapshots the current relevant
 source files (including untracked source), then builds both in Release. It
-never checks out over the working tree. `--skip-build` resumes unchanged
-snapshots; already completed cases are skipped. `--suite pilot` runs a quick
-smoke check; `--suite small` and `--suite large` select individual matrices.
+never checks out over the working tree. To resume, repeat the exact command
+with `--skip-build` and the same output directory. The persisted run ID, resolved
+baseline, current sources, both snapshots, harness, binaries, environment and
+effective plan must match. A conflicting, incomplete or foreign record blocks
+resume. Preserve the old evidence and choose a fresh directory in that case.
+
+`--suite pilot` only checks connectivity (1 s warm-up, 3 s measurement, one
+round). `--suite small` and `--suite large` select individual matrices.
+`--suite tcp-stress` includes concurrency 32 and 128. The report publishes a
+change only for a complete group with a single clean pair per planned round
+in the same environment. Check `complete`, `missingOrInvalid` and `excluded`
+in summary.json for whole-plan coverage. Historical results without run
+identity can still be inspected but cannot establish an A/B change.
 
 Each case launches separate client and server processes over IPv4 loopback.
 The harness reuses the existing `Lakona.Rpc.Tests` friend boundary to construct

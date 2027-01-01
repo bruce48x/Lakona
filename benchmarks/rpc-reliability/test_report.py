@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from run_plan import plan
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,20 +52,54 @@ def record(count=1, elapsed=3, transport="tcp", mode="upload", concurrency=1):
 
 
 class ReportTests(unittest.TestCase):
-    def generate(self, records, failures=()):
+    def generate(self, records, failures=(), measurement=None):
         scratch = ROOT / "artifacts" / "rpc-report-tests"
         scratch.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as temporary:
             directory = Path(temporary)
-            (directory / "manifest.json").write_text(json.dumps({"baseline": "synthetic"}), encoding="utf-8")
+            manifest = {"baseline": "synthetic", "runId": "probe", "measurement": measurement or
+                        dict(suite="small", seconds=3, warmupSeconds=1, repeats=1)}
+            policy = manifest["measurement"]
+            manifest["cases"] = list(plan(policy))
+            (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             for index, value in enumerate(records):
-                (directory / f"run-{index}.json").write_text(json.dumps(value), encoding="utf-8")
+                defaults = dict(runId="probe", seconds=policy["seconds"] if value["mode"] == "small" else 0,
+                                warmup=policy["warmupSeconds"])
+                (directory / f"run-{index}.json").write_text(json.dumps(defaults | value), encoding="utf-8")
             for index, value in enumerate(failures):
                 (directory / f"run-{index}.failure.json").write_text(json.dumps(value), encoding="utf-8")
-            subprocess.run([sys.executable, "-X", "utf8", str(Path(__file__).with_name("report.py")), str(directory)],
+            subprocess.run([sys.executable, "-B", "-X", "utf8", str(Path(__file__).with_name("report.py")), str(directory)],
                            check=True, capture_output=True, text=True, encoding="utf-8", timeout=20)
             return (json.loads((directory / "summary.json").read_text(encoding="utf-8")),
                     (directory / "report.html").read_text(encoding="utf-8"))
+
+    def test_comparison_requires_one_clean_result_per_planned_version_and_repeat(self):
+        current = record(30, mode="small") | {"size": 256}
+        baseline = current | {"version": "baseline"}
+        cases = [
+            ([baseline, current | {"repeat": 2}], []),
+            ([baseline, current, current], []),
+            ([baseline, current | {"errors": 1}], []),
+            ([baseline, current | {"runId": "old"}], []),
+            ([baseline, current | {"seconds": 100}], []),
+            ([baseline, current | {"environment": {"cpuCount": 2}}], []),
+            ([baseline, current], [current | {"error": "late"}]),
+        ]
+        for samples, failures in cases:
+            with self.subTest(samples=samples):
+                summary, page = self.generate(samples, failures)
+                self.assertNotIn("throughputChangePercent", summary["small"][0])
+                self.assertIn("不可判定", page)
+
+    def test_report_keeps_stress_concurrency_and_labels_pilot(self):
+        current = record(30, mode="small", concurrency=128) | {"size": 1024}
+        baseline = current | {"version": "baseline"}
+        policy = dict(suite="tcp-stress", seconds=2, warmupSeconds=1, repeats=1)
+        summary, _ = self.generate([baseline, current], measurement=policy)
+        self.assertEqual(128, summary["small"][0]["concurrency"])
+        summary, page = self.generate([current | {"repeat": 0}], measurement=policy | {"suite": "pilot"})
+        self.assertEqual([], summary["small"])
+        self.assertIn("预检", page)
 
     def test_throughput_uses_completed_count_for_upload_and_download(self):
         for transport in ("tcp", "kcp"):

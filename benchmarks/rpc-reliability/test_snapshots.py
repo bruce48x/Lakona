@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,49 @@ import run
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_plans_cover_effective_defaults_and_all_dimensions(self):
+        args = SimpleNamespace(seconds=7, warmup=2, repeats=2)
+        for suite, count in dict(pilot=4, small=32, large=10, all=42, **{"tcp-stress": 8}).items():
+            args.suite = suite
+            cases = list(run.plan(run.measurement(args)))
+            self.assertEqual(count, len(cases))
+            self.assertEqual(count, len(set(map(run.case_name, cases))))
+            if suite == "pilot":
+                self.assertEqual({(3, 1, 0)}, {(c["seconds"], c["warmup"], c["repeat"]) for c in cases})
+            if suite == "tcp-stress":
+                self.assertEqual({32, 128}, {c["concurrency"] for c in cases})
+        for invalid in (dict(seconds=float("nan")), dict(warmup=-1), dict(repeats=0)):
+            with self.assertRaises(ValueError):
+                run.measurement(SimpleNamespace(**(vars(args) | invalid)))
+
+    def test_resume_only_accepts_complete_records_from_this_plan(self):
+        policy = dict(suite="pilot", seconds=3, warmupSeconds=1, repeats=1)
+        cases = list(run.plan(policy))
+        manifest = dict(runId="one", cases=cases)
+        resources = dict(start=[0]*3, peak=[1]*3, cpuSeconds=0, collections=[0]*3, allocatedBytes=1)
+        sample = dict(**cases[0], phase="result", runId="one", errors=0, count=1, rps=1, elapsed=1,
+                      p50Us=2, p95Us=2, p99Us=2, maxUs=2, environment={"cpu": 2},
+                      resources=resources, serverResources=resources)
+        with tempfile.TemporaryDirectory() as root:
+            output = Path(root)
+            name = run.case_name(cases[0])
+            path = output / (name + ".json")
+            for change in (dict(seconds=9), dict(runId="other"), dict(count=0), dict(resources=None),
+                           dict(version="current"), dict(errors=2)):
+                run.write_record(path, sample | change)
+                with self.assertRaises(ValueError):
+                    run.pending_cases(output, manifest)
+            path.write_text("{")
+            with self.assertRaises(ValueError):
+                run.pending_cases(output, manifest)
+            run.write_record(path, sample)
+            self.assertEqual(cases[1:], list(run.pending_cases(output, manifest)))
+            run.write_record(output / (name + ".failure.json"), cases[0] | dict(runId="one", error="timeout"))
+            with self.assertRaises(ValueError):
+                run.pending_cases(output, manifest)
+            path.unlink()
+            self.assertEqual(cases[1:], list(run.pending_cases(output, manifest)))
+
     def test_both_revisions_export_their_own_shared_build_inputs(self):
         with tempfile.TemporaryDirectory() as root:
             output = Path(root)
