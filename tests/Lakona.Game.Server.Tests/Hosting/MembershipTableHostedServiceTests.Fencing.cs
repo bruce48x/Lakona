@@ -16,6 +16,31 @@ namespace Lakona.Game.Server.Hosting;
 
 public sealed partial class MembershipTableHostedServiceTests
 {
+    [Fact]
+    public async Task Peer_refresh_rechecks_authority_after_a_read_overlapping_clean_withdrawal()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var table = new FailingMembershipTable(new InMemoryMembershipTable());
+        var manager = NewManager(table, "server-1");
+        await manager.JoinAsync(token);
+        await manager.ActivateAsync(null, [], [], token);
+        var fences = 0;
+        manager.Fenced += _ => fences++;
+        table.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.TryRefreshForPeerAsync(token).AsTask());
+        table.Fail = false;
+        table.BeforeRead = async ct =>
+        {
+            table.BeforeRead = null;
+            await manager.MarkStoppingAsync(ct);
+            await manager.MarkDeadAsync(ct);
+        };
+        Assert.False(await manager.TryRefreshForPeerAsync(token));
+        Assert.Null(table.BeforeRead);
+        Assert.Equal(0, fences);
+        await Assert.ThrowsAsync<ClusterMembershipFencedException>(() => manager.RefreshAsync(token).AsTask());
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -141,12 +166,13 @@ public sealed partial class MembershipTableHostedServiceTests
                     }, token);
                     break;
                 case "unknown-member":
-                    await probes.HandleAsync(new MembershipProbeRequest
+                    var reply = await probes.HandleAsync(new MembershipProbeRequest
                     {
                         Cluster = rows.Cluster.Value, TargetNodeId = previous.Local.Node.Value,
                         TargetIncarnation = previous.Local.Incarnation.Value,
                         SourceNodeId = other.Node.Value, SourceIncarnation = other.Incarnation.Value
                     }, token);
+                    Assert.Equal(MembershipProbeStatus.Unknown, reply.Status);
                     break;
                 case "directory":
                     await directory.EnsureViewAsync(rows.Version, token);
@@ -168,9 +194,13 @@ public sealed partial class MembershipTableHostedServiceTests
             {
                 var requests = Enumerable.Range(0, path == "concurrent" ? 8 : 1).Select(_ => Task.Run(async () =>
                 {
-                    await Assert.ThrowsAsync<ClusterMembershipFencedException>(RefreshAsync);
+                    if (path is "gossip" or "unknown-member")
+                        await RefreshAsync();
+                    else
+                        await Assert.ThrowsAsync<ClusterMembershipFencedException>(RefreshAsync);
                     Assert.False(gate.IsOpen);
                     Assert.NotEmpty(readiness.Diagnostics);
+                    await Assert.ThrowsAsync<ClusterMembershipFencedException>(() => refresher.RefreshAsync(token).AsTask());
                 }, token));
                 await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(5), token);
             }

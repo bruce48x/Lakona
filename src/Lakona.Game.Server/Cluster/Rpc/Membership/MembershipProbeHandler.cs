@@ -24,7 +24,8 @@ internal sealed class MembershipProbeHandler(
             return new MembershipProbeReply();
         }
 
-        if (request.Cluster != snapshot.Cluster.Value
+        if (!manager.CanAnswerPeer(snapshot)
+            || request.Cluster != snapshot.Cluster.Value
             || !TryCreateReference(snapshot.Cluster, request.SourceNodeId, request.SourceIncarnation, out var source)
             || !TryCreateReference(snapshot.Cluster, request.TargetNodeId, request.TargetIncarnation, out var target)
             || !await TryRefreshUnknownMemberAsync(source, target, cancellationToken).ConfigureAwait(false))
@@ -33,7 +34,8 @@ internal sealed class MembershipProbeHandler(
         }
 
         snapshot = membership.Current;
-        if (!snapshot.TryGetMember(source, out _)
+        if (!manager.CanAnswerPeer(snapshot)
+            || !snapshot.TryGetMember(source, out _)
             || !snapshot.TryGetMember(target, out var targetMember)
             || targetMember is null)
         {
@@ -67,7 +69,7 @@ internal sealed class MembershipProbeHandler(
             cancellationToken).ConfigureAwait(false);
         return new MembershipProbeReply
         {
-            Status = result,
+            Status = manager.CanAnswerPeer(membership.Current) ? result : MembershipProbeStatus.Unknown,
             MembershipVersion = snapshot.View.Value
         };
     }
@@ -78,14 +80,15 @@ internal sealed class MembershipProbeHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         var snapshot = membership.Current;
-        if (request.Cluster != snapshot.Cluster.Value)
+        if (!manager.CanAnswerPeer(snapshot) || request.Cluster != snapshot.Cluster.Value)
         {
             return new MembershipGossipReply();
         }
 
         if (request.MembershipVersion > snapshot.View.Value)
         {
-            await manager.RefreshAsync(cancellationToken).ConfigureAwait(false);
+            if (!await manager.TryRefreshForPeerAsync(cancellationToken).ConfigureAwait(false))
+                return new MembershipGossipReply();
             snapshot = membership.Current;
         }
 
@@ -109,7 +112,7 @@ internal sealed class MembershipProbeHandler(
             return true;
         }
 
-        await manager.RefreshAsync(cancellationToken).ConfigureAwait(false);
+        if (!await manager.TryRefreshForPeerAsync(cancellationToken).ConfigureAwait(false)) return false;
         snapshot = membership.Current;
         return snapshot.TryGetMember(source, out _) && snapshot.TryGetMember(target, out _);
     }

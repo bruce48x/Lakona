@@ -46,6 +46,8 @@ internal sealed partial class MembershipTableManager : IClusterMembershipRefresh
 
     public NodeReference Local => Identity.Reference;
     internal bool HasJoined => local is not null;
+    internal bool CanAnswerPeer(ClusterMembershipSnapshot snapshot) =>
+        !fenced && local is { } identity && snapshot.TryGetMember(identity.Reference, out _);
 
     // Allocation is attempted once, including failures with an unknown commit outcome.
     // The host calls this outside its retry loop; direct JoinAsync callers share it.
@@ -180,6 +182,28 @@ internal sealed partial class MembershipTableManager : IClusterMembershipRefresh
     {
         var (snapshot, _) = await ReadLocalAsync(cancellationToken).ConfigureAwait(false);
         membership.Publish(new MembershipTableSnapshotProjection(snapshot));
+    }
+
+    // Remote witnesses may race our own withdrawal. Keep the strong validation
+    // of a serving identity, but re-check eligibility after the asynchronous
+    // read before interpreting a cleanly committed Dead row as identity loss.
+    internal async ValueTask<bool> TryRefreshForPeerAsync(CancellationToken cancellationToken)
+    {
+        if (!CanAnswerPeer(membership.Current)) return false;
+        MembershipTableSnapshot snapshot;
+        try
+        {
+            snapshot = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
+            if (!CanAnswerPeer(membership.Current)) return false;
+            RequireLocal(snapshot, confirm: null);
+        }
+        catch (ClusterMembershipFencedException exception)
+        {
+            Fence(exception);
+            return false;
+        }
+        membership.Publish(new MembershipTableSnapshotProjection(snapshot));
+        return CanAnswerPeer(membership.Current);
     }
 
     public ValueTask UpdateIAmAliveAsync(CancellationToken cancellationToken = default) =>

@@ -513,6 +513,11 @@ One missed direct probe is not a death decision:
    the table instead of trusting gossip payloads.
 
 Probes carry `Succeeded`, `Failed`, or `Unknown` (the default) through RPC.
+Once the exact local member leaves the serving view or loses membership,
+late probes return `Unknown` and gossip cannot start another refresh. If a
+peer-triggered refresh discovers replacement, the manager still fences the
+old node. Its previous view cannot justify a successful probe. Other refresh
+failures retain their normal error and cancellation paths.
 Direct connection refusal, connection loss, and timeout are `Failed`. Failure
 to reach an intermediary is `Unknown`; a valid reply carries its actual target
 probe result. Rejected requests, unverified identities, missing replies, and

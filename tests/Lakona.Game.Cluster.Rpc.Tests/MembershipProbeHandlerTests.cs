@@ -91,6 +91,66 @@ public sealed class MembershipProbeHandlerTests
         Assert.Equal(ClusterMemberState.Active, active!.State);
     }
 
+    [Fact]
+    public async Task Late_probes_and_gossip_do_not_refresh_a_cleanly_withdrawn_identity()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var setup = await CreateTwoNodesAsync(activateSecond: true);
+        var handler = new MembershipProbeHandler(setup.FirstManager, setup.FirstState, new StubProbeTransport());
+        var fences = 0;
+        setup.FirstManager.Fenced += _ => fences++;
+        await setup.FirstManager.MarkStoppingAsync(token);
+        await setup.FirstManager.MarkDeadAsync(token);
+        var view = setup.FirstState.Current.View.Value;
+        var reply = await handler.HandleAsync(DirectProbe(setup), token);
+        await handler.HandleGossipAsync(Gossip(setup, view + 1), token);
+        Assert.Equal(MembershipProbeStatus.Unknown, reply.Status);
+        Assert.Equal(view, reply.MembershipVersion);
+        Assert.Equal(0, fences);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Discovering_a_replacement_fences_the_old_member_without_reusing_its_stale_view(bool gossip)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var setup = await CreateTwoNodesAsync(activateSecond: true);
+        await setup.FirstManager.RefreshAsync(token);
+        var view = setup.FirstState.Current.View.Value;
+        var handler = new MembershipProbeHandler(setup.FirstManager, setup.FirstState, new StubProbeTransport());
+        var fences = 0;
+        setup.FirstManager.Fenced += _ => fences++;
+        var replacement = CreateManager(setup.Table, new ClusterMembershipState(), "server-1", 21111);
+        await replacement.JoinAsync(token);
+        if (gossip)
+            await handler.HandleGossipAsync(Gossip(setup, view + 1), token);
+        else
+        {
+            var unknown = DirectProbe(setup);
+            unknown.SourceIncarnation = Guid.NewGuid();
+            Assert.Equal(MembershipProbeStatus.Unknown, (await handler.HandleAsync(unknown, token)).Status);
+        }
+        Assert.Equal(1, fences);
+        Assert.Equal(MembershipProbeStatus.Unknown, (await handler.HandleAsync(DirectProbe(setup), token)).Status);
+        await handler.HandleGossipAsync(Gossip(setup, view + 2), token);
+        Assert.Equal(1, fences);
+        Assert.Equal(view, setup.FirstState.Current.View.Value);
+    }
+
+    private static MembershipProbeRequest DirectProbe(Setup setup) => new()
+    {
+        Cluster = setup.First.Cluster.Value, SourceNodeId = setup.Second.Node.Value,
+        SourceIncarnation = setup.Second.Incarnation.Value, TargetNodeId = setup.First.Node.Value,
+        TargetIncarnation = setup.First.Incarnation.Value
+    };
+
+    private static MembershipGossipRequest Gossip(Setup setup, long view) => new()
+    {
+        Cluster = setup.First.Cluster.Value, SourceNodeId = setup.Second.Node.Value,
+        SourceIncarnation = setup.Second.Incarnation.Value, MembershipVersion = view
+    };
+
     private static async ValueTask<Setup> CreateTwoNodesAsync(bool activateSecond)
     {
         var table = new InMemoryMembershipTable();
@@ -107,7 +167,7 @@ public sealed class MembershipProbeHandlerTests
             await secondManager.ActivateAsync(null, [], [], TestContext.Current.CancellationToken);
         }
 
-        return new Setup(firstManager, firstState, first, second);
+        return new Setup(firstManager, firstState, first, second, table);
     }
 
     private static MembershipTableManager CreateManager(
@@ -127,7 +187,8 @@ public sealed class MembershipProbeHandlerTests
         MembershipTableManager FirstManager,
         ClusterMembershipState FirstState,
         NodeReference First,
-        NodeReference Second);
+        NodeReference Second,
+        IMembershipTable Table);
 
     private sealed class StubProbeTransport : IMembershipProbeTransport
     {
