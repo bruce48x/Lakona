@@ -1073,6 +1073,8 @@ internal sealed partial class ActorActivationCatalog :
             TimeSpan timeout,
             CancellationToken cancellationToken)
         {
+            // Rejection must not cancel timers or close the target's admission.
+            _mailbox.ThrowIfCircularCall();
             BeginStopping();
             if (_retired) return true;
             using var timeoutCts = new CancellationTokenSource(timeout);

@@ -93,6 +93,97 @@ public sealed class ActorPostCallChainTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rejecting_a_retirement_cycle_keeps_the_exact_target_admitting_work(bool nested)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var provider = CreateProvider();
+        var hosting = provider.GetRequiredService<ActorActivationCatalog>();
+        var runtime = provider.GetRequiredService<IActorRuntime>();
+        var first = ActorId.From("retire/a");
+        var second = ActorId.From("retire/b");
+        await hosting.CreateAsync<ProbeActor>(first, token);
+        await hosting.CreateAsync<ProbeActor>(second, token);
+        var error = await Record.ExceptionAsync(async () =>
+            await runtime.TellAsync<ProbeActor>(first, async (_, _) =>
+            {
+                if (nested)
+                    await runtime.TellAsync<ProbeActor>(second,
+                        (_, _) => hosting.DestroyAsync<ProbeActor>(first, token), token);
+                else await hosting.DestroyAsync<ProbeActor>(first, token);
+            }, token));
+
+        Assert.NotNull(error);
+        Assert.Contains("Circular actor call", error.ToString());
+        Assert.Equal(42, await runtime.AskAsync<ProbeActor, int>(first, static (_, _) => new(42), token));
+        await hosting.DestroyAsync<ProbeActor>(first, token);
+        Assert.NotEqual(ActorTellResult.Accepted, runtime.TryTell<ProbeActor>(first, static (_, _) => default, token));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Ending_a_wait_removes_only_its_live_dependency(bool nested, bool timeout)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var provider = CreateProvider();
+        var hosting = provider.GetRequiredService<ActorActivationCatalog>();
+        var runtime = provider.GetRequiredService<IActorRuntime>();
+        var first = ActorId.From("detached/a");
+        var second = ActorId.From("detached/b");
+        var third = ActorId.From("detached/c");
+        foreach (var id in new[] { first, second, third }) await hosting.CreateAsync<ProbeActor>(id, token);
+
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var detached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calledBack = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async ValueTask RespondAsync()
+        {
+            try
+            {
+                if (!timeout) waiting.Cancel();
+                await detached.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                if (nested)
+                {
+                    var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                        await runtime.TellAsync<ProbeActor>(second, static (_, _) => default, token));
+                    Assert.Contains("Circular actor call", error.Message);
+                }
+                calledBack.SetResult(await runtime.AskAsync<ProbeActor, int>(first, static (_, _) => new(7), token));
+            }
+            catch (Exception error) { calledBack.TrySetException(error); }
+        }
+
+        await runtime.TellAsync<ProbeActor>(first, async (_, _) =>
+        {
+            Task CallAsync() => runtime.TellAsync<ProbeActor>(second, (_, _) => nested
+                ? runtime.TellAsync<ProbeActor>(third, (_, _) => RespondAsync(), token)
+                : RespondAsync(), waiting.Token).AsTask();
+
+            var options = provider.GetRequiredService<ActorRuntimeOptions>();
+            var original = options.CallTimeout;
+            try
+            {
+                if (timeout)
+                {
+                    options.CallTimeout = TimeSpan.FromMilliseconds(150);
+                    await Assert.ThrowsAsync<TimeoutException>(CallAsync);
+                }
+                else await Assert.ThrowsAnyAsync<OperationCanceledException>(CallAsync);
+            }
+            finally
+            {
+                options.CallTimeout = original;
+                detached.TrySetResult();
+            }
+        }, token);
+        Assert.Equal(7, await calledBack.Task.WaitAsync(TimeSpan.FromSeconds(5), token));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]

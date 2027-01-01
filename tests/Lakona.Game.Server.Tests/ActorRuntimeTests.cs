@@ -1310,12 +1310,18 @@ public sealed class ActorRuntimeTests
         var observed = new TaskCompletionSource<ActorCallTimeoutDiagnostic>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var id = ActorId.From("queue-timeout/1");
+        var attempts = 0;
+        var reports = 0;
 
         await using var provider = new ServiceCollection()
             .AddLakonaGameServerActors(options =>
             {
                 options.MailboxCapacity = 1;
-                options.CallTimeoutHandler = diagnostic => observed.TrySetResult(diagnostic);
+                options.CallTimeoutHandler = diagnostic =>
+                {
+                    Interlocked.Increment(ref reports);
+                    observed.TrySetResult(diagnostic);
+                };
             })
             .BuildServiceProvider();
         var hosting = provider.GetRequiredService<ActorActivationCatalog>();
@@ -1340,15 +1346,40 @@ public sealed class ActorRuntimeTests
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
         provider.GetRequiredService<ActorRuntimeOptions>().CallTimeout = TimeSpan.FromMilliseconds(50);
 
-        await Assert.ThrowsAsync<TimeoutException>(async () =>
-            await runtime.AskAsync<BlockingActor, int>(
-                id,
-                static (actor, _) => new ValueTask<int>(actor.Count),
-                cancellationToken));
+        TimeoutException failure;
+        try
+        {
+            failure = await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await runtime.AskAsync<BlockingActor, int>(id, (_, _) =>
+                    new ValueTask<int>(Interlocked.Increment(ref attempts)), cancellationToken));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
         var diagnostic = await observed.Task.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+        provider.GetRequiredService<ActorRuntimeOptions>().CallTimeout = TimeSpan.FromSeconds(5);
+        await runtime.TellAsync<BlockingActor>(id, static (_, _) => default, cancellationToken);
+        Assert.Equal(0, attempts);
+        Assert.Equal(1, reports);
 
-        release.SetResult();
-        await Task.Delay(20, cancellationToken);
+        // Match this exact exception only. Never suppress other tasks' failures.
+        var duplicates = 0;
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            if (args.Exception.InnerExceptions.Contains(failure)) Interlocked.Increment(ref duplicates);
+        }
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            Assert.Equal(0, Volatile.Read(ref duplicates));
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
 
         Assert.Equal(id, diagnostic.Target);
         Assert.Equal(ActorCallTimeoutReason.QueueTimeout, diagnostic.Reason);

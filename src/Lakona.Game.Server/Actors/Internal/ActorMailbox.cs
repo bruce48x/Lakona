@@ -127,20 +127,14 @@ internal sealed class ActorMailbox
 
         ActorCallContext? caller = GetActiveCallContext();
         IReadOnlyList<ActorId> callChain = caller?.CallChain ?? Array.Empty<ActorId>();
-        if (callChain.Contains(_actorId))
-        {
-            throw new InvalidOperationException(
-                $"Circular actor call detected. The target actor {_actorId.Value} is already in the call chain " +
-                $"({string.Join(" -> ", callChain.Select(static id => id.Value))}). " +
-                "Restructure the actors to avoid circular dependencies.");
-        }
+        ThrowIfCircularCall(caller);
 
         cancellationToken.ThrowIfCancellationRequested();
         DiagnosticSink.Write(static () => LakonaActorDiagnostics.CallStartedCounter.Add(1));
 
         long startedAt = Stopwatch.GetTimestamp();
         TaskCompletionSource<object?> response = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        ActorMailboxEntry entry = CreateEntry(work, response, callChain);
+        ActorMailboxEntry entry = CreateEntry(work, response, callChain, caller);
 
         using CancellationTokenRegistration cancellationRegistration = cancellationToken.Register(
             static state => ((TaskCompletionSource<object?>)state!).TrySetCanceled(),
@@ -236,13 +230,14 @@ internal sealed class ActorMailbox
     private ActorMailboxEntry CreateEntry(
         ActorWorkItem work,
         TaskCompletionSource<object?>? response,
-        IReadOnlyList<ActorId> callChain)
+        IReadOnlyList<ActorId> callChain,
+        ActorCallContext? caller = null)
     {
         return new ActorMailboxEntry(
             work,
             response,
             callChain,
-            Activity.Current?.Context ?? default);
+            Activity.Current?.Context ?? default, caller);
     }
 
     private async ValueTask QueueCallAsync(
@@ -281,7 +276,6 @@ internal sealed class ActorMailbox
                 ActorCallTimeoutReason.QueueTimeout,
                 callChain,
                 "The actor call timed out before it could be queued.");
-            entry.Response!.TrySetException(exception);
             throw exception;
         }
 
@@ -316,7 +310,6 @@ internal sealed class ActorMailbox
                 ActorCallTimeoutReason.QueueTimeout,
                 callChain,
                 "The actor call timed out before it could be queued.");
-            entry.Response!.TrySetException(exception);
             throw exception;
         }
     }
@@ -340,10 +333,13 @@ internal sealed class ActorMailbox
         {
             return await response.Task.WaitAsync(linkedResponseCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (
-            responseTimeoutCts.IsCancellationRequested &&
-            !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (linkedResponseCts.IsCancellationRequested)
         {
+            // The caller has left. Seal its wait edge without publishing a second
+            // failure to a response task that nobody will await. A simultaneous
+            // business failure may already own that task.
+            if (!response.TrySetCanceled(linkedResponseCts.Token)) _ = response.Task.Exception;
+            if (cancellationToken.IsCancellationRequested) throw;
             TimeoutException exception = PublishTimeout(
                 caller,
                 work,
@@ -353,7 +349,6 @@ internal sealed class ActorMailbox
                 ActorCallTimeoutReason.ResponseTimeout,
                 callChain,
                 "The actor call timed out.");
-            response.TrySetException(exception);
             throw exception;
         }
     }
@@ -509,7 +504,7 @@ internal sealed class ActorMailbox
     {
         ActorCallContext? previousCallContext = GetActiveCallContext();
         IReadOnlyList<ActorId> callChain = AppendCallChain(entry.CallChain, _actorId);
-        ActorCallContext currentCallContext = new(_actorId, callChain);
+        ActorCallContext currentCallContext = new(_actorId, callChain, entry.Caller, entry.Response?.Task);
         long startedAt = _slowMessageThreshold is null ? 0 : Stopwatch.GetTimestamp();
 
         using var trace = ActorDispatchTrace.Start(entry, _actorType);
@@ -544,6 +539,21 @@ internal sealed class ActorMailbox
                 trace.Slow(elapsed);
                 _diagnostics.PublishSlowMessage(_actorId, entry.Work, elapsed);
             }
+        }
+    }
+
+    internal void ThrowIfCircularCall() => ThrowIfCircularCall(GetActiveCallContext());
+
+    private void ThrowIfCircularCall(ActorCallContext? caller)
+    {
+        if (caller is null) return;
+        for (var frame = caller; frame is not null; frame = frame.WaitingCaller)
+        {
+            if (frame.ActorId != _actorId) continue;
+            throw new InvalidOperationException(
+                $"Circular actor call detected. The target actor {_actorId.Value} is already in the call chain " +
+                $"({string.Join(" -> ", caller.CallChain.Select(static id => id.Value))}). " +
+                "Restructure the actors to avoid circular dependencies.");
         }
     }
 

@@ -17,21 +17,33 @@ internal sealed record ActorMailboxEntry(
     ActorWorkItem Work,
     TaskCompletionSource<object?>? Response,
     IReadOnlyList<ActorId> CallChain,
-    ActivityContext ParentActivityContext);
+    ActivityContext ParentActivityContext,
+    ActorCallContext? Caller = null);
 
 internal sealed class ActorCallContext
 {
     private int _active = 1;
 
-    internal ActorCallContext(ActorId actorId, IReadOnlyList<ActorId> callChain)
+    private readonly ActorCallContext? caller;
+    private readonly Task? response;
+
+    internal ActorCallContext(ActorId actorId, IReadOnlyList<ActorId> callChain,
+        ActorCallContext? caller = null, Task? response = null)
     {
         ActorId = actorId;
         CallChain = callChain;
+        this.caller = caller;
+        this.response = response;
     }
 
     internal ActorId ActorId { get; }
 
     internal IReadOnlyList<ActorId> CallChain { get; }
+
+    // Diagnostics retain causal ancestry. A live dependency additionally requires
+    // that the caller is still in that turn and waiting for this specific reply.
+    internal ActorCallContext? WaitingCaller =>
+        caller is { IsActive: true } && response is { IsCompleted: false } ? caller : null;
 
     internal bool IsActive => Volatile.Read(ref _active) != 0;
 

@@ -306,6 +306,15 @@ or prove that work stopped. Model cancellable business operations explicitly,
 for example with an operation id and a separate cancellation command. Framework
 lifecycle and timer cancellation remain independent of ordinary calls.
 
+Local cycle detection follows live waits. A post starts an independent chain,
+and a caller that timed out or canceled its wait no longer blocks a later
+callback. An inner caller still waiting for a reply remains in the chain.
+Diagnostics keep the original causal path. A synchronous destroy that would
+wait on its own turn is rejected before closing admission or stopping timers.
+Use `RequestDeactivation` for voluntary self-deactivation. A queue timeout
+reports one failure to the sender without publishing a second fault to a
+response task for work that was never accepted.
+
 ## Identity And Keys
 
 The Actor base type declares its business key:
