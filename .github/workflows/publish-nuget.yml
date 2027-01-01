@@ -22,6 +22,7 @@ on:
       - ".githooks/**"
       - "scripts/run-e2e.ps1"
       - "scripts/game/ci/server_package.py"
+      - "scripts/game/ci/verify-lakona-tool-web.ps1"
       - "Directory.Build.props"
       - "Directory.Build.targets"
       - "global.json"
@@ -132,6 +133,20 @@ jobs:
         env:
           BEFORE_SHA: ${{ github.event.before }}
         run: ./scripts/nuget/New-ReleaseFeed.ps1 -Revision $env:GITHUB_SHA -FeedDir artifacts/nuget -Previous $env:BEFORE_SHA
+
+      - name: Set up Node for the Web starter
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify generated Web clients and live arena recovery
+        shell: pwsh
+        env:
+          RELEASE_FEED: ${{ steps.release_scope.outputs.nuget_required }}
+        run: |
+          $options = @{ Revision = $env:GITHUB_SHA }
+          if ($env:RELEASE_FEED -eq 'true') { $options.FeedDir = 'artifacts/nuget' }
+          ./scripts/game/ci/verify-lakona-tool-web.ps1 @options
 
       - name: Smoke test packed Lakona.Tool Skill Pack
         if: steps.release_scope.outputs.nuget_required == 'true'

@@ -322,12 +322,24 @@ assets and server builds together when updating the protocol.
 
 ## Maintainer verification
 
-From the Lakona repository, use Node 22 or later for these optional checks.
+From the Lakona repository, use Node 22 or later and PowerShell 7 for the
+same Web smoke test as the repository workflow.
+
+```powershell
+./scripts/game/ci/verify-lakona-tool-web.ps1
+```
+
+It builds local candidates unless given a verified candidate directory via
+`-FeedDir`, installs the Tool, generates a fresh Web project in an isolated
+package cache and runs both checks below. The server uses temporary loopback
+ports. The test logs the workspace under `.tmp` for diagnosis.
+
+To repeat just one check against an existing starter, run it directly.
 
 - `node tests/Web/lifecycle.mjs <path-to-Client>` uses the JSON starter
   with scripted frames to check standalone RPC, codecs, keepalive, ordering,
   cancellation, deadlines, cursor storage, recovery and diagnostics.
-- `node tests/Web/arena.mjs <path-to-Client>` requires the running Web starter
+- `node tests/Web/arena.mjs <path-to-Client> [port]` requires the running Web starter
   and checks declarations, two real sockets, movement seen by a peer and
   recovery on a replacement connection.
 

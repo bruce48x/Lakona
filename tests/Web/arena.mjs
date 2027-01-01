@@ -7,6 +7,8 @@ import { setTimeout as delay } from "node:timers/promises"
 
 const root = process.argv[2]
 if (!root) throw new Error("Pass the generated Client directory")
+const port = Number(process.argv[3] ?? 20000)
+assert(Number.isInteger(port) && port > 0 && port <= 65535, "Expected a loopback port")
 const { LakonaGameClient } = await import(pathToFileURL(join(root, "lakona.js")))
 const declarations = await readFile(join(root, "lakona.d.ts"), "utf8")
 assert.match(declarations, /"PlayerId": string/)
@@ -33,7 +35,7 @@ function player() {
   const states = []
   const peer = { states, saved: new Map() }
   peer.client = new LakonaGameClient({
-    url: "ws://127.0.0.1:20000/ws",
+    url: `ws://127.0.0.1:${port}/ws`,
     cursorStore: {
       load(id) { return peer.saved.get(id) },
       save(id, sequence) { peer.saved.set(id, sequence) }
