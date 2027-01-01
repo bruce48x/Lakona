@@ -580,6 +580,12 @@ runtime. State queries do not initiate recovery or change event timing. Previous
 cleanup cannot change the replacement's state. Initial connection failure or
 cancellation follows the existing automatic disposal path to `Disposed`, with
 the exception and `Snapshot.Failure` carrying the failure information.
+The first failure is visible before candidate cleanup finishes. Starting the
+transport reports `ConnectFailed`. After transport startup, a failed Game hello
+(including protocol validation) reports `HandshakeFailed` instead of the earlier
+`ConnectFailed`. Cleanup errors are logged separately. A recovery rejection
+committed before the deadline remains final even if disposal outlasts the window.
+A rejection arriving at or beyond the deadline cannot replace expiration.
 The existing `Api` proxy-access boundary during ordered draining is preserved;
 obtaining or retaining a proxy does not prove that its connection is still usable.
 

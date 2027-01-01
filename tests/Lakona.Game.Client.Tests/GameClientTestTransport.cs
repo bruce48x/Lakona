@@ -47,6 +47,7 @@ internal sealed class GameClientTestTransport : ITransport, IRpcScheduledTranspo
     public string? HeartbeatReplyMessage { get; init; }
     public int BusinessRequestCount => Volatile.Read(ref _businessRequestCount);
     public CancellationToken ReceiveCancellation { get; private set; }
+    public string? RecoveryReason { get; init; }
     public GameSessionRecoveryStatus RecoveryStatus { get; init; } = GameSessionRecoveryStatus.Resumed;
     public bool IsConnected { get; private set; }
     public int DisposeCount { get; private set; }
@@ -90,7 +91,7 @@ internal sealed class GameClientTestTransport : ITransport, IRpcScheduledTranspo
                 {
                     Interval = HeartbeatInterval, Timeout = HeartbeatTimeout
                 },
-                Recovery = new GameSessionRecoveryHandshakeResult { Status = RecoveryStatus }
+                Recovery = new GameSessionRecoveryHandshakeResult { Status = RecoveryStatus, Reason = RecoveryReason }
             });
         }
         else if (request.ServiceId == GameHeartbeatRpcIds.ServiceId && request.MethodId == GameHeartbeatRpcIds.HeartbeatMethodId)
@@ -219,6 +220,7 @@ internal sealed class ControlledRecoveryScheduler : IGameSessionRecoverySchedule
         await _steps.WaitAsync(cancellationToken);
     }
     public void Step() => _steps.Release();
+    public void ElapseWithoutWaking(TimeSpan elapsed) => _clock.ElapseWithoutWaking(elapsed);
 }
 
 internal sealed class VirtualRecoveryScheduler : IGameSessionRecoveryScheduler
@@ -256,6 +258,12 @@ internal sealed class VirtualRecoveryScheduler : IGameSessionRecoveryScheduler
     }
 
     public void Advance(TimeSpan elapsed) => AdvanceTo(GetUtcNow() + elapsed);
+
+    // Simulate the clock advancing before the deadline continuation gets scheduled.
+    public void ElapseWithoutWaking(TimeSpan elapsed)
+    {
+        lock (_gate) _now += elapsed;
+    }
 
     public void AdvanceTo(DateTimeOffset now)
     {

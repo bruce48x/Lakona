@@ -7,10 +7,10 @@ using Lakona.Game.Abstractions;
 using Lakona.Game.Abstractions.Sessions;
 using Lakona.Game.Client.ReliablePush;
 using Lakona.Game.Client.Sessions;
+using Lakona.Rpc;
 using Lakona.Rpc.Client;
 using Lakona.Rpc.Core;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Lakona.Game.Client
 {
@@ -48,7 +48,7 @@ namespace Lakona.Game.Client
             _connectionGate = new ClientAsyncGate(_scheduler);
             _core = new LakonaGameClientCore(options.ReliablePushCursorStore, _scheduler);
             _core.HeartbeatCompleted += HandleHeartbeatCompleted;
-            _connectionLogger = options.LoggerFactory?.CreateLogger("Lakona.Game.Client.Connection") ?? NullLogger.Instance;
+            _connectionLogger = RpcDiagnosticLogger.Create(options.LoggerFactory, "Lakona.Game.Client.Connection");
         }
 
         public event Action<Exception?>? Disconnected;
@@ -127,7 +127,9 @@ namespace Lakona.Game.Client
                 lock (_stateGate)
                 {
                     if (_receiptFailure is not null) throw _receiptFailure;
-                    _core.MarkConnectionFailed(new ClientConnectionFailure(ClientConnectionFailureKind.ConnectFailed, ex.Message));
+                    // Setup can fail before a candidate owns the connection.
+                    if (_core.Snapshot.Phase != ClientSessionPhase.ConnectionFailed)
+                        _core.MarkConnectionFailed(new ClientConnectionFailure(ClientConnectionFailureKind.ConnectFailed, ex.Message));
                 }
                 await DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
                 throw;
@@ -149,6 +151,7 @@ namespace Lakona.Game.Client
                 bool disconnected = false;
                 bool candidate = true;
                 var candidateRecovery = recovery;
+                var failureKind = ClientConnectionFailureKind.ConnectFailed;
                 client.ConnectionStateChanged += change =>
                 {
                     if (change.CurrentState != RpcClientConnectionState.Stopped &&
@@ -179,8 +182,10 @@ namespace Lakona.Game.Client
                         try
                         {
                             await client.StartAsync(token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                            failureKind = ClientConnectionFailureKind.HandshakeFailed;
                             hello = await _core.HandshakeAsync(client, _core.CreateHello(), token).ConfigureAwait(_scheduler.IsSingleThreaded);
                             token.ThrowIfCancellationRequested();
+                            failureKind = ClientConnectionFailureKind.ConnectFailed;
                         }
                         catch (OperationCanceledException error) when (token.IsCancellationRequested &&
                             !ct.IsCancellationRequested && !_lifetime.IsCancellationRequested)
@@ -233,21 +238,24 @@ namespace Lakona.Game.Client
                     {
                         candidate = false;
                         candidateRecovery = null;
+                        if (!recovering && _receiptFailure is null)
+                            _core.MarkConnectionFailed(new ClientConnectionFailure(failureKind, failure.Message));
                     }
-                    if (recovery is not null && failure is GameSessionRecoveryRejectedException rejection)
+                    // Decide the outcome before cleanup. A failed disposal is diagnostic only.
+                    try
                     {
-                        // A rejected candidate cannot be retried. Commit the outcome before
-                        // disposal can time out, fail, or race the recovery deadline.
-                        try { FailRecovery(recovery, rejection, () => _core.ApplyRejection(rejection)); }
-                        finally
+                        if (recovery is not null && failure is GameSessionRecoveryRejectedException rejection)
                         {
-                            try { await client.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
-                            catch (Exception error) { _connectionLogger.LogError(error, "Rejected game connection cleanup failed."); }
+                            FailRecovery(recovery, rejection, () => _core.ApplyRejection(rejection));
+                            return;
                         }
-                        return;
+                        throw;
                     }
-                    await client.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
-                    throw;
+                    finally
+                    {
+                        try { await client.DisposeAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
+                        catch (Exception error) { _connectionLogger.LogError(error, "Game connection candidate cleanup failed."); }
+                    }
                 }
                 // Publication completes recovery. Cleanup cannot revoke a healthy replacement.
                 if (previous is not null)
@@ -518,19 +526,23 @@ namespace Lakona.Game.Client
         private void ExpireRecovery(RecoveryOperation recovery)
         {
             if (!RecoveryTimeExpired(recovery)) return;
-            var error = new TimeoutException("Game session recovery window expired.", recovery.Reason);
-            FailRecovery(recovery, error, () => _core.ApplyRecoveryRejection(new GameSessionRecoveryHandshakeResult
-            {
-                Status = GameSessionRecoveryStatus.StateLost,
-                Reason = error.Message
-            }));
+            FailRecovery(recovery, RecoveryTimeout(recovery), _core.MarkStateLost);
         }
+
+        private static TimeoutException RecoveryTimeout(RecoveryOperation recovery) =>
+            new TimeoutException("Game session recovery window expired.", recovery.Reason);
 
         private void FailRecovery(RecoveryOperation recovery, Exception? reason, Action applyFailure)
         {
             lock (_stateGate)
             {
                 if (_disposal is not null || !ReferenceEquals(_recovery, recovery) || recovery.Completed) return;
+                // The clock can reach the deadline before the scheduled watcher runs.
+                if (reason is GameSessionRecoveryRejectedException && RecoveryTimeExpired(recovery))
+                {
+                    reason = RecoveryTimeout(recovery);
+                    applyFailure = _core.MarkStateLost;
+                }
                 recovery.Completed = true;
                 _recovery = null;
                 applyFailure();
