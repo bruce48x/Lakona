@@ -190,7 +190,7 @@ public sealed partial class RoomBehavior
         }
 
         if (player.HasLeftRoom)
-            return ValueTask.FromResult(BuildSuccess(self, "Player already left the room.", leftAtUtc));
+            return new ValueTask<RoomSettlementResult>(BuildSuccess(self, "Player already left the room.", leftAtUtc));
 
         player.HasLeftRoom = true;
         player.RealtimeSessionId = "";

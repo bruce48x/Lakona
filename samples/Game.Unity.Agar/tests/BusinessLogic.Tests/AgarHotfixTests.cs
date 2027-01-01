@@ -486,7 +486,7 @@ public sealed class AgarHotfixTests
                 static (actor, _) =>
                 {
                     GetRoomState(actor).LastPublishedFrame = FrameSyncProtocol.RoundFrameCount + 1;
-                    return ValueTask.FromResult(true);
+                    return new ValueTask<bool>(true);
                 },
                 cancellationToken);
         }

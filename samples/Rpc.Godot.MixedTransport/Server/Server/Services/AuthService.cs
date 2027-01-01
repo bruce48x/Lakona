@@ -16,7 +16,7 @@ public sealed class AuthService : IAuthService
     public ValueTask<LoginReply> LoginAsync(LoginRequest request)
     {
         var grant = _loginTickets.Issue(request.Account);
-        return ValueTask.FromResult(new LoginReply
+        return new ValueTask<LoginReply>(new LoginReply
         {
             Code = 0,
             Message = $"Welcome {grant.Account}. TCP login succeeded; switch to KCP battle.",

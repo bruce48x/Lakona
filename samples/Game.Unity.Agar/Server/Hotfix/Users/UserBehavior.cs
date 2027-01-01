@@ -104,13 +104,13 @@ public sealed partial class UserBehavior
         if (!OwnsControlSession(session, request.SessionId) ||
             (request.ConnectionId is not null && session.ConnectionId != request.ConnectionId))
         {
-            return ValueTask.FromResult(new PlayerSessionSnapshot());
+            return new ValueTask<PlayerSessionSnapshot>(new PlayerSessionSnapshot());
         }
 
         var snapshot = BuildSnapshot(self);
         // Prevent new gameplay operations while queue and room cleanup is in flight.
         session.SessionToken = "";
-        return ValueTask.FromResult(snapshot);
+        return new ValueTask<PlayerSessionSnapshot>(snapshot);
     }
 
     public ValueTask CompleteControlReleaseAsync(UserActor self, ControlSessionRequest request)
@@ -210,10 +210,10 @@ public sealed partial class UserBehavior
         var session = self.Session;
         if (!OwnsControlSession(session, request.ControlSessionId) || session.SessionToken.Length == 0 ||
             session.CurrentRoomId.Length != 0)
-            return ValueTask.FromResult(new PlayerSessionQueueResult());
+            return new ValueTask<PlayerSessionQueueResult>(new PlayerSessionQueueResult());
 
         session.MatchmakingTicketId = request.TicketId;
-        return ValueTask.FromResult(new PlayerSessionQueueResult { Queued = true });
+        return new ValueTask<PlayerSessionQueueResult>(new PlayerSessionQueueResult { Queued = true });
     }
 
     public ValueTask ClearQueueAsync(UserActor self, PlayerSessionQueueClearRequest request)
@@ -230,16 +230,16 @@ public sealed partial class UserBehavior
         var session = self.Session;
         if (!OwnsControlSession(session, request.ControlSessionId) || session.SessionToken.Length == 0 ||
             session.SessionToken != request.SessionToken || request.TicketId.Length == 0)
-            return ValueTask.FromResult(new RoomAssignmentReply());
+            return new ValueTask<RoomAssignmentReply>(new RoomAssignmentReply());
 
         if (session.CurrentRoomId.Length != 0)
-            return ValueTask.FromResult(new RoomAssignmentReply
+            return new ValueTask<RoomAssignmentReply>(new RoomAssignmentReply
             {
                 Accepted = session.CurrentRoomId == request.RoomId && session.CurrentMatchId == request.MatchId &&
                     session.AssignedTicketId == request.TicketId
             });
         if (session.MatchmakingTicketId != request.TicketId)
-            return ValueTask.FromResult(new RoomAssignmentReply());
+            return new ValueTask<RoomAssignmentReply>(new RoomAssignmentReply());
 
         session.AssignedTicketId = request.TicketId;
         session.CurrentRoomId = request.RoomId;
@@ -248,7 +248,7 @@ public sealed partial class UserBehavior
         session.MatchmakingTicketId = "";
         session.RuntimeGateway = CloneGateway(request.RuntimeGateway);
 
-        return ValueTask.FromResult(new RoomAssignmentReply { Accepted = true });
+        return new ValueTask<RoomAssignmentReply>(new RoomAssignmentReply { Accepted = true });
     }
 
     public ValueTask ClearRoomAsync(UserActor self, PlayerRoomClearRequest request)
