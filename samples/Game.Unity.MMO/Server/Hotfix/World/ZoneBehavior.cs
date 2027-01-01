@@ -47,7 +47,8 @@ public sealed partial class ZoneBehavior
         ZoneActor self,
         ZoneEnterRequest request)
     {
-        var characterCount = self.Entities.Values.Count(static entity => !entity.IsMonster && entity.Alive);
+        // The slot belongs to the admitted character until leave or expiry.
+        var characterCount = self.Entities.Values.Count(static entity => !entity.IsMonster);
         if (!self.Entities.ContainsKey(request.CharacterId) && characterCount >= WorldProtocol.MaxCharacters)
         {
             return new ValueTask<ZoneEnterResult>(new ZoneEnterResult
@@ -72,11 +73,17 @@ public sealed partial class ZoneBehavior
             self.Entities.Add(character.EntityId, character);
         }
 
+        if (character.Session != request.Session)
+        {
+            // Commands belong to one controller. Health, attack cooldown and
+            // respawn progress belong to the character across takeovers.
+            character.MoveX = character.MoveY = 0;
+            character.PendingAttackTargetId = "";
+            character.LastCommandSequence = 0;
+        }
         character.Name = request.CharacterName;
         character.Session = request.Session;
         character.HasSession = true;
-        character.Alive = true;
-        if (character.Health <= 0) character.Health = character.MaxHealth;
 
         return new ValueTask<ZoneEnterResult>(new ZoneEnterResult
         {

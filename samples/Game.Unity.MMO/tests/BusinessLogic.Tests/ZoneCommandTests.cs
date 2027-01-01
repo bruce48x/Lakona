@@ -10,6 +10,75 @@ namespace BusinessLogic.Tests;
 
 public sealed class ZoneCommandTests
 {
+    [Fact]
+    public async Task Only_changing_the_controller_resets_input_and_sequence()
+    {
+        var (zone, behavior, character, target) = CreateZone();
+        character.NextAttackTick = 24;
+        await behavior.SubmitCommandAsync(zone, Request(character,
+            new CharacterCommand { Sequence = 85, MoveX = 1, AttackTargetId = target.EntityId }));
+        var old = character.Session;
+        var delayed = Request(character, new CharacterCommand { Sequence = 86, MoveX = -1 });
+        var enter = Enter(character.EntityId, old.SessionId);
+        await behavior.EnterAsync(zone, enter);
+        Assert.Equal(85, character.LastCommandSequence);
+        Assert.Equal(target.EntityId, character.PendingAttackTargetId);
+        Assert.Equal(1f, character.MoveX);
+
+        enter.Session = new GameSessionKey(character.EntityId, "second");
+        var result = await behavior.EnterAsync(zone, enter);
+        Assert.True(result.Accepted);
+        var view = Assert.Single(result.Snapshot.Entities, e => e.EntityId == character.EntityId);
+        Assert.Equal(0, view.LastProcessedCommandSequence);
+        Assert.Equal("", character.PendingAttackTargetId);
+        Assert.Equal(0f, character.MoveX);
+        Assert.Equal(24, character.NextAttackTick);
+        await behavior.SubmitCommandAsync(zone, delayed);
+        await behavior.LeaveAsync(zone, new ZoneLeaveRequest { CharacterId = character.EntityId, Session = old });
+        await behavior.SubmitCommandAsync(zone, Request(character, new CharacterCommand { Sequence = 1, MoveY = 1 }));
+        Assert.Equal(1, character.LastCommandSequence);
+        Assert.Equal(1f, character.MoveY);
+        Assert.Equal(0f, character.MoveX);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Death_keeps_the_slot_and_reentry_does_not_skip_respawn(bool sameController)
+    {
+        var (zone, behavior, character, target) = CreateZone();
+        target.IsMonster = true;
+        for (var i = 1; i < WorldProtocol.MaxCharacters; i++)
+            Assert.True((await behavior.EnterAsync(zone, Enter($"player-{i}"))).Accepted);
+        character.Alive = false;
+        character.Health = 0;
+        character.RespawnTicks = 1;
+        var entry = await behavior.EnterAsync(zone, Enter(character.EntityId, sameController ? "session" : "second"));
+        Assert.True(entry.Accepted);
+        Assert.False(character.Alive);
+        Assert.Equal(0, character.Health);
+        Assert.Equal(1, character.RespawnTicks);
+        Assert.False((await behavior.EnterAsync(zone, Enter("waiting"))).Accepted);
+        // Suppress network publishing without removing any admitted character.
+        foreach (var entity in Entities(zone).Values) entity.HasSession = false;
+        await behavior.TickAsync(zone, new ZoneTickRequest());
+        Assert.True(character.Alive);
+        Assert.Equal(character.MaxHealth, character.Health);
+        Assert.Equal((-6f, -4f), (character.X, character.Y));
+        Assert.False((await behavior.EnterAsync(zone, Enter("waiting"))).Accepted);
+        await behavior.LeaveAsync(zone, new ZoneLeaveRequest { CharacterId = character.EntityId, Session = character.Session });
+        Assert.True((await behavior.EnterAsync(zone, Enter("waiting"))).Accepted);
+    }
+
+    private static ZoneEnterRequest Enter(string id, string session = "session") => new()
+    {
+        CharacterId = id, CharacterName = id, Session = new GameSessionKey(id, session)
+    };
+
+    private static Dictionary<string, ZoneEntity> Entities(ZoneActor zone) =>
+        (Dictionary<string, ZoneEntity>)typeof(ZoneActor)
+            .GetField("Entities", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(zone)!;
+
     public static IEnumerable<object[]> InvalidMovement()
     {
         foreach (var value in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
@@ -133,8 +202,7 @@ public sealed class ZoneCommandTests
         var zone = new ZoneActor();
         // Seed business state only; execute public production behavior methods directly.
         // No runtime hosting, timer or RPC behavior is claimed by these domain tests.
-        var entities = (Dictionary<string, ZoneEntity>)typeof(ZoneActor)
-            .GetField("Entities", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(zone)!;
+        var entities = Entities(zone);
         var character = new ZoneEntity
         {
             EntityId = "character", Session = new GameSessionKey("character", "session"),

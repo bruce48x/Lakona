@@ -13,6 +13,14 @@ The client owns exactly **one WebSocket connection** to the `world` RPC service 
 
 There is no KCP side channel, matchmaking connection, client battle settlement, or client-authored state.
 
+Each admitted character holds one slot until it leaves or its session expires.
+Death, waiting for respawn and reconnecting keep that slot. A new session for
+the same normalized name takes control with a fresh command sequence, no movement
+and no pending attack. It inherits the character's position, health, attack
+cooldown and respawn countdown. The same session retains its sequence across
+recovery. Names identify characters for this demo only. Authenticate the owner
+before permitting a takeover in a production game.
+
 If the enter-world handler throws, the client receives an `EnterWorldReply` with `Code` set to `WorldResultCodes.ServerInternalError` (`1000`). The exception handler is registered in [HotfixStartup.cs](Server/Hotfix/HotfixStartup.cs).
 
 ## Run
