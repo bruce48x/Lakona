@@ -210,7 +210,14 @@ await rpc.DisposeAsync()
 ```
 
 - The socket factory must return a fresh WebSocket-compatible object for
-  each attempt. The client owns it and sets `binaryType` to `arraybuffer`.
+  each attempt synchronously. The client owns it and sets `binaryType` to
+  `arraybuffer`. Cancellation or disposal inside the factory or a property
+  setter closes the returned socket without starting a handshake.
+- Adapters can deliver several length-prefixed frames in one binary message.
+  Remote close follows complete frames already delivered, even when raised
+  in the same JavaScript turn. Partial frames are discarded. The dispatcher
+  does not wait for application callback Promises. Local disposal, malformed
+  input and queue overflow stop dispatch immediately.
 - Keepalive is optional. It sends RPC pings and requires a matching pong
   before the timeout. Game heartbeat remains independent.
 - Diagnostics are opt-in immutable events for connection state, incoming

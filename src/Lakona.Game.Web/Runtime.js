@@ -167,27 +167,57 @@ class Connection {
     this.stopped = stopped
     this.trace = trace
     this.codec = options.frameCodec
-    this.socket = options.webSocketFactory ? options.webSocketFactory(options.url) : new WebSocket(options.url)
-    this.socket.binaryType = "arraybuffer"
     this.opened = new Promise((resolve, reject) => {
-      this.socket.onopen = resolve
+      this.resolveOpen = resolve
       this.rejectOpen = reject
     })
-    this.socket.onerror = () => this.close(new ClientError("Disconnected", "WebSocket failed"))
-    this.socket.onclose = event => {
-      const error = new ClientError("Disconnected", event.reason || "WebSocket closed")
-      error.CloseCode = event.code
-      this.close(error)
-    }
-    this.socket.onmessage = ({ data }) => {
-      if (!(data instanceof ArrayBuffer) || data.byteLength + this.queuedBytes > maxFrame + 4 || this.queue.length >= 4096) {
-        this.close(new ProtocolError("Invalid WebSocket message or inbound queue overflow"))
-        return
+  }
+
+  // The client publishes this candidate before invoking any adapter code.
+  // Defer cleanup through reentrant setters until they relinquish the socket.
+  attach(options) {
+    this.installing = true
+    try {
+      const socket = this.socket = options.webSocketFactory ? options.webSocketFactory(options.url) : new WebSocket(options.url)
+      if (this.closed) return
+      socket.binaryType = "arraybuffer"
+      if (this.closed) return
+      socket.onopen = this.resolveOpen
+      if (this.closed) return
+      socket.onerror = () => this.remoteClose(new ClientError("Disconnected", "WebSocket failed"))
+      if (this.closed) return
+      socket.onclose = event => {
+        const error = new ClientError("Disconnected", event.reason || "WebSocket closed")
+        error.CloseCode = event.code
+        this.remoteClose(error)
       }
-      this.queue.push(data)
-      this.queuedBytes += data.byteLength
-      if (!this.draining) void this.drain()
+      if (this.closed) return
+      socket.onmessage = ({ data }) => this.enqueue(data)
+    } catch (error) {
+      this.close(error)
+    } finally {
+      this.installing = false
+      if (this.closed) this.releaseSocket()
     }
+  }
+
+  enqueue(data) {
+    if (this.closed || this.remoteError) return
+    if (!(data instanceof ArrayBuffer) || data.byteLength + this.queuedBytes > maxFrame + 4 || this.queue.length >= 4096) {
+      this.close(new ProtocolError("Invalid WebSocket message or inbound queue overflow"))
+      return
+    }
+    this.queue.push(data)
+    this.queuedBytes += data.byteLength
+    if (!this.draining) void this.drain()
+  }
+
+  remoteClose(error) {
+    if (this.closed || this.remoteError) return
+    // Remote closure follows bytes already delivered to the adapter. Local
+    // disposal and protocol faults still stop dispatch immediately.
+    this.remoteError = error
+    if (!this.draining) this.close(error)
   }
 
   async drain() {
@@ -210,11 +240,12 @@ class Connection {
       this.close(error instanceof ClientError ? error : new ProtocolError(error.message, error))
     } finally {
       this.draining = false
+      if (this.remoteError) this.close(this.remoteError)
     }
   }
 
   send(frame) {
-    if (this.closed || this.socket.readyState !== 1) throw new ClientError("Disconnected")
+    if (this.closed || this.remoteError || this.socket.readyState !== 1) throw new ClientError("Disconnected")
     const type = frame[0]
     if (frame.length > maxFrame) throw new ClientError("Overloaded", "RPC envelope too large")
     if (this.codec) frame = bytesOf(this.codec.encode(frame))
@@ -316,10 +347,17 @@ class Connection {
     clearTimeout(this.deadline)
     this.queue.length = 0
     this.lifetime.abort(error)
-    this.socket.onmessage = this.socket.onerror = this.socket.onopen = this.socket.onclose = null
-    try { this.socket.close() } catch { /* Pending calls must still settle. */ }
+    if (!this.installing) this.releaseSocket()
     this.rejectOpen(error)
     for (const id of this.pending.keys()) this.finish(id).reject(error)
     this.stopped(this, error)
+  }
+
+  releaseSocket() {
+    if (!this.socket) return
+    for (const name of ["onmessage", "onerror", "onopen", "onclose"]) {
+      try { this.socket[name] = null } catch { /* Even a partially installed adapter must close. */ }
+    }
+    try { this.socket.close() } catch { /* Pending calls must still settle. */ }
   }
 }

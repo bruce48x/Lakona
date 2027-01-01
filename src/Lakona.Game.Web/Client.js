@@ -96,13 +96,23 @@ class BrowserClient {
     const c = this.#connection = new Connection(this.#options,
       (...args) => this.#push(...args), (socket, error) => this.#stopped(socket, error), this.#trace)
     const cancel = () => c.close(abortReason(signal))
+    const ensureCurrent = () => {
+      if (c.closed) throw c.error
+      if (c.remoteError) throw c.remoteError
+      if (signal?.aborted) throw abortReason(signal)
+      if (c !== this.#connection || this.#state !== (recovering ? "Reconnecting" : "Connecting"))
+        throw new ClientError("Disposed")
+    }
     signal?.addEventListener("abort", cancel, { once: true })
     c.deadline = setTimeout(() => c.close(new ClientError("Timeout", "Connection timed out")), timeout)
     try {
+      if (signal?.aborted) cancel()
+      else c.attach(this.#options)
       await c.opened
-      if (c.closed) throw c.error
+      ensureCurrent()
       c.open = true
       c.keepAlive(this.#options.keepAlive)
+      ensureCurrent()
       if (!this.#game) {
         clearTimeout(c.deadline)
         c.ready = true
@@ -122,7 +132,7 @@ class BrowserClient {
       const status = r.int(), reason = r.optional()
       r.end()
       validateStatus(recoveryStatuses, status, recovering ? 1 : 0, reason)
-      if (c.closed) throw c.error
+      ensureCurrent()
       if (recovering) check(this.#reliable === !!reliable, "Resume policy changed")
       this.#reliable = !!reliable
       this.#window = windowMs
@@ -132,7 +142,7 @@ class BrowserClient {
         c.deadline = setTimeout(() => c.close(new SessionError("StateLost", "Resume window expired")),
           Math.max(0, this.#until - performance.now()))
         await this.#heartbeat(c)
-        if (c.closed) throw c.error
+        ensureCurrent()
         if (performance.now() >= this.#until) throw new SessionError("StateLost", "Resume window expired")
         clearTimeout(c.deadline)
       }
@@ -230,7 +240,7 @@ class BrowserClient {
       if (this.#session === session) this.#disconnect(error)
     })
     await session.load(c.lifetime.signal)
-    if (c.closed || c !== this.#connection) return
+    if (c.closed || c.remoteError || c !== this.#connection) return
     if (previous?.id === id && previous.cursor > session.cursor) session.cursor = previous.cursor
     this.#session = session
     previous?.retire(false)

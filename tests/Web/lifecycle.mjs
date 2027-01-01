@@ -30,6 +30,7 @@ const native = globalThis.WebSocket
 globalThis.WebSocket = class {
   readyState = 1
   bufferedAmount = 0
+  closeCount = 0
   requests = []
   constructor() { sockets.push(this); queueMicrotask(() => this.onopen?.()) }
   send(data) {
@@ -42,7 +43,7 @@ globalThis.WebSocket = class {
     this.onmessage?.({ data: data.buffer })
   }
   drop() { this.onclose?.({ code: 1006, reason: "Network lost" }) }
-  close() { this.readyState = 3 }
+  close() { this.closeCount++; this.readyState = 3 }
 }
 afterEach(async () => {
   await Promise.all(clients.map(c => c.DisposeAsync()))
@@ -196,6 +197,114 @@ test("connect timeout, abort and disposal close pending work exactly once", asyn
   assert.equal(live.Snapshot.Phase,"SignedOut")
 })
 
+for (const Client of [RpcClient, LakonaGameClient]) {
+  for (const action of ["abort", "dispose", "setter", "reenter"]) {
+    test(Client.name + " retains socket ownership through factory " + action, async () => {
+      const controller = new AbortController(), states = []
+      const rejected = Error("unsupported binaryType")
+      const client = new Client({
+        url: "ws://local.invalid", connectTimeoutMs: 200,
+        onStateChanged(state) { states.push(state) },
+        webSocketFactory(url) {
+          const socket = new WebSocket(url)
+          if (action === "abort") controller.abort()
+          if (action === "dispose") void client.DisposeAsync()
+          if (action === "setter") Object.defineProperty(socket, "binaryType", {
+            set() { throw rejected }
+          })
+          if (action === "reenter") Object.defineProperty(socket, "onmessage", {
+            set(handler) { if (handler) void client.DisposeAsync() }
+          })
+          return socket
+        }
+      })
+      clients.push(client)
+      const connecting = client.ConnectAsync({ signal: controller.signal })
+      const disposed = action === "dispose" || action === "reenter"
+      await assert.rejects(connecting, action === "abort" ? { name: "AbortError" }
+        : disposed ? { Kind: "Disposed" } : rejected)
+      assert.equal(client.ConnectionState, disposed ? "Disposed" : "Disconnected")
+      assert(!states.includes("Connected"))
+      await client.DisposeAsync()
+      assert.equal(sockets[0].requests.length, 0)
+      assert.equal(sockets[0].closeCount, 1)
+      assert.equal(sockets[0].onopen, null)
+    })
+  }
+}
+
+test("a recovery factory can dispose without reopening or sending another hello", async () => {
+  const states = []
+  const client = create({
+    onStateChanged(state) { states.push(state) },
+    webSocketFactory(url) {
+      const socket = new WebSocket(url)
+      if (sockets.length === 2) void client.DisposeAsync()
+      return socket
+    }
+  })
+  const first = await start(client)
+  first.drop()
+  await until(() => states.includes("Disposed"))
+  await client.DisposeAsync()
+  assert.deepEqual(states, ["Connecting", "Connected", "Reconnecting", "Disposed"])
+  assert.equal(sockets.length, 2)
+  assert.equal(sockets[1].requests.length, 0)
+  assert.equal(sockets[1].closeCount, 1)
+})
+
+for (const sameStack of [true, false]) {
+  test("accepted frames precede remote close, same stack " + sameStack, async () => {
+    const order = []
+    const client = new RpcClient({
+      url: "ws://local.invalid",
+      onDisconnected() { order.push("closed") }
+    }, { OnWorldUpdated({ Tick }) { order.push(Tick); return new Promise(() => {}) } })
+    clients.push(client)
+    await client.ConnectAsync()
+    const socket = sockets.at(-1)
+    const call = client.Api.Shared.Game.LoginAsync({}).then(value => order.push(value))
+    const batch = joinBytes(tick(1), response(1, json("ok")), tick(2))
+    socket.receive(batch.subarray(0, batch.length - 3))
+    socket.receive(batch.subarray(batch.length - 3))
+    if (!sameStack) await new Promise(resolve => setImmediate(resolve))
+    socket.drop()
+    await call
+    await until(() => order.includes("closed"))
+    assert.deepEqual(order, ["1", "ok", "2", "closed"])
+  })
+}
+
+test("maintenance received before close wins over recovery", async () => {
+  const client = create({}, { OnWorldUpdated() {} })
+  const socket = await start(client)
+  socket.receive(tick(1), terminated)
+  socket.drop()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(client.Snapshot.Phase, "Terminated")
+  assert.equal(client.Snapshot.Termination.Reason, "Maintenance")
+  assert.equal(sockets.length, 1)
+})
+
+test("local disposal, malformed messages and incomplete frames do not synthesize a response", async () => {
+  for (const stop of ["dispose", "invalid", "partial", "overflow"]) {
+    const client = new RpcClient({ url: "ws://local.invalid" }, { OnWorldUpdated() {} })
+    clients.push(client)
+    await client.ConnectAsync()
+    const socket = sockets.at(-1)
+    const pending = client.Api.Shared.Game.LoginAsync({})
+    const result = response(1, json(7))
+    socket.receive(tick(1), stop === "partial" ? result.subarray(0, -1) : result)
+    if (stop === "dispose") void client.DisposeAsync()
+    if (stop === "invalid") socket.onmessage({ data: "text" })
+    if (stop === "overflow") for (let i = 0; i <= 4096; i++) socket.receive()
+    socket.drop()
+    await assert.rejects(pending, { Kind: stop === "dispose" ? "Disposed" :
+      stop === "partial" ? "Disconnected" : "ProtocolError" })
+    assert.equal(socket.closeCount, 1)
+  }
+})
+
 test("cursor load gates ACK, retries serialize and coalesce, recovery deduplicates and confirms", async () => {
   const gate = Promise.withResolvers()
   const saves = [], values = [], states = []
@@ -227,8 +336,8 @@ test("cursor load gates ACK, retries serialize and coalesce, recovery deduplicat
   assert(Object.isFrozen(client.Snapshot))
   socket.receive(response(2,Buffer.alloc(0)))
   socket.drop()
-  assert.equal(client.Snapshot.Phase,"Reconnecting")
   await until(() => sockets[1]?.requests.length)
+  assert.equal(client.Snapshot.Phase,"Reconnecting")
   const next = sockets[1]
   assert.equal(next.requests[0].payload.readBigInt64BE(-8 + next.requests[0].payload.length),5n)
   next.receive(response(1,hello(1)))
