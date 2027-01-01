@@ -36,20 +36,17 @@ namespace Client.Chat
             _sendButton.Pressed += OnSendPressed;
 
             var session = GetNode<ChatSession>("/root/ChatSession");
-            var loginClient = session.LoginClient;
-            var loginReply = session.LoginReply;
-
-            if (loginClient == null || loginReply == null)
+            if (session.Take() is not { } login)
             {
                 AppendSystemMessage("Session expired. Please return to login.");
                 SetSendBusy(true);
                 return;
             }
 
+            var (loginClient, loginReply) = login;
             _loginClient = loginClient;
-            _client = new ChatClient(loginClient);
 
-            _client.OnMessageReceived += ReceiveMessage;
+            loginClient.OnMessageReceived += ReceiveMessage;
             loginClient.OnUserJoined += UserJoined;
             loginClient.OnUserLeft += UserLeft;
             loginClient.OnDisconnected += Disconnected;
@@ -60,12 +57,12 @@ namespace Client.Chat
             _history.Merge(loginReply.RecentMessages, AppendMessageText, missing: null);
 
             SetSendBusy(true);
-            _ = BindChatAsync(loginReply);
+            _pendingLogin = loginReply;
         }
 
         private async void OnSendPressed()
         {
-            if (_isSending)
+            if (!_bound || _isSending || _cts.IsCancellationRequested)
             {
                 return;
             }
@@ -135,12 +132,20 @@ namespace Client.Chat
         public override void _Process(double delta)
         {
             // A rejected final event has no later push to expose the gap.
-            if (!_bound || _reading || _client == null || _cts.IsCancellationRequested) return;
+            if (_cts.IsCancellationRequested || _loginClient == null || _reading) return;
+            var phase = _loginClient.GameClient.Snapshot.Phase;
+            if (phase is ClientSessionPhase.ConnectionFailed or ClientSessionPhase.Terminated
+                or ClientSessionPhase.StateLost or ClientSessionPhase.RefreshRequired)
+            {
+                GetTree().ChangeSceneToFile("res://Login.tscn");
+                return;
+            }
+            if (!_loginClient.IsConnected || phase != ClientSessionPhase.Active) return;
             _untilRead -= delta;
             if (_untilRead > 0) return;
             _untilRead = Math.Max(1, _refreshSeconds);
-            if (_loginClient?.GameClient.Snapshot.Phase == ClientSessionPhase.Active)
-                _ = RefreshAsync(_client);
+            if (_pendingLogin != null && !_binding) _ = BindChatAsync(_pendingLogin);
+            else if (_bound && _client != null) _ = RefreshAsync(_client);
         }
 
         private async Task RefreshAsync(ChatClient client)
@@ -203,42 +208,47 @@ namespace Client.Chat
             }
         }
 
+        private LoginReply? _pendingLogin;
+        private bool _binding;
+
         private async Task BindChatAsync(LoginReply loginReply)
         {
-            if (_client == null)
-            {
-                return;
-            }
-
+            _binding = true;
             try
             {
+                _client ??= new ChatClient(_loginClient!);
                 await _client.BindAsync(loginReply);
                 if (_cts.IsCancellationRequested) return;
+                // Messages may have arrived before this scene subscribed. Merge
+                // by room sequence before accepting input, including on reconnect.
+                _pendingLogin = null;
+                await RefreshAsync(_client);
+                if (_cts.IsCancellationRequested) return;
                 _bound = true;
-                _untilRead = 0;
                 SetSendBusy(false);
             }
             catch (Exception ex)
             {
                 if (!_cts.IsCancellationRequested) AppendSystemMessage($"Chat bind failed: {ex.Message}");
             }
+            finally { _binding = false; }
         }
 
         public override void _ExitTree()
         {
             _cts.Cancel();
-            if (_client != null) _client.OnMessageReceived -= ReceiveMessage;
             if (_loginClient != null)
             {
+                _loginClient.OnMessageReceived -= ReceiveMessage;
                 _loginClient.OnUserJoined -= UserJoined;
                 _loginClient.OnUserLeft -= UserLeft;
                 _loginClient.OnDisconnected -= Disconnected;
             }
-            var session = GetNode<ChatSession>("/root/ChatSession");
-            if (session?.LoginClient is not null)
-            {
-                _ = session.LoginClient.DisposeAsync();
-            }
+            var retiring = _loginClient;
+            _loginClient = null;
+            _pendingLogin = null;
+            _client = null;
+            _ = ChatSession.ReleaseAsync(retiring);
 
             _cts.Dispose();
         }

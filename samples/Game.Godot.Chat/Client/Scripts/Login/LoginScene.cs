@@ -23,6 +23,8 @@ namespace Client.Login
         private Button? _connectButton;
         private Label? _statusLabel;
         private bool _isConnecting;
+        private LoginClient? _pending;
+        private bool _exiting;
 
         public override void _Ready()
         {
@@ -39,7 +41,7 @@ namespace Client.Login
 
         private async void OnConnectPressed()
         {
-            if (_isConnecting)
+            if (_exiting || _isConnecting)
             {
                 return;
             }
@@ -55,27 +57,44 @@ namespace Client.Login
             SetBusy(true);
             SetStatus("Connecting...");
 
-            var client = new LoginClient(CreateLakonaGameClientOptions());
-            client.OnDisconnected += () => GD.Print("Disconnected from server.");
-
             try
             {
+                var client = _pending = new LoginClient(CreateLakonaGameClientOptions());
                 await client.ConnectAsync(_cts.Token);
+                if (_exiting) return;
                 var reply = await client.LoginAsync(name);
+                if (_exiting) return;
                 var session = GetNode<ChatSession>("/root/ChatSession");
-                session.LoginClient = client;
-                session.LoginReply = reply;
-                GetTree().ChangeSceneToFile("res://Chat.tscn");
+                session.Offer(client, reply);
+                _pending = null;
+                try
+                {
+                    var result = GetTree().ChangeSceneToFile("res://Chat.tscn");
+                    if (result != Error.Ok) throw new InvalidOperationException($"Cannot open chat: {result}");
+                }
+                catch
+                {
+                    session.Withdraw(client);
+                    throw;
+                }
             }
             catch (Exception ex)
             {
+                if (_exiting) return;
                 SetStatus($"Connection failed: {ex.Message}");
-                await client.DisposeAsync();
+                await ChatSession.ReleaseAsync(TakePending());
             }
             finally
             {
-                SetBusy(false);
+                if (!_exiting) SetBusy(false);
             }
+        }
+
+        private LoginClient? TakePending()
+        {
+            var client = _pending;
+            _pending = null;
+            return client;
         }
 
         private void SetStatus(string text)
@@ -98,8 +117,9 @@ namespace Client.Login
 
         private LakonaGameClientOptions CreateLakonaGameClientOptions()
         {
+            var endpoint = $"ws://{_serverHost}:{_serverPort}{NormalizePath(_serverPath)}";
             return new LakonaGameClientOptions(
-                () => new WsTransport($"ws://{_serverHost}:{_serverPort}{NormalizePath(_serverPath)}"),
+                () => new WsTransport(endpoint),
                 new MemoryPackRpcSerializer())
                 .UseSecurity(ConfigureTransportSecurity);
         }
@@ -124,8 +144,14 @@ namespace Client.Login
 
         public override void _ExitTree()
         {
-            _cts.Cancel();
-            _cts.Dispose();
+            _exiting = true;
+            var client = TakePending();
+            try { _cts.Cancel(); }
+            finally
+            {
+                _ = ChatSession.ReleaseAsync(client);
+                _cts.Dispose();
+            }
         }
     }
 }

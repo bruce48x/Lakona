@@ -34,6 +34,24 @@ Allow package restore on the first build.
    resume window. The count drops when cleanup removes the expired session.
    Close the other client and press Ctrl+C in the server terminal.
 
+The Login scene owns its connection until it offers the successful login to
+the `ChatSession` autoload. The Chat scene takes it once, subscribes and reads
+room history after binding. A message sent during the transition can therefore
+appear even if its notification arrived before the scene existed. A failed
+history read is retried. During recovery the client keeps the session but
+does not submit new messages. A terminal failure returns to Login.
+
+To check the scene transitions, leave the server running, build the client
+and run the .NET editor executable in PowerShell from the sample directory.
+Set `LAKONA_CHAT_PORT` first if using a different port.
+
+```powershell
+godot --headless --path Client --script (Resolve-Path ./tests/scene-lifetime.gd)
+```
+
+The probe exits during login, logs in again, sends a message, leaves during
+a second send and checks that a fresh scene cannot reuse the old login.
+
 ## Test a temporary disconnect
 
 With the manual server stopped, run this in PowerShell 7 from the sample directory.

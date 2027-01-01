@@ -440,11 +440,28 @@ await using var peer = new LoginClient(new LakonaGameClientOptions(
     new MemoryPackRpcSerializer()));
 await peer.ConnectAsync();
 var peerReply = await peer.LoginAsync(peerName);
+// A scene can be replaced after LoginAsync returns and before BindAsync.
+// The room cursor spans this interval even when there was no subscriber.
+var betweenScenes = messageText + " during handoff";
+await chatClient.SendAsync(betweenScenes);
+var handoff = await WaitForPushAsync(playerName, betweenScenes, "handoff message");
 var peerChat = new ChatClient(peer);
 await peerChat.BindAsync(peerReply);
+var transferred = new ChatHistory();
+var recovered = new List<string>();
+void DisplayTransferred(string _, string text) => recovered.Add(text);
+transferred.Merge(peerReply.RecentMessages, DisplayTransferred, null);
+var afterHandoff = await peerChat.ReadAsync(transferred.Sequence);
+transferred.Merge(afterHandoff.Messages, DisplayTransferred, NoGap);
+if (transferred.Sequence != handoff.RoomSequence || transferred.TryAdvance(handoff.RoomSequence) ||
+    recovered.Count(text => text == betweenScenes) != 1 || afterHandoff.MemberCount != peerReply.Members.Count)
+    throw new InvalidOperationException("The handoff did not reconcile room history and membership.");
+Console.WriteLine("[E2E] Scene handoff recovered one message and membership without duplicate display.");
 
 await gate.SetOpenAsync(false);
 await WaitForPhaseAsync(ClientSessionPhase.Reconnecting, "client to enter reconnecting");
+if (loginClient.IsConnected)
+    throw new InvalidOperationException("The login wrapper reports a live connection during recovery.");
 
 var offlineOne = messageText + " offline-1";
 var offlineTwo = messageText + " offline-2";
@@ -453,7 +470,7 @@ await peerChat.SendAsync(offlineTwo);
 
 await gate.SetOpenAsync(true);
 await WaitForPhaseAsync(ClientSessionPhase.Active, "client recovery");
-if (loginClient.GameClient.Snapshot.SessionId != originalSessionId)
+if (!loginClient.IsConnected || loginClient.GameClient.Snapshot.SessionId != originalSessionId)
 {
     throw new InvalidOperationException("Framework recovery did not preserve the original Game Session id.");
 }
