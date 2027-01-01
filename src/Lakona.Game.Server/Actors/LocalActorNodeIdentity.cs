@@ -7,6 +7,7 @@ public sealed class LocalActorNodeIdentity
     private NodeReference? reference;
     private NodeReference? stoppingReference;
     private NodeReference? supersededReference;
+    private NodeReference? safetyWindowExpiredReference;
 
     public LocalActorNodeIdentity(NodeId nodeId)
     {
@@ -38,6 +39,17 @@ public sealed class LocalActorNodeIdentity
     }
 
     internal NodeReference? SupersededReference => Volatile.Read(ref supersededReference);
+
+    // Expiry closes this process permanently but says nothing about which
+    // directory claim the rest of the cluster still holds.
+    internal NodeReference? SafetyWindowExpiredReference => Volatile.Read(ref safetyWindowExpiredReference);
+
+    internal void ExpireSafetyWindow(NodeReference value)
+    {
+        if (value != Reference)
+            throw new InvalidOperationException("Safety expiry must refer to the exact local incarnation.");
+        Volatile.Write(ref safetyWindowExpiredReference, value);
+    }
 
     internal void ConfirmSuperseded(NodeReference value)
     {

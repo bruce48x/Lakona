@@ -553,6 +553,50 @@ public sealed partial class ActorActivationCatalogTests
     }
 
     [Fact]
+    public async Task Expired_host_drain_keeps_the_retired_claim_until_disposal_without_contacting_the_directory()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = new FailingReleaseActivationDirectory();
+        var dispatcher = new RecordingActorLifecycleDispatcher();
+        await using var provider = CreateProvider(directory: directory, lifecycleDispatcher: dispatcher);
+        var catalog = provider.GetRequiredService<ActorActivationCatalog>();
+        var lifecycle = provider.GetRequiredService<IActorActivationLifecycle>();
+        var actor = ActorId.From("shutdown/outage");
+        await catalog.CreateAsync<HostedTestActor>(actor, token);
+        var identity = provider.GetRequiredService<LocalActorNodeIdentity>();
+        Assert.Throws<InvalidOperationException>(() => identity.ExpireSafetyWindow(RemoteReference));
+        var reads = directory.ReadCount;
+        var claim = directory.Record!;
+        identity.ExpireSafetyWindow(LocalReference);
+        await lifecycle.DrainAsync(token);
+        await lifecycle.DrainAsync(token);
+        Assert.Equal(reads, directory.ReadCount);
+        Assert.Equal(0, directory.ReleaseCount);
+        Assert.Single(dispatcher.Events, entry => entry.Kind == "stop");
+        Assert.Equal(claim, Assert.Single(provider.GetRequiredService<IActorActivationSnapshotSource>().CaptureRecoveryClaims()));
+        Assert.False(provider.GetRequiredService<IActorDirectoryCache>().TryGet(actor, out _));
+        await provider.DisposeAsync();
+        Assert.Equal(0, directory.ReleaseCount);
+        Assert.Single(dispatcher.Events, entry => entry.Kind == "stop");
+    }
+
+    [Fact]
+    public async Task Explicit_destroy_reports_an_unconfirmed_claim_without_contacting_the_directory_after_expiry()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = new FailingReleaseActivationDirectory();
+        await using var provider = CreateProvider(directory: directory);
+        var catalog = provider.GetRequiredService<ActorActivationCatalog>();
+        var actor = ActorId.From("shutdown/explicit");
+        await catalog.CreateAsync<HostedTestActor>(actor, token);
+        provider.GetRequiredService<LocalActorNodeIdentity>().ExpireSafetyWindow(LocalReference);
+        await Assert.ThrowsAsync<ActorDirectoryUnavailableException>(async () =>
+            await catalog.DestroyAsync<HostedTestActor>(actor, token));
+        Assert.Equal(0, directory.ReleaseCount);
+        Assert.Single(provider.GetRequiredService<IActorActivationSnapshotSource>().CaptureRecoveryClaims());
+    }
+
+    [Fact]
     public async Task Superseded_incarnation_only_retires_its_own_cell_even_if_stop_hook_fails()
     {
         var token = TestContext.Current.CancellationToken;
@@ -566,6 +610,7 @@ public sealed partial class ActorActivationCatalogTests
         Assert.Throws<InvalidOperationException>(() => identity.ConfirmSuperseded(RemoteReference));
         var reads = directory.ReadCount;
         var claim = directory.Record;
+        identity.ExpireSafetyWindow(LocalReference);
         identity.ConfirmSuperseded(LocalReference);
         await provider.GetRequiredService<IActorActivationLifecycle>().DrainAsync(token);
         Assert.Equal(reads, directory.ReadCount);
@@ -580,6 +625,8 @@ public sealed partial class ActorActivationCatalogTests
     [InlineData("false")]
     [InlineData("unconfirmed")]
     [InlineData("storage")]
+    [InlineData("expired-false")]
+    [InlineData("expired-socket")]
     public async Task Replacement_during_release_never_masks_ambiguous_fencing_or_storage_failure(string outcome)
     {
         var token = TestContext.Current.CancellationToken;
@@ -592,8 +639,10 @@ public sealed partial class ActorActivationCatalogTests
         var reads = directory.ReadCount;
         directory.OnRelease = () =>
         {
-            if (outcome != "unconfirmed") identity.ConfirmSuperseded(LocalReference);
-            if (outcome == "false") return false;
+            if (outcome.StartsWith("expired-", StringComparison.Ordinal)) identity.ExpireSafetyWindow(LocalReference);
+            else if (outcome != "unconfirmed") identity.ConfirmSuperseded(LocalReference);
+            if (outcome is "false" or "expired-false") return false;
+            if (outcome == "expired-socket") throw new System.Net.Sockets.SocketException();
             if (outcome == "storage") throw new IOException("Storage failed");
             throw new ClusterMembershipFencedException("Lost membership")
             {
@@ -602,18 +651,20 @@ public sealed partial class ActorActivationCatalogTests
         };
         var lifecycle = provider.GetRequiredService<IActorActivationLifecycle>();
         var snapshots = provider.GetRequiredService<IActorActivationSnapshotSource>();
-        if (outcome is "storage" or "unconfirmed")
+        if (outcome is "storage" or "unconfirmed" or "expired-socket")
         {
             var failure = await Assert.ThrowsAsync<AggregateException>(async () => await lifecycle.DrainAsync(token));
             var cause = Assert.Single(failure.InnerExceptions);
             if (outcome == "storage") Assert.IsType<IOException>(cause);
+            else if (outcome == "expired-socket") Assert.IsType<System.Net.Sockets.SocketException>(cause);
             else Assert.IsType<ClusterMembershipFencedException>(cause);
             Assert.Single(snapshots.CaptureRecoveryClaims());
         }
         else
         {
             await lifecycle.DrainAsync(token);
-            Assert.Empty(snapshots.CaptureRecoveryClaims());
+            if (outcome == "expired-false") Assert.Single(snapshots.CaptureRecoveryClaims());
+            else Assert.Empty(snapshots.CaptureRecoveryClaims());
         }
         Assert.Equal(reads, directory.ReadCount);
         Assert.Equal(1, directory.ReleaseCount);

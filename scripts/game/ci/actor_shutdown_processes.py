@@ -590,6 +590,9 @@ class Run:
         self.traffic([gateway], initial, "after-short-outage", 2)
         with self.unavailable_membership():
             self.result["fenced"] = [node.fenced("SafetyWindowExpired") for node in original]
+        stop, = old.events("stop-exit")
+        require(stop["Value"]["Activation"] == initial["Activation"] and not old.events("release-enter")
+                and not old.events("release-exit"), "Expired owner attempted directory release during shutdown")
         rows = self.membership_rows()
         self.result["before_cold_restart"] = rows
         require(len(rows) == len(original) and all(row["status"] == 1 for row in rows),

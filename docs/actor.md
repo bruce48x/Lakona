@@ -883,6 +883,15 @@ A missing row, loss of contact, a closed admission gate or an unconfirmed
 directory failure alone supplies no such proof. Normal graceful shutdown
 still releases the exact claim.
 
+Expiry of the Membership safety window permanently closes the local
+incarnation. During host drain, the Catalog finishes retiring the local
+Actor and removes its route cache entry. It starts no further Directory
+release or lookup for that incarnation. An unconfirmed claim stays on the
+retired cell until local disposal. This gives no assurance of remote release.
+Explicit destroy and creation rollback report an unavailable Directory if
+the claim cannot be confirmed after expiry. Failures from operations
+already in flight are still reported.
+
 Failed-create compensation has a framework-owned 30-second lifetime independent
 of caller cancellation, covering retirement and exact claim release. If drain
 or release cannot be confirmed within the applicable timeout, the operation

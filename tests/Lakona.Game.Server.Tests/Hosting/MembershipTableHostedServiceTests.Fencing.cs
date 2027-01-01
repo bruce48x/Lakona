@@ -226,6 +226,32 @@ public sealed partial class MembershipTableHostedServiceTests
     }
 
     [Fact]
+    public async Task Safety_expiry_is_visible_to_shutdown_callbacks_without_claiming_replacement()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var time = new MembershipTestTimeProvider();
+        var table = new FailingMembershipTable(new InMemoryMembershipTable());
+        using var host = CreateMembershipHost(table, time);
+        await host.StartAsync(token);
+        var identity = host.Services.GetRequiredService<LocalActorNodeIdentity>();
+        var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+        NodeReference? observed = null;
+        using var registration = lifetime.ApplicationStopping.Register(() =>
+            observed = identity.SafetyWindowExpiredReference);
+        await time.WaitForDelayAsync(TimeSpan.FromSeconds(120));
+        table.Fail = true;
+        time.Advance(TimeSpan.FromSeconds(181));
+        await host.Services.GetRequiredService<MembershipTableHostedService>().ExecuteTask!
+            .WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.NotNull(observed);
+        Assert.Equal(identity.Reference, observed);
+        Assert.Null(identity.SupersededReference);
+        table.Fail = false;
+        await host.StopAsync(token);
+        Assert.Equal(identity.Reference, identity.SafetyWindowExpiredReference);
+    }
+
+    [Fact]
     public async Task An_unavailable_read_is_not_proof_of_replacement()
     {
         var token = TestContext.Current.CancellationToken;

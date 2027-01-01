@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Lakona.Game.Cluster;
 using Lakona.Game.Cluster.Membership;
 using Lakona.Game.Server.Actors.Internal;
+using Lakona.Game.Server.Observability;
 
 namespace Lakona.Game.Server.Actors;
 
@@ -209,7 +210,8 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
         NodeReference? expectedOwner,
         ActorActivationId? expectedActivation,
         object? expectedLocalActor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool hostDrain = false)
     {
         ArgumentNullException.ThrowIfNull(actorType);
         await using var gate = await _operationLocks.EnterAsync(actorId, cancellationToken).ConfigureAwait(false);
@@ -250,7 +252,8 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
             actorId,
             registeredRecord,
             nameof(DestroyAsync),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            hostDrain).ConfigureAwait(false);
     }
 
     // The caller holds the per-Actor operation lock. Keep the Catalog entry as
@@ -260,7 +263,8 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
         ActorId actorId,
         ActorDirectoryRecord? registeredRecord,
         string operation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool hostDrain = false)
     {
         ActorHostingLocalRetireResult retireResult;
         try
@@ -301,8 +305,16 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
             // Once the authoritative claim is gone, crash recovery must not be
             // able to publish the retired activation again while local cell
             // cleanup is still in progress.
-            if (registeredRecord is not null && registeredRecord.OwnerReference == _localNode.Reference)
-                await ReleaseLocalRouteAsync(registeredRecord, cancellationToken).ConfigureAwait(false);
+            if (registeredRecord is not null && registeredRecord.OwnerReference == _localNode.Reference
+                && !await TryFinishRouteRetirementAsync(registeredRecord, hostDrain, cancellationToken).ConfigureAwait(false))
+            {
+                // Admission and the cell are closed. Keep the unconfirmed
+                // record until provider disposal, without claiming a release.
+                DiagnosticSink.Write(() => _logger?.LogDebug(
+                    "Retained local Actor claim after membership safety expiry. Actor={Actor} Activation={Activation}",
+                    actorId.Value, registeredRecord.ActivationId));
+                return;
+            }
             _directoryCache?.Remove(actorId);
         }
 
@@ -671,7 +683,8 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
                         expectedOwner: null,
                         expectedActivation: null,
                         expectedLocalActor: null,
-                        deadline.Token)
+                        deadline.Token,
+                        hostDrain: true)
                     .ConfigureAwait(false);
             }
             catch (Exception exception)
@@ -813,19 +826,34 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
             $"Actor directory lost the exact activation claim for '{actorId.Value}' after recovery evidence was published.");
     }
 
-    private async ValueTask ReleaseLocalRouteAsync(
+    private async ValueTask<bool> TryFinishRouteRetirementAsync(
         ActorDirectoryRecord retiringRecord,
+        bool hostDrain,
         CancellationToken cancellationToken)
     {
+        var owner = retiringRecord.OwnerReference;
+        bool DeferAfterExpiry()
+        {
+            if (_localNode.SafetyWindowExpiredReference != owner) return false;
+            if (hostDrain) return true;
+            throw new ActorDirectoryUnavailableException(
+                $"The membership safety window expired before the claim for '{retiringRecord.ActorId.Value}' could be confirmed.");
+        }
+
         try
         {
-            if (_localNode.SupersededReference != retiringRecord.OwnerReference)
+            if (_localNode.SupersededReference != owner)
             {
+                if (DeferAfterExpiry()) return false;
                 var released = await Directory!.ReleaseClaimAsync(
-                    retiringRecord.ActorId, retiringRecord.OwnerReference, retiringRecord.ActivationId,
+                    retiringRecord.ActorId, owner, retiringRecord.ActivationId,
                     cancellationToken).ConfigureAwait(false);
-                if (!released && _localNode.SupersededReference != retiringRecord.OwnerReference)
+                if (!released && _localNode.SupersededReference != owner)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (DeferAfterExpiry()) return false;
                     await VerifyClaimRemovedAsync(retiringRecord, cancellationToken).ConfigureAwait(false);
+                }
             }
         }
         catch (ClusterMembershipFencedException error) when (
@@ -837,6 +865,7 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
             cancellationToken.ThrowIfCancellationRequested();
         }
         ClearRecoveryClaim(retiringRecord);
+        return true;
     }
 
     private async ValueTask VerifyClaimRemovedAsync(

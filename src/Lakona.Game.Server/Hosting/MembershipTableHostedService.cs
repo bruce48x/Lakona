@@ -293,6 +293,9 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
 
     private void OnSafetyWindowExpired()
     {
+        // StopApplication can immediately enter Actor drain. Publish the exact
+        // local expiry first, even when another cause closed admission earlier.
+        localActorIdentity?.ExpireSafetyWindow(manager.Local);
         CloseAdmission(ClusterShutdownReason.SafetyWindowExpired);
         // Expiry is terminal and is reported once. Complete both safety actions
         // before invoking either of the independent diagnostic providers.
