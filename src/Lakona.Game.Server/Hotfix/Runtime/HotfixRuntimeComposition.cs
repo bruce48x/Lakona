@@ -258,9 +258,7 @@ internal static class HotfixRuntimeComposition
                 return this;
             }
 
-            return TryGetCombinedEnumerable(serviceType, hotfixServices, rootServices, out var services)
-                ? services
-                : hotfixServices.GetService(serviceType) ?? rootServices.GetService(serviceType);
+            return Resolve(serviceType, hotfixServices, rootServices);
         }
     }
 
@@ -268,16 +266,7 @@ internal static class HotfixRuntimeComposition
         IServiceProvider hotfixServices,
         IServiceProvider rootServices) : IServiceProvider, IDisposable, IAsyncDisposable
     {
-        public object? GetService(Type serviceType)
-        {
-            // Only the leased generation owns the RPC exception policy.
-            if (serviceType == typeof(RpcServiceExceptionHandler))
-                return hotfixServices.GetService(serviceType);
-
-            return TryGetCombinedEnumerable(serviceType, hotfixServices, rootServices, out var services)
-                ? services
-                : hotfixServices.GetService(serviceType) ?? rootServices.GetService(serviceType);
-        }
+        public object? GetService(Type serviceType) => Resolve(serviceType, hotfixServices, rootServices);
 
         public void Dispose()
         {
@@ -294,6 +283,34 @@ internal static class HotfixRuntimeComposition
 
             (hotfixServices as IDisposable)?.Dispose();
         }
+    }
+
+    private static object? Resolve(Type serviceType, IServiceProvider hotfix, IServiceProvider root)
+    {
+        // Only the leased generation owns the RPC exception policy.
+        if (serviceType == typeof(RpcServiceExceptionHandler))
+            return hotfix.GetService(serviceType);
+
+        if (serviceType == typeof(IServiceProviderIsService))
+        {
+            // A partial answer is worse than no metadata. With opaque providers
+            // ActivatorUtilities must fall back to its ordinary constructor rules.
+            return hotfix.GetService<IServiceProviderIsService>() is { } local
+                && root.GetService<IServiceProviderIsService>() is { } stable
+                ? new CombinedAvailability(local, stable)
+                : null;
+        }
+
+        return TryGetCombinedEnumerable(serviceType, hotfix, root, out var services)
+            ? services
+            : hotfix.GetService(serviceType) ?? root.GetService(serviceType);
+    }
+
+    private sealed class CombinedAvailability(IServiceProviderIsService hotfix, IServiceProviderIsService root)
+        : IServiceProviderIsService
+    {
+        public bool IsService(Type serviceType) => hotfix.IsService(serviceType)
+            || (serviceType != typeof(RpcServiceExceptionHandler) && root.IsService(serviceType));
     }
 
     private static bool TryGetCombinedEnumerable(

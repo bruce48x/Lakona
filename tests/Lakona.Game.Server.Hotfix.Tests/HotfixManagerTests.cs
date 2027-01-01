@@ -1384,6 +1384,8 @@ public sealed class HotfixManagerTests
             requiredServiceContracts: [contract],
             rootServices: rootServices);
 
+        var validation = await manager.ValidateAsync(TestContext.Current.CancellationToken);
+        Assert.True(validation.Succeeded, string.Join(Environment.NewLine, validation.Diagnostics));
         var result = await manager.ReloadAsync(TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
@@ -1455,6 +1457,44 @@ public sealed class HotfixManagerTests
         {
             (services as IDisposable)?.Dispose();
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Service_availability_uses_both_layers_without_resolving_root_factories(bool opaque)
+    {
+        var activations = 0;
+        using var root = new ServiceCollection()
+            .AddSingleton<IRootOnlyMarker>(_ => { activations++; return new RootOnlyMarker(); })
+            .BuildServiceProvider();
+        var manifest = HotfixContractIndex.Read(typeof(GeneratedHotfixServiceRegistrationForTest).Assembly);
+        var services = HotfixRuntimeComposition.BuildProvider(
+            [], manifest, new HotfixComponentCatalog(manifest, null, null), [],
+            opaque ? new OpaqueRoot(root) : root);
+        try
+        {
+            var query = services.GetService<IServiceProviderIsService>();
+            if (opaque) Assert.Null(query);
+            else
+            {
+                Assert.NotNull(query);
+                Assert.True(query.IsService(typeof(IRootOnlyMarker)));
+                Assert.True(query.IsService(typeof(IHotfixGeneratedRegistrationMarker)));
+                Assert.False(query.IsService(typeof(Stream)));
+            }
+            Assert.Equal(0, activations);
+            var consumer = services.GetRequiredService<HotfixGeneratedRegistrationConsumer>();
+            Assert.Same(root.GetRequiredService<IRootOnlyMarker>(), consumer.Root);
+            Assert.Equal(1, activations);
+        }
+        finally { (services as IDisposable)?.Dispose(); }
+    }
+
+    private sealed class OpaqueRoot(IServiceProvider root) : IServiceProvider
+    {
+        public object? GetService(Type serviceType) =>
+            serviceType == typeof(IServiceProviderIsService) ? null : root.GetService(serviceType);
     }
 
     [Fact]
@@ -2130,6 +2170,9 @@ public sealed class HotfixManagerTests
                 {
                     private readonly IRootOnlyMarker _marker;
 
+                    public ManagerService() => throw new System.InvalidOperationException("wrong constructor");
+
+                    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
                     public ManagerService(IRootOnlyMarker marker)
                     {
                         _marker = marker;
@@ -2141,7 +2184,7 @@ public sealed class HotfixManagerTests
                     }
                 }
                 """,
-                () => [MetadataReference.CreateFromFile(StableAssemblyPath), AbstractionsReference, TestsReference]);
+                () => [MetadataReference.CreateFromFile(StableAssemblyPath), AbstractionsReference, TestsReference, DependencyInjectionAbstractionsReference]);
 
         public string RootDiLocalServiceHotfixAssemblyPath =>
             Emit("root-di-local-service-hotfix", "RootDiLocalServiceHotfix",
@@ -2463,6 +2506,7 @@ public sealed class GeneratedHotfixRegistrationMarker : IHotfixGeneratedRegistra
 
 public sealed class HotfixGeneratedRegistrationConsumer
 {
+    [ActivatorUtilitiesConstructor]
     public HotfixGeneratedRegistrationConsumer(IRootOnlyMarker root)
     {
         Root = root;

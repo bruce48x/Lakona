@@ -349,7 +349,12 @@ its own fallback activation and may still depend on stable services; the
 precheck follows this distinction for each constructor.
 
 A stable provider's `IServiceProviderIsService` metadata establishes availability
-without resolving stable services. Its internal dependency graph and lifetimes
+without resolving stable services. For ordinary unkeyed fallback activation,
+the metadata lookup checks the generation first and then the root. An explicit
+`[ActivatorUtilitiesConstructor]` can therefore use root-only dependencies.
+If either provider lacks metadata, the wrapper returns no availability query
+and lets activation use the normal constructor fallback. The RPC exception
+policy remains generation-local. The stable provider's dependency graph and lifetimes
 are not inspected. For ordinary infrastructure dependencies, explicit instances replace constructor
 requirements. Infrastructure factories, keyed parameters, multiple constructors, recursively
 expanding generic registrations, and stable providers without service metadata
