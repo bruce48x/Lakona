@@ -55,7 +55,14 @@ public sealed class RpcPublicationLifetimeTests
 
         Assert.True(scope.IsClosed);
         Assert.Equal(outcome switch { "success" => new[] { 1, 2 }, "abandoned" => [], _ => [1] }, writes);
+        // A completing worker can still root the callback after the await resumes.
+        // Keep the scope alive across a bounded number of collection attempts.
         ForceCollection();
+        for (var attempt = 0; (first.IsAlive || last.IsAlive) && attempt < 6; attempt++)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(10 << attempt));
+            ForceCollection();
+        }
         Assert.False(first.IsAlive);
         Assert.False(last.IsAlive);
         GC.KeepAlive(scope);
