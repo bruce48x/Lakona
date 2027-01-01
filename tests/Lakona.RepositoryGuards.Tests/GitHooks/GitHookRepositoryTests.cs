@@ -362,6 +362,7 @@ public sealed class GitHookRepositoryTests
 
         public TemporaryGitRepository Repository { get; }
         public string Root => Repository.Root;
+        private string FixtureTools => Path.Combine(Root, ".git", "fixture-tools");
 
         public string RepositoryInstallScript { get; }
 
@@ -456,15 +457,9 @@ public sealed class GitHookRepositoryTests
                     exit {{GuardFailureExitCode}}
                     """);
             }
-        }
 
-        public FixtureProcess RunPushUpdates(params string[] updates)
-        {
-            var refsFile = Path.Combine(Root, ".git", "push-updates");
-            File.WriteAllLines(refsFile, updates);
-            var tools = Path.Combine(Root, ".git", "fixture-tools");
-            Directory.CreateDirectory(tools);
-            var npm = Path.Combine(tools, "npm.ps1");
+            Directory.CreateDirectory(FixtureTools);
+            var npm = Path.Combine(FixtureTools, "npm.ps1");
             File.WriteAllText(npm, """
                 #!/usr/bin/env pwsh
                 if ($args[0] -eq 'ci') { Write-Host 'Installed lockfile'; exit 0 }
@@ -475,7 +470,13 @@ public sealed class GitHookRepositoryTests
                 """);
             if (!OperatingSystem.IsWindows())
                 File.SetUnixFileMode(npm, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-            return RunPowerShellWithPath(tools, RepositoryPrePushScript, "-RepositoryRoot", Root, "-RefUpdatesFile", refsFile);
+        }
+
+        public FixtureProcess RunPushUpdates(params string[] updates)
+        {
+            var refsFile = Path.Combine(Root, ".git", "push-updates");
+            File.WriteAllLines(refsFile, updates);
+            return RunPowerShellWithPath(FixtureTools, RepositoryPrePushScript, "-RepositoryRoot", Root, "-RefUpdatesFile", refsFile);
         }
 
         public FixtureProcess RunPowerShell(string script, params string[] arguments) =>
