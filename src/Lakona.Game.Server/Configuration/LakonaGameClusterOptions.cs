@@ -8,6 +8,8 @@ public sealed class LakonaGameClusterOptions
     public string Endpoint { get; init; } = DefaultEndpoint;
     public LakonaGameMembershipOptions Membership { get; init; } = new();
 
+    internal int? LegacySendTimeoutMilliseconds { get; init; }
+
     public static LakonaGameClusterOptions Defaults() => new();
 }
 

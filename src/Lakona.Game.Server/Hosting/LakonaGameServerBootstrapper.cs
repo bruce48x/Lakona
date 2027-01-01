@@ -40,7 +40,8 @@ internal static class LakonaGameServerBootstrapper
         serverBuilder.ApplyConfigurationToHostBuilder();
 
         var runtimeOptions = CreateRuntimeOptions(builder.Configuration);
-        ThrowIfInvalid(LakonaGameRuntimeValidator.ValidateConfiguration(runtimeOptions));
+        var preflight = LakonaGameRuntimeValidator.ValidateConfiguration(runtimeOptions);
+        ThrowIfInvalid(preflight);
         builder.Services.AddSingleton(new NodeRoleCatalog(
             runtimeOptions.Node.Roles,
             DiscoverActorTypes(applicationAssembly)));
@@ -91,7 +92,7 @@ internal static class LakonaGameServerBootstrapper
             var app = builder.Build();
             try
             {
-                ValidateStartupRuntime(app.Services, runtimeOptions, hotfixAssemblyPath);
+                ValidateStartupRuntime(app.Services, runtimeOptions, hotfixAssemblyPath, preflight);
                 app.Services.GetRequiredService<LakonaEndpointRuntimeRegistry>();
                 app.Services.GetRequiredService<HotfixComponentRegistration>().Initialize(app.Services);
                 LakonaHttpHosting.Map(app);
@@ -146,13 +147,14 @@ internal static class LakonaGameServerBootstrapper
     private static void ValidateStartupRuntime(
         IServiceProvider provider,
         LakonaGameRuntimeOptions runtimeOptions,
-        string hotfixAssemblyPath)
+        string hotfixAssemblyPath,
+        LakonaGameValidationResult preflight)
     {
         var result = provider
             .GetRequiredService<LakonaGameRuntimeValidator>()
             .ValidateComposition(runtimeOptions, provider.GetRequiredService<LakonaRpcServiceCatalog>(), hotfixAssemblyPath);
 
-        if (result.Succeeded)
+        if (preflight.Diagnostics.Count == 0 && result.Diagnostics.Count == 0)
         {
             return;
         }
@@ -160,7 +162,7 @@ internal static class LakonaGameServerBootstrapper
         var logger = provider
             .GetRequiredService<ILoggerFactory>()
             .CreateLogger("Server.StartupValidation");
-        foreach (var diagnostic in result.Diagnostics)
+        foreach (var diagnostic in preflight.Diagnostics.Concat(result.Diagnostics))
         {
             if (diagnostic.Severity == LakonaGameDiagnosticSeverity.Error)
             {

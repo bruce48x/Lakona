@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 using Lakona.Game.Server.Guardrails;
 using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Hosting;
@@ -287,6 +288,30 @@ public sealed class LakonaGameRuntimeValidatorTests
         var result = Validate(runtime);
 
         Assert.Contains(result.Diagnostics, d => d.Code == "LAKONA10040");
+    }
+
+    [Theory]
+    [InlineData(30)]
+    [InlineData(3000)]
+    [InlineData(9000)]
+    public void Legacy_send_timeout_is_projected_and_diagnosed_without_changing_probe_deadlines(int milliseconds)
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            ["Lakona:Cluster:SendTimeoutMilliseconds"] = milliseconds.ToString(),
+            ["Lakona:Cluster:Membership:ProbeTimeoutSeconds"] = "1"
+        };
+        var config = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var runtime = LakonaGameRuntimeOptions.FromConfiguration(config);
+        var result = Validate(runtime);
+        var diagnostic = Assert.Single(result.Diagnostics, item => item.Code == "LAKONA10044");
+        Assert.Equal(LakonaGameDiagnosticSeverity.Warning, diagnostic.Severity);
+        Assert.Contains("Lakona:Cluster:SendTimeoutMilliseconds", diagnostic.Message);
+        Assert.Contains("ProbeTimeoutSeconds", diagnostic.Repair);
+        Assert.Equal(milliseconds, runtime.ToClusterOptions().SendTimeoutMilliseconds);
+        Assert.Equal(milliseconds, runtime.ToClusterOptions(config).SendTimeoutMilliseconds);
+        Assert.Equal(1, runtime.Cluster.Membership.ProbeTimeoutSeconds);
+        Assert.DoesNotContain(Validate(new LakonaGameRuntimeOptions()).Diagnostics, item => item.Code == diagnostic.Code);
     }
 
     [Theory]

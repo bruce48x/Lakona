@@ -145,6 +145,7 @@ public sealed class LakonaGameRuntimeOptions
         {
             NodeId = Node.Id,
             AdvertisedEndpoints = advertisedEndpoints,
+            SendTimeoutMilliseconds = Cluster.LegacySendTimeoutMilliseconds ?? ClusterOptions.DefaultSendTimeoutMilliseconds,
         };
     }
 
@@ -164,14 +165,8 @@ public sealed class LakonaGameRuntimeOptions
             NodeId = defaults.NodeId,
             AdvertisedEndpoints = LakonaConfigurationReader.ReadDictionary(
                 section.GetSection("AdvertisedEndpoints"), defaults.AdvertisedEndpoints),
-            SendTimeoutMilliseconds = LakonaConfigurationReader.ReadInt(section, "SendTimeoutMilliseconds", defaults.SendTimeoutMilliseconds)
+            SendTimeoutMilliseconds = ReadLegacySendTimeout(section) ?? defaults.SendTimeoutMilliseconds
         };
-        if (options.SendTimeoutMilliseconds <= 0)
-        {
-            throw new InvalidOperationException(
-                "Lakona:Cluster:SendTimeoutMilliseconds must be positive.");
-        }
-
         return options;
     }
 
@@ -252,6 +247,14 @@ public sealed class LakonaGameRuntimeOptions
         return new LakonaHttpOptions { Listeners = listeners };
     }
 
+    private static int? ReadLegacySendTimeout(IConfigurationSection section)
+    {
+        const string key = nameof(ClusterOptions.SendTimeoutMilliseconds);
+        if (section[key] is null) return null;
+        var value = LakonaConfigurationReader.ReadInt(section, key, ClusterOptions.DefaultSendTimeoutMilliseconds);
+        return value > 0 ? value : throw new InvalidOperationException($"{section.Path}:{key} must be positive.");
+    }
+
     private static LakonaGameClusterOptions BindCluster(IConfigurationSection section)
     {
         foreach (var removedName in new[] { "Peers", "Seeds", "BootstrapNewCluster" })
@@ -282,6 +285,7 @@ public sealed class LakonaGameRuntimeOptions
         return new LakonaGameClusterOptions
         {
             Endpoint = ReadClusterString(section, "Endpoint", LakonaGameClusterOptions.DefaultEndpoint),
+            LegacySendTimeoutMilliseconds = ReadLegacySendTimeout(section),
             Membership = membership
         };
     }

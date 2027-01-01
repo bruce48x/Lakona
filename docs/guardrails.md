@@ -171,6 +171,10 @@ Lakona Hub. Keep configuration changes aligned with the package upgrade.
 - `LAKONA10130-LAKONA10149`: management admin exposure
 - `LAKONA10150-LAKONA10159`: component and server lifecycle readiness
 
+Explicit `Lakona:Cluster:SendTimeoutMilliseconds` produces warning
+`LAKONA10044` at startup without blocking readiness. See the
+[cluster budget migration](configuration.md#cluster).
+
 ## Component diagnostics
 
 - `LAKONA20057`: component constructor dependency cycle (custom registration cannot override it).

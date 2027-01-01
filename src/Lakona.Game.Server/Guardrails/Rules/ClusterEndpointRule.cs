@@ -6,6 +6,15 @@ internal static class ClusterEndpointRule
 {
     internal static IEnumerable<LakonaGameDiagnostic> Validate(LakonaGameRuntimeOptions runtime)
     {
+        if (runtime.Cluster.LegacySendTimeoutMilliseconds.HasValue)
+        {
+            yield return new LakonaGameDiagnostic(
+                "LAKONA10044",
+                LakonaGameDiagnosticSeverity.Warning,
+                "Lakona:Cluster:SendTimeoutMilliseconds is retained for custom consumers only. Built-in RPC calls ignore it.",
+                "Use Lakona:Cluster:Membership:ProbeTimeoutSeconds for probes and caller deadlines for other operations. Remove the legacy key after migrating custom consumers.");
+        }
+
         if (string.IsNullOrWhiteSpace(runtime.Cluster.Endpoint))
         {
             yield return new LakonaGameDiagnostic(

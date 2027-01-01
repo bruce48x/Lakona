@@ -313,9 +313,18 @@ override that enables the watcher. Use the installation and activation flow in
 `Lakona:Cluster` declares node-to-node infrastructure:
 
 - `Endpoint`: local advertised TCP endpoint used by other game-server nodes.
-- `SendTimeoutMilliseconds`: positive finite deadline for node-to-node RPC;
-  default `3000`.
+- `SendTimeoutMilliseconds` is a legacy positive integer projected onto
+  `ClusterOptions` for custom consumers (default `3000`). Explicit settings
+  produce warning `LAKONA10044`. Built-in calls do not use this value.
 - `Membership`: shared-membership provider and failure-detection settings.
+
+The built-in connection factory shares a five-second establishment budget
+across TCP connection and RPC negotiation. A caller may stop waiting earlier
+without canceling a shared attempt. Configure `Membership:ProbeTimeoutSeconds`
+for probes. Remote Actor calls carry the invocation's remaining lifetime.
+Other sends use the owning operation's cancellation and RPC policy. Cancellation
+does not establish that a remote operation stopped. To migrate, move custom
+uses of the legacy key to an application option, then remove the key.
 
 Use `Lakona:Node:Id` for membership, routing and diagnostics. The legacy
 `Lakona:Cluster:NodeId` key alone now sets the same process identity. If both

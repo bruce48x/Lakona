@@ -20,8 +20,10 @@ public sealed class ClusterOptions
         };
 
     /// <summary>
-    /// Gets the cluster send timeout in milliseconds.
+    /// Gets the legacy timeout projection for custom consumers. Built-in RPC paths
+    /// use connection, probe and invocation budgets independently.
     /// </summary>
-    public int SendTimeoutMilliseconds { get; init; } =
-        3000;
+    public int SendTimeoutMilliseconds { get; init; } = DefaultSendTimeoutMilliseconds;
+
+    internal const int DefaultSendTimeoutMilliseconds = 3000;
 }
