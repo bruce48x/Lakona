@@ -114,6 +114,25 @@ return while started tasks are still running. From LoadTesting 0.1.4, callers
 that previously received a partial summary after external cancellation must
 handle cancellation instead. Normal duration expiry still returns a summary.
 
+Virtual user starts use absolute offsets on the same monotonic clock as the
+run deadline. Slow starts consume ramp time. Overdue starts catch up while
+the plan is active. The combined ramp and duration must fit a `TimeSpan`.
+Longer runs use bounded timer intervals. An independent cancellation during
+an active run is a failed operation. A measured exception that also exits
+the scenario contributes one error, attributed to that operation.
+
+Console load runs require at least one accepted login. Exit 2 means an
+operation or user failed. Exit 3 means no login succeeded before the end
+and no failure was reported. Zero input rate is valid after login.
+Existing projects own their generated files. Move reply validation inside
+the measured login delegate, check cancellation before dispatch and check
+the login sample count after the failure check in `RunLoadAsync`. Allow
+dispatched calls to finish before disposing the client.
+
+For each operation and exception type the summary shows up to five messages
+ranked within the first 64 distinct messages. `ErrorOmissions` reports both
+untracked occurrences and tracked occurrences outside the displayed sample.
+
 `Lakona.Game.LoadTesting` includes every successful operation in its latency
 distribution, throughout ramp-up and the rest of the run. Failed and canceled
 operations retain separate counts and do not contribute latency samples.

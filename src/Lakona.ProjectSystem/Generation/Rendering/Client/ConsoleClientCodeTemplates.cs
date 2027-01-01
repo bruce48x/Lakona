@@ -97,6 +97,11 @@ internal static class ConsoleClientCodeTemplates
             {
                 return 2;
             }
+            if (!summary.Latencies.Any(item => item.OperationName == "login" && item.Count > 0))
+            {
+                Console.Error.WriteLine("No successful login was observed during the run.");
+                return 3;
+            }
 
             return 0;
         }
@@ -362,15 +367,15 @@ internal static class ConsoleClientCodeTemplates
                 await using var client = GameClientFactory.Create(options.ClientSettings);
                 await context.MeasureAsync("connect", token => client.ConnectAsync(token), cancellationToken);
                 var game = client.Api.Shared.Game;
-                LoginReply? reply = null;
                 await context.MeasureAsync("login", async token =>
                 {
-                    reply = await game.LoginAsync(new LoginRequest { PlayerName = context.UserName });
+                    token.ThrowIfCancellationRequested();
+                    var reply = await game.LoginAsync(new LoginRequest { PlayerName = context.UserName });
+                    if (reply == null || !reply.Success)
+                    {
+                        throw new InvalidOperationException(reply?.Error ?? "Login did not return a reply.");
+                    }
                 }, cancellationToken);
-                if (reply == null || !reply.Success)
-                {
-                    throw new InvalidOperationException(reply?.Error ?? "Login did not return a reply.");
-                }
 
                 if (options.InputRatePerUser == 0)
                 {
@@ -384,6 +389,7 @@ internal static class ConsoleClientCodeTemplates
                 {
                     await context.MeasureAsync("input", async token =>
                     {
+                        token.ThrowIfCancellationRequested();
                         var angle = inputIndex++ * 0.25;
                         await game.SubmitInputAsync(new PlayerInput
                         {
