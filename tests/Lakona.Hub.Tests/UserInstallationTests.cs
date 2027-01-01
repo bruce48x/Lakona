@@ -35,6 +35,101 @@ public sealed class UserInstallationTests : IDisposable
     }
 
     [Fact]
+    public async Task Confirmed_update_returns_success_after_transient_registration_failure()
+    {
+        var transaction = new InstallationTransaction(paths, Verifier, host);
+        var token = TestContext.Current.CancellationToken;
+        await transaction.InstallAsync(Package("1.0.0"), false, cancellationToken: token);
+        host.RegistrationFailures.Enqueue(new IOException("one-time failure"));
+        var progress = new RecordingProgress();
+
+        await transaction.InstallAsync(Package("1.1.0"), false, progress, token);
+
+        Assert.Equal(["verifying", "installing", "launching", "completed"], progress.Stages);
+        Assert.Equal("1.1.0", Verifier.VerifyDirectory(paths.Application).Version);
+        Assert.Equal("1.1.0", host.RegisteredVersion);
+        Assert.Equal(0, host.Relaunches);
+        Assert.False(File.Exists(paths.Journal));
+        Assert.False(Directory.Exists(paths.Backup));
+    }
+
+    [Fact]
+    public async Task Confirmed_update_keeps_both_errors_and_can_finish_on_a_later_recovery()
+    {
+        var transaction = new InstallationTransaction(paths, Verifier, host);
+        var token = TestContext.Current.CancellationToken;
+        await transaction.InstallAsync(Package("1.0.0"), false, cancellationToken: token);
+        var first = new IOException("first failure");
+        var retry = new IOException("retry failure");
+        host.RegistrationFailures.Enqueue(first);
+        host.RegistrationFailures.Enqueue(retry);
+        var progress = new RecordingProgress();
+
+        var failure = await Assert.ThrowsAsync<InstallationRecoveryException>(() =>
+            transaction.InstallAsync(Package("1.1.0"), false, progress, token));
+
+        Assert.True(failure.Confirmed);
+        var errors = Assert.IsType<AggregateException>(failure.InnerException);
+        Assert.Equal([first, retry], errors.InnerExceptions);
+        Assert.DoesNotContain("completed", progress.Stages);
+        Assert.Equal("confirmed", InstallationTransaction.ReadJournal(paths).Stage);
+        Assert.Equal("1.1.0", Verifier.VerifyDirectory(paths.Application).Version);
+        Assert.Equal("1.0.0", Verifier.VerifyDirectory(paths.Backup).Version);
+        Assert.Equal(0, host.Relaunches);
+        await transaction.RecoverAsync();
+        Assert.Equal("1.1.0", host.RegisteredVersion);
+        Assert.False(File.Exists(paths.Journal));
+        Assert.False(Directory.Exists(paths.Backup));
+    }
+
+    [Fact]
+    public async Task Rollback_failure_preserves_the_original_error_without_claiming_startup()
+    {
+        var transaction = new InstallationTransaction(paths, Verifier, host);
+        var token = TestContext.Current.CancellationToken;
+        await transaction.InstallAsync(Package("1.0.0"), false, cancellationToken: token);
+        host.Healthy = false;
+        var rollback = new IOException("failed to register restored version");
+        host.RegistrationFailures.Enqueue(rollback);
+
+        var failure = await Assert.ThrowsAsync<InstallationRecoveryException>(() =>
+            transaction.InstallAsync(Package("1.1.0"), false, cancellationToken: token));
+
+        Assert.False(failure.Confirmed);
+        var errors = Assert.IsType<AggregateException>(failure.InnerException);
+        Assert.Collection(errors.InnerExceptions,
+            error => Assert.Contains("did not confirm", error.Message, StringComparison.Ordinal),
+            error => Assert.Same(rollback, error));
+        Assert.Equal("restoring", InstallationTransaction.ReadJournal(paths).Stage);
+        await transaction.RecoverAsync();
+        Assert.Equal("1.0.0", Verifier.VerifyDirectory(paths.Application).Version);
+        Assert.Equal(1, host.Relaunches);
+        Assert.False(File.Exists(paths.Journal));
+    }
+
+    [Fact]
+    public async Task Completed_progress_cannot_invalidate_a_finished_install()
+    {
+        var transaction = new InstallationTransaction(paths, Verifier, host);
+        var progress = new RecordingProgress { FailOnCompletion = true };
+        await transaction.InstallAsync(Package("1.0.0"), false, progress, TestContext.Current.CancellationToken);
+        Assert.Equal("1.0.0", host.RegisteredVersion);
+        Assert.Equal("completed", progress.Stages[^1]);
+        Assert.False(File.Exists(paths.Journal));
+    }
+
+    private sealed class RecordingProgress : IProgress<string>
+    {
+        internal bool FailOnCompletion { get; init; }
+        internal List<string> Stages { get; } = [];
+        public void Report(string value)
+        {
+            Stages.Add(value);
+            if (FailOnCompletion && value == "completed") throw new IOException("closed UI");
+        }
+    }
+
+    [Fact]
     public async Task Failed_startup_restores_and_relaunches_verified_previous_version()
     {
         var transaction = new InstallationTransaction(paths, Verifier, host);
@@ -257,7 +352,12 @@ public sealed class UserInstallationTests : IDisposable
         internal int Relaunches;
         public Task<bool> LaunchAndConfirmAsync(string executable, string version, string token) => Task.FromResult(Healthy);
         public Task StopFailedApplicationAsync() => Task.CompletedTask;
-        public void Register(string version) => RegisteredVersion = version;
+        internal Queue<Exception> RegistrationFailures { get; } = new();
+        public void Register(string version)
+        {
+            if (RegistrationFailures.TryDequeue(out var error)) throw error;
+            RegisteredVersion = version;
+        }
         public void Unregister() => RegisteredVersion = null;
         public void LaunchPrevious(string executable) => Relaunches++;
     }

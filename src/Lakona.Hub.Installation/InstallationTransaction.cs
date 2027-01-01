@@ -12,14 +12,29 @@ public interface IInstallationHost
     void LaunchPrevious(string executable);
 }
 
+public sealed class InstallationRecoveryException : IOException
+{
+    internal InstallationRecoveryException(bool confirmed, Exception installationError, Exception recoveryError)
+        : base(confirmed
+            ? "Hub confirmed startup, but installation cleanup is pending."
+            : "Installation and automatic recovery both failed.",
+            new AggregateException(installationError, recoveryError))
+    {
+        Confirmed = confirmed;
+    }
+
+    public bool Confirmed { get; }
+}
+
 public sealed class InstallationTransaction(InstallationPaths paths, SignedPackage package, IInstallationHost host)
 {
+    private enum RecoveryOutcome { None, RolledBack, Confirmed, Uninstalled }
+
     public async Task InstallAsync(string archive, bool repair, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
     {
         using var operation = paths.AcquireLock();
-        var interrupted = File.Exists(paths.Journal);
-        await RecoverCoreAsync(progress);
-        if (interrupted) throw new IOException("The interrupted installation was recovered. Close Hub and run setup again to continue.");
+        if (await RecoverCoreAsync(progress) != RecoveryOutcome.None)
+            throw new IOException("The interrupted installation was recovered. Close Hub and run setup again to continue.");
         paths.RemoveTree(paths.Staging);
         progress?.Report("verifying");
         PackageManifest target;
@@ -39,6 +54,7 @@ public sealed class InstallationTransaction(InstallationPaths paths, SignedPacka
         cancellationToken.ThrowIfCancellationRequested();
         var journal = new InstallationJournal("prepared", target.Version, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), hadPrevious);
         WriteJournal(journal);
+        var confirmed = false;
         try
         {
             progress?.Report("installing");
@@ -53,16 +69,38 @@ public sealed class InstallationTransaction(InstallationPaths paths, SignedPacka
             // The commit record precedes ancillary registration and cleanup. Recovery
             // finishes these idempotent operations rather than rolling back a healthy app.
             WriteJournal(journal with { Stage = "confirmed" });
-            host.Register(target.Version);
-            paths.RemoveTree(paths.Backup);
-            File.Delete(paths.Journal);
-            progress?.Report("completed");
+            confirmed = true;
+            FinishConfirmed(target.Version);
         }
-        catch
+        catch (Exception installationError)
         {
-            await RecoverCoreAsync(progress);
-            throw;
+            RecoveryOutcome outcome;
+            try
+            {
+                outcome = await RecoverCoreAsync(progress);
+            }
+            catch (Exception recoveryError)
+            {
+                throw new InstallationRecoveryException(confirmed, installationError, recoveryError);
+            }
+            if (outcome != RecoveryOutcome.Confirmed) throw;
+            InstallationLog.Write(paths, "finalization-recovered", installationError);
         }
+        Notify(progress, "completed");
+    }
+
+    private void Notify(IProgress<string>? progress, string stage)
+    {
+        // A closed progress window cannot block rollback or invalidate a commit.
+        try { progress?.Report(stage); }
+        catch (Exception exception) { InstallationLog.Write(paths, "notification-failed", exception); }
+    }
+
+    private void FinishConfirmed(string version)
+    {
+        host.Register(version);
+        paths.RemoveTree(paths.Backup);
+        File.Delete(paths.Journal);
     }
 
     public async Task RecoverAsync(IProgress<string>? progress = null)
@@ -71,30 +109,32 @@ public sealed class InstallationTransaction(InstallationPaths paths, SignedPacka
         await RecoverCoreAsync(progress);
     }
 
-    private async Task RecoverCoreAsync(IProgress<string>? progress)
+    private async Task<RecoveryOutcome> RecoverCoreAsync(IProgress<string>? progress)
     {
         if (!File.Exists(paths.Journal))
         {
             if (Directory.Exists(paths.Backup))
                 throw new IOException("An unrecognized backup exists. Preserve it and repair the installation.");
-            return;
+            return RecoveryOutcome.None;
         }
         var journal = ReadJournal(paths);
         if (journal.Stage == "confirmed")
         {
             var current = package.VerifyDirectory(paths.Application);
             if (current.Version != journal.Version) throw new InvalidDataException("The confirmed installation version is inconsistent.");
-            host.Register(current.Version);
-            paths.RemoveTree(paths.Backup);
+            FinishConfirmed(current.Version);
+            return RecoveryOutcome.Confirmed;
         }
         else if (journal.Stage == "uninstalling")
         {
             paths.RemoveTree(paths.Application);
             host.Unregister();
+            File.Delete(paths.Journal);
+            return RecoveryOutcome.Uninstalled;
         }
         else if (journal.Stage is "prepared" or "backed-up" or "activated" or "restoring")
         {
-            progress?.Report("recovering");
+            Notify(progress, "recovering");
             await host.StopFailedApplicationAsync();
             if (Directory.Exists(paths.Backup))
             {
@@ -121,18 +161,16 @@ public sealed class InstallationTransaction(InstallationPaths paths, SignedPacka
             paths.RemoveTree(paths.Staging);
             File.Delete(paths.Journal);
             if (journal.HadPrevious) host.LaunchPrevious(paths.Executable);
-            return;
+            return RecoveryOutcome.RolledBack;
         }
         else throw new InvalidDataException("The installation journal has an unsupported stage.");
-        File.Delete(paths.Journal);
     }
 
     public async Task UninstallAsync()
     {
         using var operation = paths.AcquireLock();
-        var interrupted = File.Exists(paths.Journal);
-        await RecoverCoreAsync(null);
-        if (interrupted) throw new IOException("The interrupted installation was recovered. Close Hub before uninstalling.");
+        if (await RecoverCoreAsync(null) != RecoveryOutcome.None)
+            throw new IOException("The interrupted installation was recovered. Close Hub before uninstalling.");
         // Ownership is established by a signed manifest, even if a payload file is
         // damaged. User data is outside this exact application root and is retained.
         package.ReadInstalledManifest(paths.Application);

@@ -615,7 +615,13 @@ An unrelated Hub does not block recovery or uninstall of the current installatio
 Ordinary process tests use isolated temporary installations and never require a
 developer to close their installed Hub. The opt-in MSI acceptance test still
 requires a clean, dedicated installation scope.
-The backup is removed only after confirmation. Interrupted transactions recover
+The backup is removed only after confirmation. If registration or cleanup
+fails after confirmation, the transaction verifies the active version and
+retries finalization once. A successful retry completes the install. A failed
+retry preserves both errors and the journal, and setup reports pending
+cleanup. A successful rollback before confirmation still reports the failed
+install. Completion observers cannot change the outcome.
+Interrupted transactions recover
 from the journal on the next setup or Hub start. If the backup cannot be
 verified, both copies are preserved and the UI offers diagnostics; it does not
 guess which damaged copy to delete.

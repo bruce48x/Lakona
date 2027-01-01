@@ -106,6 +106,8 @@ public sealed partial class InstallerWindow : Window
         "旧版尚未移除，新版仍可使用。可以稍后重试。" => "舊版尚未移除，新版仍可使用。可以稍後重試。",
         "迁移完成。" => "移轉完成。",
         "查看日志" => "檢視記錄",
+        "新版 Hub 已确认启动，但安装收尾尚未完成。" => "新版 Hub 已確認啟動，但安裝收尾尚未完成。",
+        "请关闭 Hub 后重新打开以恢复安装。若仍有问题，请查看日志并联系支持。" => "請關閉 Hub 後重新開啟以恢復安裝。若仍有問題，請檢視記錄並聯絡支援。",
         "无法自动恢复。已保留恢复文件，请查看日志并联系支持。" => "無法自動還原。已保留還原檔案，請檢視記錄並聯絡支援。",
         "关闭" => "關閉",
         _ => zh
@@ -160,7 +162,14 @@ public sealed partial class InstallerWindow : Window
             logs.IsVisible = true;
             status.Text = Text("未能完成。", "Could not finish. ") + " " + ex.Message;
             action.Content = Text("重试", "Try again");
-            if (File.Exists(paths.Journal) && Directory.Exists(paths.Backup))
+            if (ex is InstallationRecoveryException { Confirmed: true })
+            {
+                status.Text = Text("新版 Hub 已确认启动，但安装收尾尚未完成。", "The new Hub confirmed startup. Installation cleanup is pending.");
+                ShowDescription(Text("请关闭 Hub 后重新打开以恢复安装。若仍有问题，请查看日志并联系支持。", "Close and reopen Hub to resume recovery. If the problem persists, view the log and contact support."));
+                action.Content = Text("关闭", "Close");
+                complete = true;
+            }
+            else if (File.Exists(paths.Journal) && Directory.Exists(paths.Backup))
             {
                 ShowDescription(Text("无法自动恢复。已保留恢复文件，请查看日志并联系支持。", "Automatic recovery could not finish. Recovery files have been preserved. View the log and contact support."));
                 action.Content = Text("关闭", "Close");
