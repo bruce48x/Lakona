@@ -14,6 +14,11 @@ internal static class ProcessCommandRunner
         CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(stdoutLogPath)!);
+        // No child may be created until both output destinations are usable.
+        await using var stdoutLog = new StreamWriter(stdoutLogPath, append: false) { AutoFlush = true };
+        await using var stderrLog = new StreamWriter(stderrLogPath, append: false) { AutoFlush = true };
+        using var outputCancellation = new CancellationTokenSource();
+        cancellationToken.ThrowIfCancellationRequested();
         Process process;
         try
         {
@@ -27,15 +32,14 @@ internal static class ProcessCommandRunner
 
         using (process)
         {
-            await using var stdoutLog = new StreamWriter(stdoutLogPath, append: false) { AutoFlush = true };
-            await using var stderrLog = new StreamWriter(stderrLogPath, append: false) { AutoFlush = true };
-            using var outputCancellation = new CancellationTokenSource();
-            var stdoutPump = PumpAsync(process.StandardOutput, stdoutLog, outputCancellation.Token);
-            var stderrPump = PumpAsync(process.StandardError, stderrLog, outputCancellation.Token);
+            var stdoutPump = Task.CompletedTask;
+            var stderrPump = Task.CompletedTask;
             Exception? commandError = null;
 
             try
             {
+                stdoutPump = PumpAsync(process.StandardOutput, stdoutLog, outputCancellation.Token);
+                stderrPump = PumpAsync(process.StandardError, stderrLog, outputCancellation.Token);
                 await process.WaitForExitAsync(cancellationToken).WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
             }
             catch (TimeoutException ex)
@@ -69,8 +73,12 @@ internal static class ProcessCommandRunner
             await process.WaitForExitAsync(outputCancellation.Token).ConfigureAwait(false);
         }
         catch (Exception ex) { errors.Add(ex); }
-        try { await Task.WhenAll(stdoutPump, stderrPump).ConfigureAwait(false); }
-        catch (Exception ex) { errors.Add(ex); }
+        // Both pumps are already running. Observe each even if the other failed.
+        foreach (var pump in new[] { stdoutPump, stderrPump })
+        {
+            try { await pump.ConfigureAwait(false); }
+            catch (Exception ex) { errors.Add(ex); }
+        }
         if (errors.Count > 0)
             throw new AggregateException("Benchmark process or output cleanup failed within its five-second grace.", errors);
     }

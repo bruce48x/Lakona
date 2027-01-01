@@ -59,17 +59,18 @@ internal sealed class ManagedServerProcess : IAsyncDisposable
     {
         Directory.CreateDirectory(Path.GetDirectoryName(stdoutLogPath)!);
         var stdoutLog = new StreamWriter(stdoutLogPath, append: false) { AutoFlush = true };
-        var stderrLog = new StreamWriter(stderrLogPath, append: false) { AutoFlush = true };
+        StreamWriter? stderrLog = null;
         try
         {
+            stderrLog = new StreamWriter(stderrLogPath, append: false) { AutoFlush = true };
             var process = Process.Start(CreateStartInfo(command, workingDirectory)) ??
                 throw new BenchmarkToolException($"Failed to start server role '{role}'.");
             return new ManagedServerProcess(process, stdoutLog, stderrLog, role, shutdownCommand, workingDirectory, stdoutLogPath + ".shutdown", shutdownTimeout);
         }
         catch (Exception ex)
         {
-            stdoutLog.Dispose();
-            stderrLog.Dispose();
+            try { stdoutLog.Dispose(); }
+            finally { stderrLog?.Dispose(); }
             throw new BenchmarkToolException($"Failed to start server role '{role}' using '{command.FileName}'.", ex);
         }
     }
@@ -112,8 +113,11 @@ internal sealed class ManagedServerProcess : IAsyncDisposable
         {
             process.Dispose();
             outputCancellation.Dispose();
-            await stdoutLog.DisposeAsync().ConfigureAwait(false);
-            await stderrLog.DisposeAsync().ConfigureAwait(false);
+            foreach (var log in new[] { stdoutLog, stderrLog })
+            {
+                try { await log.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception error) { errors.Add(error); }
+            }
         }
         if (errors.Count > 0)
             throw new AggregateException($"Failed to release resources for server role '{role}'.", errors);

@@ -7,6 +7,37 @@ namespace FrameworkBenchmark.Tests;
 
 public sealed class FakeAdapterIntegrationTests
 {
+    [Theory]
+    [InlineData("stdout")]
+    [InlineData("stderr")]
+    public async Task PrepareRequiresBothLogsBeforeAnyLaunchAttempt(string stream)
+    {
+        using var fixture = new TemporaryFixture();
+        var manifestPath = fixture.WriteManifest("normal", "normal");
+        var manifest = BenchmarkJson.Read<AdapterManifest>(manifestPath);
+        var blockedPath = $"${{runDir}}/logs/prepare-fake-1.{stream}.log";
+        var blockLog = new ProcessCommand("pwsh", ["-NoProfile", "-NonInteractive", "-Command",
+            "[void][IO.Directory]::CreateDirectory($env:BLOCK_LOG)"],
+            new Dictionary<string, string> { ["BLOCK_LOG"] = blockedPath });
+        // A missing executable would produce a launch error if startup ran first.
+        var neverStart = new ProcessCommand(Path.Combine(fixture.OutputRoot, "absent-command"), []);
+        BenchmarkJson.Write(manifestPath, manifest with { Prepare = [blockLog, neverStart] });
+
+        var error = await Record.ExceptionAsync(() => new BenchmarkCoordinator().RunAsync(
+            new CoordinatorOptions(fixture.WriteSuite(), [manifestPath], fixture.OutputRoot),
+            TestContext.Current.CancellationToken));
+
+        Assert.True(error is UnauthorizedAccessException or IOException, error?.ToString());
+        var run = Assert.Single(Directory.GetDirectories(fixture.OutputRoot));
+        var logs = Path.Combine(run, "logs");
+        Assert.True(Directory.Exists(Path.Combine(logs, $"prepare-fake-1.{stream}.log")));
+        if (stream == "stderr")
+        {
+            using var first = File.Open(Path.Combine(logs, "prepare-fake-1.stdout.log"),
+                FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+    }
+
     [Fact]
     public async Task RunAsync_FakeAdapterProducesValidatedBundle()
     {
