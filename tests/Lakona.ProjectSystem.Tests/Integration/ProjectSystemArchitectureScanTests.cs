@@ -889,13 +889,15 @@ public sealed class ProjectSystemArchitectureScanTests
         var script = File.ReadAllText(scriptPath);
 
         Assert.Contains(
-            "psql --username lakona --dbname lakona --command \"SELECT 1\"",
+            "'psql', '--username', 'lakona', '--dbname', 'lakona', '--command', 'SELECT 1'",
             script,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
-            "docker exec $membershipContainer pg_isready",
+            "pg_isready'",
             script,
             StringComparison.Ordinal);
+        var probe = script.IndexOf("if ($probe.ExitCode -eq 0)", StringComparison.Ordinal);
+        Assert.True(probe >= 0 && probe < script.IndexOf("'--file', '/tmp/membership.sql'", StringComparison.Ordinal));
     }
 
     [Fact]

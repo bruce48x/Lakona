@@ -12,12 +12,16 @@ param(
 
     [string]$GodotNupkgs = $env:GODOT_NUPKGS,
 
-    [int]$MembershipPostgresPort = 55439
+    [int]$MembershipPostgresPort = 55439,
+
+    [ValidateRange(1, 86400)][int]$CommandTimeoutSeconds = 600
 )
 
 $ErrorActionPreference = "Stop"
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = (Resolve-Path (Join-Path $scriptRoot "../../..")).Path
+. (Join-Path $rootDir 'scripts/testing/LoggedProcess.ps1')
+$dotNetCommand = 0
 $workDir = Join-Path $rootDir ".tmp/lakona-tool-godot-validation/$([IO.Path]::GetRandomFileName())"
 $generatedRoot = Join-Path $workDir "generated"
 $logDir = Join-Path $workDir "logs"
@@ -44,7 +48,7 @@ $serverProject = Join-Path $projectDir "Server/App/Server.App.csproj"
 $clientLog = Join-Path $logDir "client.log"
 $godotStdoutLog = Join-Path $logDir "godot.stdout.log"
 $godotStderrLog = Join-Path $logDir "godot.stderr.log"
-$membershipContainer = "lakona-godot-membership-$PID"
+$membershipContainer = "lakona-godot-membership-$([guid]::NewGuid().ToString('N'))"
 $membershipConnectionString = "Host=127.0.0.1;Port=$MembershipPostgresPort;Database=lakona;Username=lakona;Password=lakona"
 $postgresMembershipSql = Join-Path $rootDir "src/Lakona.Game.Clustering.Postgres/database/postgresql/membership.sql"
 $membershipContainerStarted = $false
@@ -65,19 +69,31 @@ function Assert-ChildPath {
 function Invoke-DotNet {
     param([Parameter(Mandatory)][string[]]$Arguments)
 
-    & dotnet @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "dotnet $($Arguments -join ' ') failed with exit code $LASTEXITCODE."
-    }
+    $script:dotNetCommand++
+    Invoke-LoggedNativeCommand -RequireSuccess -FilePath dotnet -ArgumentList $Arguments `
+        -TimeoutSeconds $CommandTimeoutSeconds -LogPath (Join-Path $logDir "dotnet-$dotNetCommand-$($Arguments[0]).log")
 }
 
 function Invoke-Docker {
     param([Parameter(Mandatory)][string[]]$Arguments)
 
-    & docker @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "docker $($Arguments -join ' ') failed with exit code $LASTEXITCODE."
+    Invoke-LoggedNativeCommand -RequireSuccess -FilePath docker -ArgumentList $Arguments `
+        -TimeoutSeconds $CommandTimeoutSeconds -LogPath (Join-Path $logDir "docker-$($Arguments[0]).log")
+}
+
+function Stop-GodotValidation {
+    param($Processes, [bool] $RemoveMembership)
+
+    $failures = [Collections.Generic.List[Exception]]::new()
+    for ($index = $Processes.Count - 1; $index -ge 0; $index--) {
+        try { Stop-LoggedProcess $Processes[$index] }
+        catch { $failures.Add($_.Exception) }
     }
+    if ($RemoveMembership) {
+        try { Invoke-Docker @('rm', '--force', $membershipContainer) }
+        catch { $failures.Add($_.Exception) }
+    }
+    return $failures
 }
 
 function Start-MembershipPostgres {
@@ -86,6 +102,8 @@ function Start-MembershipPostgres {
     }
 
     Write-Host "Starting PostgreSQL membership table on port $MembershipPostgresPort"
+    # A timed-out docker run may still have created this uniquely named container.
+    $script:membershipContainerStarted = $true
     Invoke-Docker @(
         "run", "--detach", "--rm", "--name", $membershipContainer,
         "--publish", "127.0.0.1:${MembershipPostgresPort}:5432",
@@ -93,19 +111,18 @@ function Start-MembershipPostgres {
         "--env", "POSTGRES_USER=lakona",
         "--env", "POSTGRES_PASSWORD=lakona",
         "postgres:18-alpine")
-    $script:membershipContainerStarted = $true
-
-    for ($attempt = 0; $attempt -lt 60; $attempt++) {
-        # pg_isready only proves that a PostgreSQL server is accepting connections.
-        # The image's temporary initialization server can satisfy that probe before
-        # POSTGRES_DB has created the target database, so verify a real connection.
-        & docker exec $membershipContainer psql --username lakona --dbname lakona --command "SELECT 1" *> $null
-        if ($LASTEXITCODE -eq 0) {
-            Get-Content -Raw -LiteralPath $postgresMembershipSql |
-                & docker exec --interactive $membershipContainer psql --username lakona --dbname lakona --set ON_ERROR_STOP=1
-            if ($LASTEXITCODE -ne 0) {
-                throw "Applying the PostgreSQL Membership schema failed with exit code $LASTEXITCODE."
-            }
+    $ready = [Diagnostics.Stopwatch]::StartNew()
+    while ($ready.Elapsed.TotalSeconds -lt 60) {
+        # pg_isready can succeed against the temporary initialization server.
+        # Use the actual target database before attempting schema creation.
+        $remaining = [Math]::Max(1, 60 - [int]$ready.Elapsed.TotalSeconds)
+        $probe = Invoke-LoggedNativeCommand -FilePath docker -LogPath (Join-Path $logDir 'docker-ready.log') `
+            -TimeoutSeconds ([Math]::Min($CommandTimeoutSeconds, $remaining)) `
+            -ArgumentList @('exec', $membershipContainer, 'psql', '--username', 'lakona', '--dbname', 'lakona', '--command', 'SELECT 1')
+        if ($probe.ExitCode -eq 0) {
+            Invoke-Docker @('cp', $postgresMembershipSql, "${membershipContainer}:/tmp/membership.sql")
+            Invoke-Docker @('exec', $membershipContainer, 'psql', '--username', 'lakona', '--dbname', 'lakona',
+                '--set', 'ON_ERROR_STOP=1', '--file', '/tmp/membership.sql')
             return
         }
         Start-Sleep -Seconds 1
@@ -114,104 +131,12 @@ function Start-MembershipPostgres {
     throw "Timed out waiting for the PostgreSQL membership table."
 }
 
-function Start-LoggedProcess {
-    param(
-        [Parameter(Mandatory)][string]$FilePath,
-        [Parameter(Mandatory)][string[]]$Arguments,
-        [Parameter(Mandatory)][string]$StandardOutputPath,
-        [Parameter(Mandatory)][string]$StandardErrorPath,
-        [hashtable]$Environment = @{}
-    )
-
-    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = $FilePath
-    $startInfo.UseShellExecute = $false
-    $startInfo.CreateNoWindow = $true
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-    foreach ($argument in $Arguments) {
-        [void]$startInfo.ArgumentList.Add($argument)
-    }
-    foreach ($entry in $Environment.GetEnumerator()) {
-        $startInfo.Environment[$entry.Key] = [string]$entry.Value
-    }
-
-    $process = [System.Diagnostics.Process]::new()
-    $process.StartInfo = $startInfo
-    if (-not $process.Start()) {
-        throw "Failed to start $FilePath."
-    }
-
-    $stdout = [System.IO.FileStream]::new(
-        $StandardOutputPath,
-        [System.IO.FileMode]::Create,
-        [System.IO.FileAccess]::Write,
-        [System.IO.FileShare]::ReadWrite)
-    $stderr = [System.IO.FileStream]::new(
-        $StandardErrorPath,
-        [System.IO.FileMode]::Create,
-        [System.IO.FileAccess]::Write,
-        [System.IO.FileShare]::ReadWrite)
-    $record = [pscustomobject]@{
-        Process = $process
-        StandardOutput = $stdout
-        StandardError = $stderr
-        StandardOutputCopy = $process.StandardOutput.BaseStream.CopyToAsync($stdout)
-        StandardErrorCopy = $process.StandardError.BaseStream.CopyToAsync($stderr)
-    }
-    $startedProcesses.Add($record)
-    return $record
-}
-
-function Test-ProcessRunning {
-    param([Parameter(Mandatory)]$Record)
-
-    $Record.Process.Refresh()
-    return -not $Record.Process.HasExited
-}
-
-function Wait-LoggedProcessOutput {
-    param([Parameter(Mandatory)]$Record)
-
-    if (-not $Record.Process.WaitForExit(10000)) {
-        Write-Warning "Timed out waiting for process $($Record.Process.Id) to exit."
-        return
-    }
-    if (-not [System.Threading.Tasks.Task]::WaitAll(
-            @($Record.StandardOutputCopy, $Record.StandardErrorCopy),
-            10000)) {
-        Write-Warning "Timed out flushing redirected output for process $($Record.Process.Id)."
-        return
-    }
-    $Record.StandardOutput.Flush()
-    $Record.StandardError.Flush()
-}
-
-function Stop-LoggedProcess {
-    param([Parameter(Mandatory)]$Record)
-
-    try {
-        if (Test-ProcessRunning $Record) {
-            $Record.Process.Kill($true)
-        }
-        Wait-LoggedProcessOutput $Record
-    }
-    catch {
-        Write-Warning "Failed to stop process $($Record.Process.Id): $($_.Exception.Message)"
-    }
-    finally {
-        $Record.StandardOutput.Dispose()
-        $Record.StandardError.Dispose()
-        $Record.Process.Dispose()
-    }
-}
-
 function Show-Logs {
     Get-ChildItem -Path $logDir -File -ErrorAction SilentlyContinue |
         Sort-Object Name |
         ForEach-Object {
             Write-Host "===== $($_.FullName) =====" -ForegroundColor DarkYellow
-            Get-Content -LiteralPath $_.FullName -ErrorAction SilentlyContinue
+            Get-Content -LiteralPath $_.FullName -Tail 80 -ErrorAction SilentlyContinue
         }
 }
 
@@ -256,7 +181,7 @@ function Start-ClusterNode {
     )
 
     Write-Host "Starting $NodeId (client=$ClientPort, management=$ManagementPort, cluster=$ClusterPort)"
-    return Start-LoggedProcess `
+    return Start-LoggedProcess -Owner $startedProcesses `
         -FilePath "dotnet" `
         -Arguments @("run", "--project", $serverProject, "-c", "Release", "--no-build") `
         -StandardOutputPath (Join-Path $logDir "server.$NodeId.stdout.log") `
@@ -377,18 +302,20 @@ if ([string]::IsNullOrWhiteSpace($GodotNupkgs) -or
 Assert-ChildPath $workDir
 Assert-ChildPath $localFeed
 $savedCache = $null
+$failure = $null
+$runner = { param([string[]] $Command) Invoke-DotNet $Command }
 try {
     . (Join-Path $rootDir 'scripts/nuget/ReleaseCandidates.ps1')
     . (Join-Path $rootDir 'scripts/nuget/CandidateRestore.ps1')
     New-Item -ItemType Directory -Path $generatedRoot, $logDir, $packageCache | Out-Null
-    $manifest = New-LakonaCandidateFeed $rootDir $workDir $localFeed
+    $manifest = New-LakonaCandidateFeed $rootDir $workDir $localFeed -RunDotNet $runner
     $savedCache = Enter-LakonaCandidateCache $packageCache
     Write-LakonaCandidateConfig $ciNuGetConfig $localFeed @($GodotNupkgs, 'https://api.nuget.org/v3/index.json')
-    $tool = Install-LakonaCandidateTool $manifest $workDir $localFeed
+    $tool = Install-LakonaCandidateTool $manifest $workDir $localFeed -RunDotNet $runner
     Write-Host "Generating Lakona Godot project at $projectDir ($Transport + $Serializer)"
-    & $tool new --name $projectName --output $generatedRoot `
-        --client-engine godot --transport $Transport --serializer $Serializer --membership-provider postgres
-    if ($LASTEXITCODE) { throw 'The candidate Tool failed to create a Godot project.' }
+    Invoke-LoggedNativeCommand -RequireSuccess -FilePath $tool -LogPath (Join-Path $logDir 'scaffold.log') `
+        -TimeoutSeconds $CommandTimeoutSeconds -ArgumentList @('new', '--name', $projectName, '--output', $generatedRoot,
+            '--client-engine', 'godot', '--transport', $Transport, '--serializer', $Serializer, '--membership-provider', 'postgres')
     Assert-LakonaGeneratedSkills (Join-Path $rootDir 'skills') (Join-Path $projectDir '.agents/skills')
 
     $clientProject = Resolve-SingleProject $clientDir "Godot client"
@@ -421,7 +348,7 @@ try {
 
     Write-Host "Running generated Godot client headless"
     $smokeName = "godot-$($Transport.Substring(0, 3))-$($Serializer.Substring(0, 3))"
-    $godot = Start-LoggedProcess `
+    $godot = Start-LoggedProcess -Owner $startedProcesses `
         -FilePath $GodotBin `
         -Arguments @(
             "--headless", "--path", $clientDir, "--scene", $godotMainScene,
@@ -457,19 +384,21 @@ try {
         throw "Timed out waiting for successful arena smoke login from generated Godot client."
     }
 
-    Write-Host "Lakona Tool Godot $Transport + $Serializer verification passed." -ForegroundColor Green
+} catch {
+    $failure = $_
+} finally {
+    $cleanup = @(Stop-GodotValidation $startedProcesses $membershipContainerStarted)
+    if ($savedCache) {
+        try { Exit-LakonaCandidateCache $savedCache }
+        catch { $cleanup += $_.Exception }
+    }
 }
-catch {
-    Write-Host $_ -ForegroundColor Red
+if ($failure -or $cleanup.Count) {
     Show-Logs
-    throw
-}
-finally {
-    if ($savedCache) { Exit-LakonaCandidateCache $savedCache }
-    for ($index = $startedProcesses.Count - 1; $index -ge 0; $index--) {
-        Stop-LoggedProcess $startedProcesses[$index]
+    if ($cleanup.Count) {
+        $causes = if ($failure) { @($failure.Exception) + $cleanup } else { $cleanup }
+        throw [AggregateException]::new('Godot validation cleanup failed.', [Exception[]]$causes)
     }
-    if ($membershipContainerStarted) {
-        & docker rm --force $membershipContainer *> $null
-    }
+    throw $failure
 }
+Write-Host "Lakona Tool Godot $Transport + $Serializer verification passed." -ForegroundColor Green

@@ -145,6 +145,15 @@ Compose checks the published runtime dependencies and assemblies in the final
 image. The daily Godot job verifies the engine client and the server before
 starting the cluster. `ProjectReference` and `NuGetOrg` still run the source Tool.
 
+Both the scaffold matrix and the daily Godot script limit each external
+command to 600 seconds by default. Set `-CommandTimeoutSeconds` for slower
+builds. Readiness checks and the CI job keep their own limits. Each command
+streams stdout and stderr to separate files in the run's `logs` directory.
+On timeout the runner stops the process tree, checks exit and drains both
+streams. Cleanup failures fail the run even after a successful client check.
+For the matrix, inspect the error field in `summary.json` alongside the
+phase results. A failure preserves the scaffold and the original error.
+
 ## Extracted server package
 
 Run `python scripts/game/ci/server_package.py --feed artifacts/nuget` after

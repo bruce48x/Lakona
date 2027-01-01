@@ -213,6 +213,44 @@ exit $provenance.guardExit
     Copy-Item -LiteralPath $changed -Destination $archive
     Assert-CandidateError 'changed after validation' { Read-LakonaCandidateManifest $feed 'revision' }
     Assert-CandidateError 'package count' { Write-LakonaCandidateManifest $plan $root $feed 'revision' }
+    # Check both the E2E process runner and the original release path against
+    # the same candidate inputs. This fixture never builds or publishes.
+    & {
+        function Get-LakonaPackagePlan { return @{ BuildProjects = @($project); Packages = @('fixture') } }
+        function Write-LakonaCandidateManifest { return 'fixture' }
+        $commands = [Collections.Generic.List[object]]::new()
+        $runner = { param([string[]] $Command) $commands.Add($Command) }
+        $withRunner = Join-Path $root 'runner case'
+        $null = New-LakonaCandidateFeed $root $withRunner (Join-Path $withRunner 'feed') -RunDotNet $runner
+        if ($commands.Count -ne 2 -or $commands[0][0] -ne 'build' -or $commands[1][0] -ne 'pack' -or
+            $commands[1] -notcontains '--no-restore' -or $commands[1] -notcontains '--no-build' -or
+            $commands[0][1] -ne (Join-Path $withRunner 'Candidates.slnx')) { throw 'Invalid bounded command sequence.' }
+
+        $observed = [Collections.Generic.List[string]]::new()
+        function dotnet { $observed.Add($args[0]); $script:LASTEXITCODE = 0 }
+        $ordinary = Join-Path $root 'release'
+        $null = New-LakonaCandidateFeed $root $ordinary (Join-Path $ordinary 'feed')
+        if (($observed -join ',') -ne 'build,pack') { throw 'Release command sequence changed.' }
+
+        $broken = Join-Path $root 'broken'
+        $commands.Clear()
+        Assert-CandidateError 'stage timeout' {
+            New-LakonaCandidateFeed $root $broken (Join-Path $broken 'feed') -RunDotNet {
+                param($Command)
+                $commands.Add($Command)
+                throw 'stage timeout'
+            }
+        }
+        if ($commands.Count -ne 1 -or $commands[0][0] -ne 'build') { throw 'Packed after failed build.' }
+        $fakeTool = @{ packages = @(@{ id = 'Lakona.Tool'; version = '1.0.0' }) }
+        Assert-CandidateError 'install timeout' {
+            Install-LakonaCandidateTool $fakeTool $broken (Join-Path $broken 'feed') -RunDotNet {
+                param($Command)
+                if ($Command[0] -ne 'tool' -or $Command[1] -ne 'install') { throw 'Expected the tool installer.' }
+                throw 'install timeout'
+            }
+        }
+    }
     Write-Host 'Lakona candidate contract: PASS'
 } finally {
     if (Test-Path -LiteralPath $root) {

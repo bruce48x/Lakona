@@ -69,10 +69,10 @@ public sealed class MembershipProviderValidationRepositoryTests
             "ci",
             "verify-lakona-tool-godot.ps1"));
 
-        Assert.Contains(
-            "--membership-provider postgres",
-            validationScript,
-            StringComparison.Ordinal);
+        // Check the arguments of the scaffold invocation, allowing line wrapping and either quote style.
+        Assert.Matches(
+            """-ArgumentList\s+@\(\s*['"]new['"]\s*,[^)]*['"]--membership-provider['"]\s*,\s*['"]postgres['"]\s*[,)]""",
+            validationScript);
         Assert.DoesNotContain(
             "\"add\", $serverProject, \"package\", \"Lakona.Game.Clustering.Postgres\"",
             validationScript,

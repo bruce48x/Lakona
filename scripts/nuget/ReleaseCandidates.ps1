@@ -185,7 +185,8 @@ function Read-LakonaCandidateManifest {
 }
 
 function New-LakonaCandidateFeed {
-    param([string] $RepositoryRoot, [string] $WorkRoot, [string] $FeedDir, [string] $Revision)
+    param([string] $RepositoryRoot, [string] $WorkRoot, [string] $FeedDir, [string] $Revision,
+          [scriptblock] $RunDotNet)
 
     $plan = Get-LakonaPackagePlan $RepositoryRoot
     $buildRoot = Join-Path $WorkRoot 'release-build'
@@ -201,9 +202,15 @@ function New-LakonaCandidateFeed {
     (@('<Solution>') + $projects + '</Solution>') | Set-Content -LiteralPath $packSolution -Encoding utf8
 
     Write-Host "Building $($plan.BuildProjects.Count) projects for $($plan.Packages.Count) candidate packages."
-    dotnet build $packSolution -c Release --artifacts-path $buildRoot --nologo -v q | Out-Host
-    if ($LASTEXITCODE) { throw "Failed to build $packSolution." }
-    dotnet pack $packSolution -c Release --artifacts-path $buildRoot -o $FeedDir --no-build --no-restore --nologo -v q | Out-Host
-    if ($LASTEXITCODE) { throw "Failed to pack $packSolution." }
+    $build = @('build', $packSolution, '-c', 'Release', '--artifacts-path', $buildRoot, '--nologo', '-v', 'q')
+    $pack = @('pack', $packSolution, '-c', 'Release', '--artifacts-path', $buildRoot, '-o', $FeedDir,
+              '--no-build', '--no-restore', '--nologo', '-v', 'q')
+    foreach ($command in $build, $pack) {
+        if ($RunDotNet) { & $RunDotNet $command }
+        else {
+            dotnet @command | Out-Host
+            if ($LASTEXITCODE) { throw "Failed to $($command[0]) $packSolution." }
+        }
+    }
     return Write-LakonaCandidateManifest $plan $buildRoot $FeedDir $Revision
 }

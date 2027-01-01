@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $target = Join-Path $repoRoot 'scripts/run-e2e.ps1'
 . (Join-Path $repoRoot 'scripts/nuget/CandidateRestore.ps1')
+. (Join-Path $repoRoot 'scripts/testing/LoggedProcess.ps1')
 $DependencySource = @('https://api.nuget.org/v3/index.json')
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($target, [ref]$null, [ref]$errors)
@@ -45,7 +46,7 @@ try {
     } finally { $archive.Dispose() }
     '<packages><package id="Lakona.Game.Client" version="1.2.3" /><package id="Other" version="2.0.0" /></packages>' |
         Set-Content -LiteralPath (Join-Path $assets 'packages.config')
-    Initialize-UnityPackageCache $feed $cache
+    Initialize-UnityPackageCache $feed $cache -TimeoutSeconds 90
     Assert-UnityPackageCache $run $feed $cache
     'different contents, same version' | Set-Content -LiteralPath (Join-Path $feed $file)
     Assert-DependencyError { Assert-UnityPackageCache $run $feed $cache } 'does not match' $file

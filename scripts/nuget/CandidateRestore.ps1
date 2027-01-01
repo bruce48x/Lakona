@@ -73,7 +73,7 @@ function Assert-LakonaPackageFiles {
 }
 
 function Install-LakonaCandidateTool {
-    param($Manifest, [string] $WorkRoot, [string] $FeedDir)
+    param($Manifest, [string] $WorkRoot, [string] $FeedDir, [scriptblock] $RunDotNet)
 
     $candidate = @($Manifest.packages | Where-Object { $_.id -eq 'Lakona.Tool' })
     if ($candidate.Count -ne 1) { throw 'Expected one Lakona.Tool candidate.' }
@@ -82,8 +82,12 @@ function Install-LakonaCandidateTool {
     $config = Join-Path $WorkRoot 'Tool.NuGet.Config'
     if (Test-Path -LiteralPath $bin) { throw "Tool destination already exists at $bin." }
     Write-LakonaCandidateConfig -Path $config -FeedDir $FeedDir -DependencySource @()
-    dotnet tool install Lakona.Tool --tool-path $bin --configfile $config --version $package.version | Out-Host
-    if ($LASTEXITCODE) { throw "Failed to install $($package.file)." }
+    $install = @('tool', 'install', 'Lakona.Tool', '--tool-path', $bin, '--configfile', $config, '--version', $package.version)
+    if ($RunDotNet) { & $RunDotNet $install }
+    else {
+        dotnet @install | Out-Host
+        if ($LASTEXITCODE) { throw "Failed to install $($package.file)." }
+    }
 
     $store = @(Get-ChildItem -LiteralPath (Join-Path $bin '.store') -Recurse -File -Filter '*.nupkg' -Force |
         Where-Object { $_.Name -ieq $package.file })

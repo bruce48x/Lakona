@@ -10,15 +10,10 @@ public sealed class E2eScriptRepositoryTests
     {
         var repositoryRoot = RepositoryRoot.Find();
         var script = File.ReadAllText(Path.Combine(repositoryRoot, "scripts", "nuget", "ReleaseCandidates.ps1"));
-        const string buildCommand = "dotnet build $packSolution -c Release --artifacts-path $buildRoot";
-        const string packCommand = "dotnet pack $packSolution -c Release --artifacts-path $buildRoot -o $FeedDir --no-build --no-restore";
-
-        var buildIndex = script.IndexOf(buildCommand, StringComparison.Ordinal);
-        var packIndex = script.IndexOf(packCommand, StringComparison.Ordinal);
-
-        Assert.True(buildIndex >= 0, $"Missing LocalFeed build command: {buildCommand}");
-        Assert.True(packIndex >= 0, $"Missing LocalFeed pack command: {packCommand}");
-        Assert.True(buildIndex < packIndex, "LocalFeed must finish its Release build before packing.");
+        Assert.Contains("'build', $packSolution, '-c', 'Release', '--artifacts-path', $buildRoot", script, StringComparison.Ordinal);
+        Assert.Contains("'pack', $packSolution, '-c', 'Release', '--artifacts-path', $buildRoot", script, StringComparison.Ordinal);
+        Assert.Contains("'--no-build', '--no-restore'", script, StringComparison.Ordinal);
+        Assert.Contains("foreach ($command in $build, $pack)", script, StringComparison.Ordinal);
         Assert.Contains(
             "SelectNodes(\"/Project/ItemGroup/PackageInputProject\")",
             script,
@@ -34,6 +29,7 @@ public sealed class E2eScriptRepositoryTests
 
     [Theory]
     [InlineData("test-lakona-e2e-script.ps1", "Lakona scaffold E2E script contract: PASS")]
+    [InlineData("test-logged-process.ps1", "Logged process contract: PASS")]
     [InlineData("test-release-candidates.ps1", "Lakona candidate contract: PASS")]
     [InlineData("test-e2e-client-dependencies.ps1", "E2E client dependency contract: PASS")]
     [InlineData("test-agar-single-node-script.ps1", "Agar single-node script contract: PASS")]
@@ -62,9 +58,34 @@ public sealed class E2eScriptRepositoryTests
 
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Failed to start pwsh.");
-        var standardOutput = await process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
-        var standardError = await process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
-        await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+        // The streams must remain readable while cancellation stops the process tree.
+        var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        var completion = Task.WhenAll(process.WaitForExitAsync(CancellationToken.None), output, error);
+        try
+        {
+            await completion.WaitAsync(TimeSpan.FromMinutes(3), TestContext.Current.CancellationToken);
+        }
+        catch (Exception failure) when (failure is TimeoutException or OperationCanceledException)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    try { process.Kill(entireProcessTree: true); }
+                    catch (InvalidOperationException) when (process.HasExited) { }
+                }
+                await completion.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+            }
+            catch (Exception cleanup)
+            {
+                throw new AggregateException($"Failed to clean up {scriptName}.", failure, cleanup);
+            }
+            throw;
+        }
+
+        var standardOutput = await output;
+        var standardError = await error;
 
         Assert.True(
             process.ExitCode == 0,

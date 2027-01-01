@@ -24,6 +24,9 @@
 .PARAMETER SkipRuntime
     Only scaffold and build the server. Required for external Membership.
 
+.PARAMETER CommandTimeoutSeconds
+    Maximum duration for each external command, including builds and runtime verification.
+
 .PARAMETER Compose
     Build the server in Docker and use Compose for runtime. Requires a package feed.
 #>
@@ -52,6 +55,8 @@ param(
     [switch]$KeepScaffolds,
 
     [switch]$FindAvailablePort,
+
+    [ValidateRange(1, 86400)][int]$CommandTimeoutSeconds = 600,
 
     [int]$Port = 20000,
 
@@ -94,37 +99,6 @@ function Format-ReportCell {
     return ($Value -replace "`r?`n", "<br>" -replace "\|", "\|")
 }
 
-function Invoke-LoggedNativeCommand {
-    param(
-        [string]$LogPath,
-        [string]$FilePath,
-        [string[]]$ArgumentList
-    )
-
-    $logDir = Split-Path -Parent $LogPath
-    if (-not [string]::IsNullOrWhiteSpace($logDir)) {
-        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-    }
-
-    $output = & $FilePath @ArgumentList 2>&1
-    $exitCode = $LASTEXITCODE
-    $text = ($output | Out-String).TrimEnd()
-    Set-Content -LiteralPath $LogPath -Value $text -Encoding UTF8
-
-    if (-not [string]::IsNullOrWhiteSpace($text)) {
-        Write-Host $text
-    }
-
-    $lines = $text -split "`r?`n"
-    $tail = ($lines | Select-Object -Last 40) -join "`n"
-
-    return [pscustomobject]@{
-        ExitCode = $exitCode
-        Output = $text
-        Tail = $tail
-        LogPath = $LogPath
-    }
-}
 
 function New-RunDirectory([string]$RepoRoot, [string]$WorkDir) {
     $temp = Join-Path $RepoRoot ".tmp"
@@ -208,7 +182,7 @@ function Get-SerializerConstructor {
     }
 }
 
-function Initialize-UnityPackageCache([string]$FeedDir, [string]$PackageCache) {
+function Initialize-UnityPackageCache([string]$FeedDir, [string]$PackageCache, [int]$TimeoutSeconds) {
     # Tool restores before the scaffold exists, using its own NuGet.Config.
     # PackageDownload seeds only the local archives, leaving dependency
     # resolution and editor import to the real generator.
@@ -227,8 +201,9 @@ $($downloads -join "`n")
   </ItemGroup>
 </Project>
 "@ | Set-Content -LiteralPath $project
-    dotnet restore $project --source $FeedDir --packages $PackageCache --verbosity quiet
-    if ($LASTEXITCODE) { throw "Could not seed local Unity packages from $FeedDir." }
+    Invoke-LoggedNativeCommand -TimeoutSeconds $TimeoutSeconds -RequireSuccess `
+        -LogPath (Join-Path (Split-Path $FeedDir) 'logs/unity-seed.log') `
+        -FilePath dotnet -ArgumentList @('restore', $project, '--source', $FeedDir, '--packages', $PackageCache, '--verbosity', 'quiet')
 }
 
 function Assert-UnityPackageCache([string]$ProjectDir, [string]$FeedDir, [string]$PackageCache) {
@@ -435,18 +410,28 @@ function Find-AvailablePortBase {
     throw "Could not find $CaseCount consecutive free business, cluster, and management port sets starting at $PreferredPort."
 }
 
-function Stop-ProcessTree {
-    param([System.Diagnostics.Process]$Process)
+function Complete-E2ECase {
+    param($Result, $Server, $ComposeArgs, [bool] $ComposeStarted, $LogPrefix, $ServerOut, [int] $CommandTimeoutSeconds)
 
-    if ($null -eq $Process -or $Process.HasExited) {
-        return
+    $errors = [Collections.Generic.List[string]]::new()
+    if ($Server) {
+        try { Stop-LoggedProcess $Server }
+        catch { $errors.Add("Server cleanup failed: $($_.Exception.Message)") }
     }
-
-    try {
-        $Process.Kill($true)
-        $Process.WaitForExit(5000) | Out-Null
-    } catch {
-        Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+    if ($null -ne $ComposeArgs) {
+        if ($ComposeStarted) {
+            try {
+                Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds -RequireSuccess -FilePath docker -LogPath $ServerOut `
+                    -ArgumentList ($ComposeArgs + @('logs', '--no-color', 'server'))
+            } catch { $errors.Add("Compose logs failed: $($_.Exception.Message)") }
+        }
+        try {
+            Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds -RequireSuccess -FilePath docker -LogPath "$LogPrefix.compose-down.log" `
+                -ArgumentList ($ComposeArgs + @('down', '--rmi', 'local', '--volumes'))
+        } catch { $errors.Add("Compose cleanup failed: $($_.Exception.Message)") }
+    }
+    if ($errors.Count) {
+        $Result.Error = "$($Result.Error) $($errors -join ' ')".Trim()
     }
 }
 
@@ -699,6 +684,7 @@ function Patch-ServerDependencies {
 # Main
 # ═══════════════════════════════════════════════════════════════════════════════
 
+. (Join-Path $PSScriptRoot 'testing/LoggedProcess.ps1')
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $repoRoot
 
@@ -714,6 +700,11 @@ $summaryPath = Join-Path $workRoot "summary.json"
 New-Item -ItemType Directory -Path $scaffoldRoot, $logRoot | Out-Null
 
 $env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = "1"
+$candidateRunner = {
+    param([string[]] $Command)
+    Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds -RequireSuccess -LogPath (Join-Path $logRoot "candidate-$($Command[0]).log") `
+        -FilePath dotnet -ArgumentList $Command
+}
 
 $godotNupkgsPath = Join-Path $repoRoot "scripts/game/ci/mock-godot-nupkgs"
 if (Test-Path $godotNupkgsPath) {
@@ -742,7 +733,7 @@ if ($Feed -eq "LocalFeed") {
     . (Join-Path $PSScriptRoot 'nuget/ReleaseCandidates.ps1')
     . (Join-Path $PSScriptRoot 'nuget/CandidateRestore.ps1')
     Write-Banner "[$Feed] Packing local Lakona packages"
-    $manifest = New-LakonaCandidateFeed $repoRoot $workRoot $feedDir
+    $manifest = New-LakonaCandidateFeed $repoRoot $workRoot $feedDir -RunDotNet $candidateRunner
     Copy-Item -LiteralPath (Join-Path $feedDir 'candidates.json') -Destination $workRoot
 }
 
@@ -752,13 +743,13 @@ $savedCache = $null
 try {
 if ($Feed -eq 'LocalFeed') {
     $savedCache = Enter-LakonaCandidateCache $packageCache
-    $toolPath = Install-LakonaCandidateTool $manifest $workRoot $feedDir
+    $toolPath = Install-LakonaCandidateTool $manifest $workRoot $feedDir -RunDotNet $candidateRunner
     $toolArgs = @()
-    if ($Engine -ne 'godot') { Initialize-UnityPackageCache $feedDir $packageCache }
+    if ($Engine -ne 'godot') { Initialize-UnityPackageCache $feedDir $packageCache $CommandTimeoutSeconds }
 } else {
     Write-Banner "[$Feed] Building Lakona.Tool"
-    dotnet build (Join-Path $repoRoot "src/Lakona.Tool/Lakona.Tool.csproj") --nologo -v q
-    if ($LASTEXITCODE) { throw "Lakona.Tool build failed." }
+    Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds -RequireSuccess -LogPath (Join-Path $logRoot 'tool-build.log') `
+        -FilePath dotnet -ArgumentList @('build', (Join-Path $repoRoot 'src/Lakona.Tool/Lakona.Tool.csproj'), '--nologo', '-v', 'q')
     if ($Feed -eq 'NuGetOrg') { $env:NUGET_PACKAGES = $packageCache }
     $toolPath = "dotnet"
     $toolArgs = @("run", "--project", (Join-Path $repoRoot "src/Lakona.Tool"), "--no-build", "--")
@@ -828,8 +819,8 @@ foreach ($engineValue in $engines) {
                         Write-Host "  Retry $scaffoldAttempt/$scaffoldMaxAttempts after file-lock delay..." -ForegroundColor DarkYellow
                         Start-Sleep -Seconds 3
                     }
-                    $scaffoldResult = Invoke-LoggedNativeCommand `
-                        -LogPath "$caseLogPrefix.scaffold.log" `
+                    $scaffoldResult = Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds `
+                        -LogPath "$caseLogPrefix.scaffold-$scaffoldAttempt.log" `
                         -FilePath $toolPath `
                         -ArgumentList ($toolArgs + @(
                             "new",
@@ -842,7 +833,7 @@ foreach ($engineValue in $engines) {
                             "--deploy-profile", $(if ($Compose) { "compose" } else { "none" }),
                             "--output", $scaffoldRootRelative))
                 } while ($scaffoldResult.ExitCode -ne 0 -and $scaffoldAttempt -lt $scaffoldMaxAttempts -and
-                    $scaffoldResult.Output -match 'being used by another process|sharing violation|由另一进程使用')
+                    (Select-String -LiteralPath $scaffoldResult.LogPath, $scaffoldResult.ErrorLogPath -Quiet -Pattern 'being used by another process|sharing violation|由另一进程使用'))
 
                 if ($scaffoldResult.ExitCode -ne 0) {
                     $result.Error = "Scaffold failed."
@@ -903,10 +894,10 @@ foreach ($engineValue in $engines) {
                 # ── 3c. Build server ────────────────────────────────────
                 Write-Host "  Building server..." -ForegroundColor Yellow
                 if ($Compose) {
-                    $buildResult = Invoke-LoggedNativeCommand -LogPath "$caseLogPrefix.server-build.log" `
+                    $buildResult = Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds -LogPath "$caseLogPrefix.server-build.log" `
                         -FilePath "docker" -ArgumentList ($composeArgs + @("build"))
                 } else {
-                    $buildResult = Invoke-LoggedNativeCommand `
+                    $buildResult = Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds `
                         -LogPath "$caseLogPrefix.server-build.log" `
                         -FilePath "dotnet" `
                         -ArgumentList @("build", $serverSln, "--nologo", "-v", "q")
@@ -920,10 +911,10 @@ foreach ($engineValue in $engines) {
                 if ($Feed -eq 'LocalFeed' -and $Compose) {
                     $published = Join-Path $projectDir '.e2e-published'
                     [void](New-Item -ItemType Directory -Path $published)
-                    & docker @composeArgs create --no-build server
-                    if ($LASTEXITCODE) { throw 'Could not inspect the built server container.' }
-                    & docker @composeArgs cp 'server:/app/.' $published
-                    if ($LASTEXITCODE) { throw 'Could not read the server container output.' }
+                    Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds -RequireSuccess -LogPath "$caseLogPrefix.compose-create.log" `
+                        -FilePath docker -ArgumentList ($composeArgs + @('create', '--no-build', 'server'))
+                    Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds -RequireSuccess -LogPath "$caseLogPrefix.compose-cp.log" `
+                        -FilePath docker -ArgumentList ($composeArgs + @('cp', 'server:/app/.', $published))
                     Assert-LakonaPublishedServer $manifest $feedDir $published
                 } elseif ($Feed -eq 'LocalFeed') {
                     Assert-LakonaCandidateRestore $manifest (Join-Path $projectDir 'Server') $packageCache 'Lakona.Game.Server'
@@ -962,7 +953,7 @@ foreach ($engineValue in $engines) {
                     -FeedDir $feedDir `
                     -RepoRoot $repoRoot
 
-                $clientBuildResult = Invoke-LoggedNativeCommand `
+                $clientBuildResult = Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds `
                     -LogPath "$caseLogPrefix.e2e-client-build.log" `
                     -FilePath "dotnet" `
                     -ArgumentList @("build", (Join-Path $e2eDir "E2EVerification.csproj"), "--nologo", "-v", "q")
@@ -985,24 +976,24 @@ foreach ($engineValue in $engines) {
 
                 if ($Compose) {
                     $composeStarted = $true
-                    $startResult = Invoke-LoggedNativeCommand -LogPath "$caseLogPrefix.compose-up.log" `
+                    $startResult = Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds -LogPath "$caseLogPrefix.compose-up.log" `
                         -FilePath "docker" -ArgumentList ($composeArgs + @("up", "-d", "--no-build"))
                     if ($startResult.ExitCode -ne 0) { throw "Compose startup failed: $($startResult.Tail)" }
                 } else {
-                    $serverProc = Start-Process -FilePath "dotnet" `
-                    -ArgumentList "run", "--project", "`"$serverProject`"", "--no-build" `
-                    -NoNewWindow `
-                    -PassThru `
-                    -RedirectStandardOutput $serverOut `
-                    -RedirectStandardError $serverErr
+                    $serverProc = Start-LoggedProcess -FilePath dotnet `
+                        -Arguments @('run', '--project', $serverProject, '--no-build') `
+                        -StandardOutputPath $serverOut -StandardErrorPath $serverErr
                 }
 
                 $ready = $false
-                for ($i = 0; $i -lt 30; $i++) {
+                $readyWatch = [Diagnostics.Stopwatch]::StartNew()
+                while ($readyWatch.Elapsed.TotalSeconds -lt 30) {
                     Start-Sleep -Seconds 1
                     if ($Compose) {
-                        & docker @composeArgs logs --no-color server 2>&1 | Set-Content -LiteralPath $serverOut
-                    } elseif ($serverProc.HasExited) {
+                        $remaining = [Math]::Max(1, 30 - [int]$readyWatch.Elapsed.TotalSeconds)
+                        Invoke-LoggedNativeCommand -TimeoutSeconds ([Math]::Min($CommandTimeoutSeconds, $remaining)) `
+                            -RequireSuccess -FilePath docker -LogPath $serverOut -ArgumentList ($composeArgs + @('logs', '--no-color', 'server'))
+                    } elseif (!(Test-ProcessRunning $serverProc)) {
                         break
                     }
 
@@ -1010,7 +1001,7 @@ foreach ($engineValue in $engines) {
                         $serverText = Get-Content -LiteralPath $serverOut -Raw -ErrorAction SilentlyContinue
                         if ($serverText -match "Lakona server started successfully") {
                             $ready = $true
-                            Write-Host "  Server ready (waited $i seconds)." -ForegroundColor Green
+                            Write-Host "  Server ready (waited $([int]$readyWatch.Elapsed.TotalSeconds) seconds)." -ForegroundColor Green
                             break
                         }
                     }
@@ -1025,7 +1016,7 @@ foreach ($engineValue in $engines) {
 
                 # Run E2E client
                 Write-Host "  Running E2E verification..." -ForegroundColor Yellow
-                $clientRunResult = Invoke-LoggedNativeCommand `
+                $clientRunResult = Invoke-LoggedNativeCommand -TimeoutSeconds $CommandTimeoutSeconds `
                     -LogPath "$caseLogPrefix.e2e-client-run.log" `
                     -FilePath "dotnet" `
                     -ArgumentList @("run", "--project", (Join-Path $e2eDir "E2EVerification.csproj"), "--no-build")
@@ -1042,17 +1033,9 @@ foreach ($engineValue in $engines) {
                 $result.Error = $_.Exception.Message
                 $result.ErrorDetail = $_.Exception.ToString()
             } finally {
-                Stop-ProcessTree $serverProc
-                if ($null -ne $composeArgs) {
-                    if ($composeStarted) {
-                        & docker @composeArgs logs --no-color server 2>&1 | Set-Content -LiteralPath $serverOut
-                    }
-                    $cleanup = Invoke-LoggedNativeCommand -LogPath "$caseLogPrefix.compose-down.log" `
-                        -FilePath "docker" -ArgumentList ($composeArgs + @("down", "--rmi", "local", "--volumes"))
-                    if ($cleanup.ExitCode -ne 0) {
-                        $result.Error = "$($result.Error) Compose cleanup failed: $($cleanup.Tail)".Trim()
-                    }
-                }
+                Complete-E2ECase -Result $result -Server $serverProc -ComposeArgs $composeArgs `
+                    -ComposeStarted $composeStarted -LogPrefix $caseLogPrefix -ServerOut $serverOut `
+                    -CommandTimeoutSeconds $CommandTimeoutSeconds
                 $results.Add([pscustomobject]$result)
             }
           }
