@@ -162,13 +162,23 @@ Keep resource libraries in App's deployment dependency closure so their types
 are shared by every Hotfix load context.
 
 Factory registrations are materialized through root DI immediately after Build,
-including earlier descriptors hidden by last-registration semantics. The framework
-then clears their Hotfix factory delegates. DI keeps the stable resources and
-owns disposal; no second provider or resource cache is introduced. Factories must
-return stable objects that retain no Hotfix objects, callbacks, Types or metadata.
-Obvious invalid return types are rejected, but arbitrary third-party object graphs
-are not scanned. A rejected/partially initialized factory owns its partial work;
-previous successful resources are released with root DI if startup fails.
+before their Hotfix delegates are cleared. A single last registration resolves
+directly without touching earlier App services or an explicit `IEnumerable<T>`.
+Earlier factories hidden by later registrations require DI's default collection,
+with only component factories or existing instances for that service. Build rejects
+ambiguous combinations before activating unrelated services. Use distinct service
+types or compose such groups in App `AddServices` instead.
+
+DI owns successfully transferred resources and disposes them even if startup
+later fails. No second provider or resource cache is introduced. Factories must
+supply their own resources for transfer, never borrowed services. Keep partial
+work inside the factory until success and clean it up if the factory throws.
+The framework rejects obvious invalid results including direct Hotfix Types,
+assemblies and members. It disposes rejected resources before reporting the
+validation error, preserving any cleanup failure. The injected provider belongs
+to the host and is never disposed by this check. Returned objects must retain no
+Hotfix objects, callbacks, Types or metadata, including through nested references.
+The framework does not scan arbitrary third-party object graphs.
 
 Registrations belong to root DI. A registered singleton is shared by every
 Hotfix generation and is disposed by root DI after component Stop and generation

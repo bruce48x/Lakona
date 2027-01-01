@@ -109,7 +109,9 @@ public sealed class ComponentServiceRegistrationTests
     [Theory]
     [InlineData("services.AddSingleton<object>(_ => new A());")]
     [InlineData("services.AddSingleton<Func<string>>(_ => () => \"retained Hotfix callback\");")]
-    public void Factory_must_return_a_stable_resource(string body)
+    public void Factory_must_return_a_stable_resource(string body) => AssertInvalidFactory(body);
+
+    private static void AssertInvalidFactory(string body)
     {
         var assembly = Compile("[HotfixComponent] public sealed class A { [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) { " + body + " } }");
         var services = new ServiceCollection();
@@ -117,6 +119,142 @@ public sealed class ComponentServiceRegistrationTests
         using var root = services.BuildServiceProvider();
         var error = Assert.Throws<InvalidOperationException>(() => registration.Initialize(root));
         Assert.Contains("stable resource", error.Message);
+    }
+
+    [Theory]
+    [InlineData("scoped")]
+    [InlineData("transient")]
+    [InlineData("singleton")]
+    [InlineData("collection")]
+    public void Initialization_targets_only_the_component_registration(string existing)
+    {
+        var counter = new RegistrationCounter();
+        var services = new ServiceCollection();
+        services.AddSingleton(counter);
+        var unrelated = 0;
+        RegistrationProbe AppFactory(IServiceProvider provider)
+        {
+            unrelated++;
+            return new RegistrationProbe("app");
+        }
+        switch (existing)
+        {
+            case "scoped": services.AddScoped<RegistrationProbe>(AppFactory); break;
+            case "transient": services.AddTransient<RegistrationProbe>(AppFactory); break;
+            case "singleton": services.AddSingleton<RegistrationProbe>(AppFactory); break;
+            case "collection": services.AddSingleton<IEnumerable<RegistrationProbe>>([]); break;
+        }
+        using var registration = HotfixComponentRegistration.Configure(
+            services, Bind(Compile(Reloadable("component"))), new ConfigurationBuilder().Build());
+        RegistrationProbe resource;
+        using (var root = services.BuildServiceProvider(validateScopes: true))
+        {
+            registration.Initialize(root);
+            Assert.Equal(0, unrelated);
+            Assert.Equal(1, counter.FactoryCalls);
+            resource = root.GetRequiredService<RegistrationProbe>();
+            Assert.Equal("component", resource.Name);
+            if (existing == "collection") Assert.Empty(root.GetServices<RegistrationProbe>());
+        }
+        Assert.Equal(1, resource.Disposals);
+    }
+
+    [Fact]
+    public void Hidden_factories_that_cannot_be_addressed_through_root_DI_fail_during_build()
+    {
+        var assembly = Compile("""
+            [HotfixComponent] public sealed class A
+            {
+                [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config)
+                {
+                    services.AddSingleton(_ => new RegistrationProbe("first"));
+                    services.AddSingleton(_ => new RegistrationProbe("last"));
+                }
+            }
+            """);
+        var services = new ServiceCollection();
+        services.AddSingleton<IEnumerable<RegistrationProbe>>([]);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+        {
+            using var registration = HotfixComponentRegistration.Configure(services, Bind(assembly), new ConfigurationBuilder().Build());
+            using var root = services.BuildServiceProvider();
+            registration.Initialize(root);
+        });
+        Assert.Contains(nameof(RegistrationProbe), error.Message);
+        Assert.Contains("IEnumerable", error.Message);
+    }
+
+    [Fact]
+    public void Rejecting_a_borrowed_provider_does_not_dispose_the_root_or_its_services()
+    {
+        var assembly = Compile("""
+            [HotfixComponent] public sealed class A
+            {
+                [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config)
+                {
+                    services.AddSingleton(_ => new RegistrationProbe("created"));
+                    services.AddSingleton<object>(provider => provider);
+                }
+            }
+            """);
+        var services = new ServiceCollection();
+        using var registration = HotfixComponentRegistration.Configure(services, Bind(assembly), new ConfigurationBuilder().Build());
+        RegistrationProbe resource;
+        using (var root = services.BuildServiceProvider())
+        {
+            resource = root.GetRequiredService<RegistrationProbe>();
+            var error = Assert.Throws<InvalidOperationException>(() => registration.Initialize(root));
+            Assert.Contains("stable resource", error.Message);
+            Assert.Equal(0, resource.Disposals);
+            Assert.Same(resource, root.GetRequiredService<RegistrationProbe>());
+        }
+        Assert.Equal(1, resource.Disposals);
+    }
+
+    [Fact]
+    public void Owned_rejection_keeps_validation_and_cleanup_failures()
+    {
+        var assembly = Compile("""
+            [HotfixComponent] public sealed class A
+            {
+                [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) =>
+                    services.AddSingleton<object>(p => new RejectedProvider(p.GetRequiredService<RegistrationCounter>()));
+            }
+            """);
+        var counter = new RegistrationCounter();
+        var services = new ServiceCollection().AddSingleton(counter);
+        using var registration = HotfixComponentRegistration.Configure(services, Bind(assembly), new ConfigurationBuilder().Build());
+        using var root = services.BuildServiceProvider();
+        var error = Assert.Throws<AggregateException>(() => registration.Initialize(root));
+        Assert.Contains("stable resource", error.InnerExceptions[0].Message);
+        Assert.Equal("rejection cleanup", error.InnerExceptions[1].Message);
+        Assert.Equal(1, counter.FactoryCalls);
+    }
+
+    [Theory]
+    [InlineData("typeof(A)")]
+    [InlineData("typeof(A).Assembly")]
+    [InlineData("typeof(A).Module")]
+    [InlineData("typeof(A).GetConstructors()[0]")]
+    [InlineData("typeof(A).GetMethod(nameof(A.Register))")]
+    public void Root_factories_may_not_return_hotfix_metadata(string result) =>
+        AssertInvalidFactory("services.AddSingleton<object>(_ => " + result + ");");
+
+    [Fact]
+    public void Stable_metadata_remains_supported()
+    {
+        var assembly = Compile("""
+            [HotfixComponent] public sealed class A
+            {
+                [ComponentConfigureServices] public static void Register(IServiceCollection services, IConfiguration config) =>
+                    services.AddSingleton<object>(_ => typeof(string));
+            }
+            """);
+        var services = new ServiceCollection();
+        using var registration = HotfixComponentRegistration.Configure(services, Bind(assembly), new ConfigurationBuilder().Build());
+        using var root = services.BuildServiceProvider();
+        registration.Initialize(root);
+        Assert.Same(typeof(string), root.GetRequiredService<object>());
     }
 
     [Fact]
@@ -267,6 +405,17 @@ public sealed class ComponentServiceRegistrationTests
         var result = candidate.Emit(stream);
         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
         return stream.ToArray();
+    }
+}
+
+public sealed class RejectedProvider(RegistrationCounter counter) : IServiceProvider, IAsyncDisposable
+{
+    public object? GetService(Type serviceType) => null;
+    public async ValueTask DisposeAsync()
+    {
+        await Task.Yield();
+        counter.FactoryCalls++;
+        throw new IOException("rejection cleanup");
     }
 }
 
