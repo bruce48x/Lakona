@@ -31,12 +31,11 @@ pwsh -NoProfile -File .\scripts\rpc\sample.ps1 -Sample Rpc.Unity.Json.Websocket 
 
 The server listens on port `20000` by default. Append `-Port 23456` to run another instance and set the client to the same port. Stop each server with Ctrl+C in the terminal that started it.
 
-The sample server enables connection keepalive by default and also accepts:
+Keepalive defaults to a 15-second interval and a 45-second timeout. Append
+these arguments to the run command to override both values.
 
 ```powershell
---keepalive
---keepalive-interval 00:00:15
---keepalive-timeout 00:00:45
+--keepalive-interval 00:00:05 --keepalive-timeout 00:00:20
 ```
 
 Open `samples/Rpc.Unity.Json.Websocket/Client`, load `Assets/Scenes/ConnectionTest.unity`, and press Play.

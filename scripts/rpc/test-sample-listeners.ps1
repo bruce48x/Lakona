@@ -16,6 +16,10 @@ function Start-SampleTestProcess([string]$Sample, [int]$Port) {
                         '-Configuration', $Configuration, '-Run', '-SkipBuild', '-Port', $Port)) {
         $info.ArgumentList.Add($arg)
     }
+    if ($Sample -ne 'Rpc.Unity.MemoryPack.Kcp') {
+        $info.ArgumentList.Add('--keepalive-interval')
+        $info.ArgumentList.Add('00:00:00.250')
+    }
     $child = [Diagnostics.Process]::Start($info)
     $children.Add($child)
     [pscustomobject]@{
@@ -57,6 +61,34 @@ function Assert-Conflict([string]$Sample, [int]$Port) {
     }
 }
 
+function Assert-ConfiguredPing([int]$Port, [switch]$WebSocket) {
+    # Observe the first frame before the sample's 15-second default interval.
+    $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(6))
+    $frame = [byte[]]::new(5)
+    $client = if ($WebSocket) { [Net.WebSockets.ClientWebSocket]::new() } else { [Net.Sockets.TcpClient]::new() }
+    try {
+        if ($WebSocket) {
+            $client.ConnectAsync([uri]"ws://127.0.0.1:$Port/ws", $deadline.Token).GetAwaiter().GetResult() | Out-Null
+            $offset = 0
+            while ($offset -lt $frame.Length) {
+                $segment = [ArraySegment[byte]]::new($frame, $offset, $frame.Length - $offset)
+                $result = $client.ReceiveAsync($segment, $deadline.Token).GetAwaiter().GetResult()
+                if ($result.MessageType -ne 'Binary') { throw "Expected binary ping on $Port." }
+                $offset += $result.Count
+            }
+        } else {
+            $client.ConnectAsync([Net.IPAddress]::Loopback, $Port, $deadline.Token).AsTask().GetAwaiter().GetResult() | Out-Null
+            $client.GetStream().ReadExactlyAsync([Memory[byte]]::new($frame), $deadline.Token).AsTask().GetAwaiter().GetResult() | Out-Null
+        }
+        # Four-byte length followed by RpcFrameType.KeepAlivePing.
+        if ($frame[4] -ne 4) { throw "Expected an RPC keepalive ping on $Port, got $($frame[4])." }
+        Write-Host "Observed configured keepalive on $Port."
+    } finally {
+        $client.Dispose()
+        $deadline.Dispose()
+    }
+}
+
 try {
     $tcp = Start-TestListener Rpc.Unity.MemoryPack.Tcp tcp
     $ws = Start-TestListener Rpc.Unity.Json.Websocket ws
@@ -68,11 +100,8 @@ try {
     foreach ($child in $children.GetRange(0, 3)) {
         if ($child.HasExited) { throw 'An existing server stopped during another launch.' }
     }
-    foreach ($port in $tcp, $ws) {
-        $client = [Net.Sockets.TcpClient]::new()
-        try { $client.ConnectAsync([Net.IPAddress]::Loopback, $port).WaitAsync($timeout).GetAwaiter().GetResult() | Out-Null }
-        finally { $client.Dispose() }
-    }
+    Assert-ConfiguredPing $tcp
+    Assert-ConfiguredPing $ws -WebSocket
     Write-Host 'All three sample listeners survived duplicate launches.'
 } finally {
     foreach ($child in $children) {
