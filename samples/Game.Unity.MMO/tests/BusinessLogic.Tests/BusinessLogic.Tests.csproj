@@ -6,6 +6,8 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Client/Assets/Scripts/Rpc/MmoNetworkSession.cs" Link="Client/MmoNetworkSession.cs" />
+    <ProjectReference Include="../../../../src/Lakona.Game.Client/Lakona.Game.Client.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.6.0" />
     <PackageReference Include="xunit.v3" Version="3.2.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />

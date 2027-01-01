@@ -17,6 +17,9 @@ namespace Game.Unity.MMO.Client
         private readonly object _snapshotLock = new object();
         private readonly Dictionary<string, EntityView> _views = new Dictionary<string, EntityView>(StringComparer.Ordinal);
         private MmoNetworkSession? _network;
+        private bool _entering;
+        private bool _sending;
+        private string? _connectionStatus;
         private WorldSnapshot? _pendingSnapshot;
         private string _characterName = "Hero";
         private string _characterId = "";
@@ -59,8 +62,10 @@ namespace Game.Unity.MMO.Client
             _lifetime?.Cancel();
             if (_characterNameInput != null) _characterNameInput.onValueChanged.RemoveListener(OnCharacterNameChanged);
             if (_enterWorldButton != null) _enterWorldButton.onClick.RemoveListener(BeginConnect);
-            if (_network is not null) await _network.DisposeAsync();
-            _lifetime?.Dispose();
+            var network = _network;
+            _network = null;
+            try { if (network != null) await network.DisposeAsync(); }
+            finally { _lifetime?.Dispose(); }
         }
 
         private void Update()
@@ -72,12 +77,21 @@ namespace Game.Unity.MMO.Client
                 view.GameObject.transform.rotation = Quaternion.Slerp(view.GameObject.transform.rotation, view.TargetRotation, 14f * Time.deltaTime);
             }
 
+            var network = _network;
+            if (network == null || _entering || _characterId.Length == 0) return;
+            if (!network.IsConnected)
+            {
+                var status = network.RequiresLogin ? "Session ended. Enter the world again." : "Recovering connection...";
+                if (_connectionStatus != status) SetStatus(_connectionStatus = status);
+                return;
+            }
+            _connectionStatus = null;
             var target = FindNearestMonsterInRange();
-            if (_network?.IsConnected != true || Time.unscaledTime < _nextCommandAt) return;
+            if (_sending || Time.unscaledTime < _nextCommandAt) return;
             _nextCommandAt = Time.unscaledTime + WorldProtocol.TickIntervalSeconds;
             var moveX = Input.GetAxisRaw("Horizontal");
             var moveY = Input.GetAxisRaw("Vertical");
-            _ = SendCommandAsync(moveX, moveY, target);
+            _ = SendCommandAsync(network, moveX, moveY, target);
         }
 
         private void LateUpdate()
@@ -96,35 +110,59 @@ namespace Game.Unity.MMO.Client
 
         public void OnWorldSnapshot(WorldSnapshot snapshot)
         {
-            lock (_snapshotLock) _pendingSnapshot = snapshot;
+            lock (_snapshotLock)
+            {
+                if (_pendingSnapshot == null || snapshot.ServerTick >= _pendingSnapshot.ServerTick)
+                    _pendingSnapshot = snapshot;
+            }
         }
 
         private async Task ConnectAsync()
         {
-            if (_network is not null) await _network.DisposeAsync();
-            _network = new MmoNetworkSession();
+            if (_entering || _lifetime == null || _lifetime.IsCancellationRequested) return;
+            var token = _lifetime.Token;
+            _entering = true;
+            if (_enterWorldButton != null) _enterWorldButton.interactable = false;
+            var old = _network;
+            _network = null;
+            _characterId = "";
+            _connectionStatus = null;
             SetStatus("Connecting through one WebSocket...");
             try
             {
-                var reply = await _network.ConnectAndEnterAsync("127.0.0.1", 20100, "/ws", _characterName, this, _lifetime!.Token);
+                if (old != null) await old.DisposeAsync();
+                if (token.IsCancellationRequested) return;
+                lock (_snapshotLock) _pendingSnapshot = null;
+                _sequence = 0;
+                _sending = false;
+                var network = _network = new MmoNetworkSession();
+                var reply = await network.ConnectAndEnterAsync("127.0.0.1", 20100, "/ws", _characterName, this, token);
+                if (token.IsCancellationRequested) return;
                 SetStatus(reply.Message);
                 if (reply.Code == 0)
                 {
                     _characterId = reply.CharacterId;
                     OnWorldSnapshot(reply.Snapshot);
                 }
+                else await network.DisposeAsync();
             }
             catch (Exception exception)
             {
-                SetStatus(exception.GetBaseException().Message);
+                if (!token.IsCancellationRequested) SetStatus(exception.GetBaseException().Message);
+            }
+            finally
+            {
+                _entering = false;
+                if (!token.IsCancellationRequested && _enterWorldButton != null) _enterWorldButton.interactable = true;
             }
         }
 
-        private async Task SendCommandAsync(float moveX, float moveY, string targetId)
+        private async Task SendCommandAsync(MmoNetworkSession network, float moveX, float moveY, string targetId)
         {
+            _sending = true;
             try
             {
-                await _network!.SubmitAsync(new CharacterCommand
+                await network.SubmitAsync(new CharacterCommand
                 {
                     Sequence = ++_sequence,
                     MoveX = moveX,
@@ -132,7 +170,11 @@ namespace Game.Unity.MMO.Client
                     AttackTargetId = targetId
                 });
             }
-            catch (Exception exception) { SetStatus(exception.GetBaseException().Message); }
+            catch (Exception exception)
+            {
+                if (_network == network && network.IsConnected) SetStatus(exception.GetBaseException().Message);
+            }
+            finally { if (_network == network) _sending = false; }
         }
 
         private void ApplyPendingSnapshot()

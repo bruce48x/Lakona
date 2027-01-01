@@ -30,6 +30,11 @@ the old session immediately and the service requests its termination after
 the actor turn. Rebuild the host and Hotfix together for the internal zone
 messages. The public world RPC methods and payloads are unchanged.
 
+The Unity wrapper represents one login attempt. Input requires admission and
+a live, active session. Unity pauses input during recovery, resumes with the
+current controls and allows one command at a time. After rejection or terminal
+session loss, use **Enter World** to start a fresh attempt.
+
 If the enter-world handler throws, the client receives an `EnterWorldReply` with `Code` set to `WorldResultCodes.ServerInternalError` (`1000`). The exception handler is registered in [HotfixStartup.cs](Server/Hotfix/HotfixStartup.cs).
 
 ## Run
