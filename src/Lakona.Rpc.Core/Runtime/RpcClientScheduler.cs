@@ -20,6 +20,9 @@ public sealed class RpcClientScheduler
     private readonly Func<TimeSpan>? _elapsed;
     private readonly DateTimeOffset _origin;
     private readonly LinkedList<Deadline>? _deadlines;
+    // CLR and older Unity/Mono timers accept different maximum due times.
+    // Bound individual sleeps, never the caller's overall deadline.
+    private static readonly TimeSpan MaxSleep = TimeSpan.FromMilliseconds(int.MaxValue);
 
     public static RpcClientScheduler Default { get; } = new();
 
@@ -69,7 +72,8 @@ public sealed class RpcClientScheduler
 
     public Task DelayAsync(TimeSpan delay, CancellationToken token)
     {
-        if (!IsSingleThreaded) return Task.Delay(delay, token);
+        if (!IsSingleThreaded)
+            return delay > MaxSleep ? DelayLongAsync(delay, token) : Task.Delay(RoundUp(delay), token);
         if (token.IsCancellationRequested) return Task.FromCanceled(token);
         if (delay == TimeSpan.Zero) return Task.CompletedTask;
         return DelayOnLoopAsync(delay, token);
@@ -83,12 +87,31 @@ public sealed class RpcClientScheduler
         await completion.Task;
     }
 
+    private static TimeSpan RoundUp(TimeSpan duration)
+    {
+        if (duration <= TimeSpan.Zero) return duration;
+        var remainder = duration.Ticks % TimeSpan.TicksPerMillisecond;
+        return remainder == 0 ? duration : duration.Add(TimeSpan.FromTicks(TimeSpan.TicksPerMillisecond - remainder));
+    }
+
+    private static async Task DelayLongAsync(TimeSpan delay, CancellationToken token)
+    {
+        var clock = Stopwatch.StartNew();
+        var remaining = delay;
+        while (remaining > TimeSpan.Zero)
+        {
+            await Task.Delay(remaining > MaxSleep ? MaxSleep : RoundUp(remaining), token).ConfigureAwait(false);
+            remaining = delay - clock.Elapsed;
+        }
+    }
+
     /// <summary>Arm a fresh, scoped cancellation source. Dispose the registration before the source.</summary>
     public IDisposable? CancelAfter(CancellationTokenSource source, TimeSpan timeout)
     {
         if (timeout == Timeout.InfiniteTimeSpan) return null;
         if (IsSingleThreaded) return Schedule(timeout, source.Cancel);
-        source.CancelAfter(timeout);
+        if (timeout > MaxSleep) return new LongDeadline(source, timeout);
+        source.CancelAfter(RoundUp(timeout));
         return new NativeDeadline(source);
     }
 
@@ -119,6 +142,46 @@ public sealed class RpcClientScheduler
         // A callback may throw after cancelling its own operation. Surface it
         // to the host only when every other due operation has also progressed.
         if (errors is not null) throw new AggregateException("RPC deadline callbacks failed.", errors);
+    }
+
+    // Use a one-shot timer for the long prefix. The final segment is owned
+    // by the source itself, so disposal never races an explicit Cancel call.
+    private sealed class LongDeadline : IDisposable
+    {
+        private readonly CancellationTokenSource _source;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly TimeSpan _timeout;
+        private readonly Timer _timer;
+        private bool _disposed;
+
+        internal LongDeadline(CancellationTokenSource source, TimeSpan timeout)
+        {
+            _source = source;
+            _timeout = timeout;
+            _timer = new Timer(Advance, null, MaxSleep, Timeout.InfiniteTimeSpan);
+        }
+
+        private void Advance(object? state)
+        {
+            lock (_timer)
+            {
+                if (_disposed || _source.IsCancellationRequested) return;
+                var remaining = _timeout - _clock.Elapsed;
+                if (remaining > MaxSleep) _timer.Change(MaxSleep, Timeout.InfiniteTimeSpan);
+                else _source.CancelAfter(remaining <= TimeSpan.Zero ? TimeSpan.Zero : RoundUp(remaining));
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_timer)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _timer.Dispose();
+                _source.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+        }
     }
 
     private sealed class NativeDeadline : IDisposable

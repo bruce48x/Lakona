@@ -91,6 +91,12 @@ namespace Lakona.Game.Client
 
         public void ApplyServerHello(GameServerHello hello)
         {
+            ValidateServerHello(hello, _scheduler.UtcNow);
+            PublishServerHello(hello);
+        }
+
+        internal static void ValidateServerHello(GameServerHello hello, DateTimeOffset now)
+        {
             if (hello == null) throw new ArgumentNullException(nameof(hello));
             if (hello.SelectedProtocolVersion != GameClientHello.CurrentProtocolVersion)
             {
@@ -98,18 +104,26 @@ namespace Lakona.Game.Client
                     $"Unsupported Lakona game handshake protocol version '{hello.SelectedProtocolVersion}'.");
             }
 
-            ReliablePushEnabled = hello.ReliablePush.Enabled;
+            var remaining = DateTimeOffset.MaxValue - now;
             var resume = hello.SessionResume ?? new GameSessionResumeHandshakeSettings();
-            if (resume.Window <= TimeSpan.Zero)
+            if (resume.Window <= TimeSpan.Zero || resume.Window > remaining)
             {
                 throw new ArgumentOutOfRangeException(
                     "SessionResume.Window",
                     resume.Window,
-                    "Lakona game session resume window must be greater than zero.");
+                    "Lakona game session resume window must be positive and fit a UTC deadline.");
             }
 
-            _sessionResumeWindow = resume.Window;
-            ApplyHeartbeatPolicy(hello.Heartbeat ?? new GameHeartbeatHandshakeSettings());
+            ValidateHeartbeatPolicy(hello.Heartbeat ?? new GameHeartbeatHandshakeSettings(), remaining);
+        }
+
+        internal void PublishServerHello(GameServerHello hello)
+        {
+            var heartbeat = hello.Heartbeat ?? new GameHeartbeatHandshakeSettings();
+            ReliablePushEnabled = hello.ReliablePush.Enabled;
+            _sessionResumeWindow = (hello.SessionResume ?? new GameSessionResumeHandshakeSettings()).Window;
+            _heartbeatInterval = heartbeat.Interval;
+            _heartbeatTimeout = heartbeat.Timeout;
         }
 
         public void ApplyRecoveryRejection(GameSessionRecoveryHandshakeResult recovery)
@@ -194,10 +208,14 @@ namespace Lakona.Game.Client
                 ApplyRejection(rejection);
         }
 
-        public async ValueTask CompleteRecoveryAsync(RpcClientRuntime rpcClient, CancellationToken cancellationToken = default)
+        public ValueTask CompleteRecoveryAsync(RpcClientRuntime rpcClient, CancellationToken cancellationToken = default) =>
+            CompleteRecoveryAsync(rpcClient, _heartbeatTimeout, cancellationToken);
+
+        internal async ValueTask CompleteRecoveryAsync(RpcClientRuntime rpcClient, TimeSpan heartbeatTimeout,
+            CancellationToken cancellationToken)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            using var timeout = rpcClient.Scheduler.CancelAfter(deadline, _heartbeatTimeout);
+            using var timeout = rpcClient.Scheduler.CancelAfter(deadline, heartbeatTimeout);
             var request = LakonaInternalCodec.EncodeGameHeartbeatRequest(new GameHeartbeatRequest { SessionId = Snapshot.SessionId });
             using var payload = await rpcClient.CallRawAsync(GameHeartbeatRpcIds.ServiceId,
                 GameHeartbeatRpcIds.HeartbeatMethodId, request, deadline.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
@@ -206,22 +224,22 @@ namespace Lakona.Game.Client
                 throw rejection;
         }
 
-        private void ApplyHeartbeatPolicy(GameHeartbeatHandshakeSettings heartbeat)
+        private static void ValidateHeartbeatPolicy(GameHeartbeatHandshakeSettings heartbeat, TimeSpan remaining)
         {
-            if (heartbeat.Interval <= TimeSpan.Zero)
+            if (heartbeat.Interval <= TimeSpan.Zero || heartbeat.Interval > remaining)
             {
                 throw new ArgumentOutOfRangeException(
                     "Heartbeat.Interval",
                     heartbeat.Interval,
-                    "Lakona game heartbeat interval must be greater than zero.");
+                    "Lakona game heartbeat interval must be positive and fit a UTC deadline.");
             }
 
-            if (heartbeat.Timeout <= TimeSpan.Zero)
+            if (heartbeat.Timeout <= TimeSpan.Zero || heartbeat.Timeout > remaining)
             {
                 throw new ArgumentOutOfRangeException(
                     "Heartbeat.Timeout",
                     heartbeat.Timeout,
-                    "Lakona game heartbeat timeout must be greater than zero.");
+                    "Lakona game heartbeat timeout must be positive and fit a UTC deadline.");
             }
 
             if (heartbeat.Timeout < heartbeat.Interval)
@@ -231,9 +249,6 @@ namespace Lakona.Game.Client
                     heartbeat.Timeout,
                     "Lakona game heartbeat timeout must not be shorter than interval.");
             }
-
-            _heartbeatInterval = heartbeat.Interval;
-            _heartbeatTimeout = heartbeat.Timeout;
         }
 
         public void BindReliablePush(RpcClientRuntime rpcClient) => BindReliablePush(rpcClient, null);
@@ -337,6 +352,15 @@ namespace Lakona.Game.Client
             GameClientHello hello,
             CancellationToken cancellationToken = default)
         {
+            var serverHello = await ExchangeHelloAsync(rpcClient, hello, cancellationToken)
+                .ConfigureAwait(_scheduler.IsSingleThreaded);
+            ApplyServerHello(serverHello);
+            return serverHello;
+        }
+
+        internal async ValueTask<GameServerHello> ExchangeHelloAsync(
+            RpcClientRuntime rpcClient, GameClientHello hello, CancellationToken cancellationToken)
+        {
             if (rpcClient == null) throw new ArgumentNullException(nameof(rpcClient));
             if (hello == null) throw new ArgumentNullException(nameof(hello));
 
@@ -346,9 +370,7 @@ namespace Lakona.Game.Client
                 GameHandshakeRpcIds.HandshakeMethodId,
                 requestPayload,
                 cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
-            var serverHello = LakonaInternalCodec.DecodeGameServerHello(responsePayload.Memory);
-            ApplyServerHello(serverHello);
-            return serverHello;
+            return LakonaInternalCodec.DecodeGameServerHello(responsePayload.Memory);
         }
 
         public void MarkConnecting()

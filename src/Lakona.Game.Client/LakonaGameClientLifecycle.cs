@@ -79,9 +79,9 @@ namespace Lakona.Game.Client
         }
         public IRpcClient Dispatcher => _dispatcher;
         public ClientSessionSnapshot Snapshot => _core.Snapshot;
-        public bool ReliablePushEnabled => _core.ReliablePushEnabled;
+        public bool ReliablePushEnabled { get { lock (_stateGate) return _core.ReliablePushEnabled; } }
         public bool ReliablePushAckRequired => _core.ReliablePushAckRequired;
-        public TimeSpan SessionResumeWindow => _core.SessionResumeWindow;
+        public TimeSpan SessionResumeWindow { get { lock (_stateGate) return _core.SessionResumeWindow; } }
 
         public async ValueTask StartSessionAsync(string sessionId, CancellationToken cancellationToken = default)
         {
@@ -213,7 +213,8 @@ namespace Lakona.Game.Client
                         {
                             await client.StartAsync(token).ConfigureAwait(_scheduler.IsSingleThreaded);
                             failureKind = ClientConnectionFailureKind.HandshakeFailed;
-                            hello = await _core.HandshakeAsync(client, _core.CreateHello(), token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                            hello = await _core.ExchangeHelloAsync(client, _core.CreateHello(), token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                            LakonaGameClientCore.ValidateServerHello(hello, _options.RecoveryScheduler.GetUtcNow());
                             token.ThrowIfCancellationRequested();
                             failureKind = ClientConnectionFailureKind.ConnectFailed;
                         }
@@ -232,7 +233,7 @@ namespace Lakona.Game.Client
                     _core.BindReliablePush(client, error => HandleReceiptFailure(client, IsCandidate, error));
                     BindFrameworkNotifications(client, IsCandidate, token);
                     if (recovering)
-                        await _core.CompleteRecoveryAsync(client, token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                        await _core.CompleteRecoveryAsync(client, hello.Heartbeat.Timeout, token).ConfigureAwait(_scheduler.IsSingleThreaded);
                     await _core.StopHeartbeatAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
 
                     lock (_stateGate)
@@ -245,6 +246,7 @@ namespace Lakona.Game.Client
                         previous = _rpcClient;
                         _rpcClient = client;
                         // Publish the owner before a new heartbeat can report an outcome.
+                        _core.PublishServerHello(hello);
                         _core.StartHeartbeat(client);
                         _dispatcher.SetCurrent(client);
                         if (recovering) _core.MarkRecovered();
@@ -423,9 +425,17 @@ namespace Lakona.Game.Client
                 return;
             }
 
+            var now = _options.RecoveryScheduler.GetUtcNow().ToUniversalTime();
+            if (_core.SessionResumeWindow > DateTimeOffset.MaxValue - now)
+            {
+                var error = new InvalidOperationException("Game session recovery deadline exceeds the UTC range.", ex);
+                _core.MarkConnectionFailed(new ClientConnectionFailure(ClientConnectionFailureKind.Disconnected, error.Message));
+                SetConnectionState(LakonaGameConnectionState.Disconnected);
+                _recoveryTask = _scheduler.RunAsync(() => RetireDisconnectedAsync(previousRecovery, source, error));
+                return;
+            }
             SetConnectionState(LakonaGameConnectionState.Reconnecting);
-            var recovery = new RecoveryOperation(source,
-                _options.RecoveryScheduler.GetUtcNow() + _core.SessionResumeWindow, ex, _lifetime.Token);
+            var recovery = new RecoveryOperation(source, now + _core.SessionResumeWindow, ex, _lifetime.Token);
             _recovery = recovery;
             // Register every admitted generation's failure, even while the preceding
             // recovery is finishing cleanup. The worker joins its predecessor first.

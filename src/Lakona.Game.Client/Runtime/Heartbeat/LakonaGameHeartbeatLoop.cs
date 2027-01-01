@@ -139,10 +139,18 @@ namespace Lakona.Game.Client
 
         private async Task RunAsync(CancellationToken cancellationToken)
         {
-            while (!cancellationToken.IsCancellationRequested)
+            try
             {
-                await _scheduler.DelayAsync(_interval, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
-                await SendOnceAsync(cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    await _scheduler.DelayAsync(_interval, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
+                    await SendOnceAsync(cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            catch (Exception error)
+            {
+                if (!cancellationToken.IsCancellationRequested) _core.CompleteHeartbeat(_rpcClient, null, error);
             }
         }
     }

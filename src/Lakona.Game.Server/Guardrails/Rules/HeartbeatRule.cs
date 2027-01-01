@@ -8,22 +8,32 @@ internal static class HeartbeatRule
     {
         ArgumentNullException.ThrowIfNull(runtime);
 
-        if (runtime.Heartbeat.Interval <= TimeSpan.Zero)
+        var remaining = DateTimeOffset.MaxValue - DateTimeOffset.UtcNow;
+        if (runtime.Heartbeat.Interval <= TimeSpan.Zero || runtime.Heartbeat.Interval > remaining)
         {
             yield return new LakonaGameDiagnostic(
                 "LAKONA10090",
                 LakonaGameDiagnosticSeverity.Error,
-                "Lakona:Heartbeat:Interval must be greater than zero.",
+                "Lakona:Heartbeat:Interval must be greater than zero and fit a UTC deadline.",
                 "Set Lakona:Heartbeat:Interval to a TimeSpan such as 00:00:15.");
         }
 
-        if (runtime.Heartbeat.Timeout <= TimeSpan.Zero)
+        if (runtime.Heartbeat.Timeout <= TimeSpan.Zero || runtime.Heartbeat.Timeout > remaining)
         {
             yield return new LakonaGameDiagnostic(
                 "LAKONA10091",
                 LakonaGameDiagnosticSeverity.Error,
-                "Lakona:Heartbeat:Timeout must be greater than zero.",
+                "Lakona:Heartbeat:Timeout must be greater than zero and fit a UTC deadline.",
                 "Set Lakona:Heartbeat:Timeout to a TimeSpan such as 00:00:45.");
+        }
+
+        if (runtime.Sessions.ResumeWindow <= TimeSpan.Zero || runtime.Sessions.ResumeWindow > remaining)
+        {
+            yield return new LakonaGameDiagnostic(
+                "LAKONA10093",
+                LakonaGameDiagnosticSeverity.Error,
+                "Lakona:Sessions:ResumeWindowSeconds must be greater than zero and fit a UTC deadline.",
+                "Set Lakona:Sessions:ResumeWindowSeconds to a positive duration such as 60.");
         }
 
         if (runtime.Heartbeat.Interval > TimeSpan.Zero

@@ -790,7 +790,12 @@ failure. Explicit disposal alone never publishes a recovery failure.
 Publishing the recovered connection ends its deadline immediately, even while
 the old connection is still being cleaned up. A late reply or session notice
 cannot publish an expired candidate or revive its session. Disposal cancels
-recovery without reporting a timeout. Deadline waits and retries use the same
+recovery without reporting a timeout. The C# generated client's
+`SessionResumeWindow` stays at the last published value while a replacement
+is pending. The replacement uses its own heartbeat timeout for confirmation.
+Rejection or expiration leaves the previous window intact. Only publication
+selects the new window for the next disconnect.
+Deadline waits and retries use the same
 injected recovery scheduler; the default scheduler uses the system UTC clock.
 
 Retry scheduling uses bounded exponential backoff with jitter through an

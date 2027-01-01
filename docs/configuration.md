@@ -245,6 +245,11 @@ The complete contract is documented in
 `Lakona:Heartbeat:Interval` (default `00:00:15`) and
 `Lakona:Heartbeat:Timeout` (default `00:00:45`) define the Game client heartbeat
 policy. Both must be positive, and Timeout must not be shorter than Interval.
+Both settings and the positive session resume window must fit a UTC deadline.
+Long durations are supported beyond a single platform timer interval. C#
+clients split long native waits against one total budget and round fractional
+milliseconds up when scheduling native timers. Replace unbounded sentinel
+values such as `TimeSpan.MaxValue` with finite durations before upgrading.
 The server sends the policy in each handshake, including reconnects; Game
 clients have no separate RPC KeepAlive configuration. The interval is the delay
 before the next heartbeat, and the timeout bounds the heartbeat call, including

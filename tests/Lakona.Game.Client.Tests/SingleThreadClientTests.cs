@@ -253,6 +253,31 @@ public sealed class SingleThreadClientTests
     }
 
     [Fact]
+    public async Task A_long_player_pause_preserves_the_full_heartbeat_interval()
+    {
+        using var loop = new PlayerLoop();
+        var duration = TimeSpan.FromDays(60);
+        var peer = new GameClientTestTransport
+        {
+            Scheduler = loop.Scheduler, HeartbeatInterval = duration, HeartbeatTimeout = duration, ResumeWindow = duration
+        };
+        var game = new LakonaGameClientLifecycle(new LakonaGameClientOptions(peer, new IntegerSerializer()));
+        var connecting = game.ConnectAsync(TestContext.Current.CancellationToken);
+        loop.Drain();
+        Assert.True(connecting.IsCompleted);
+        await connecting;
+        Assert.Equal(duration, game.SessionResumeWindow);
+        loop.Advance((int)duration.TotalSeconds - 1);
+        Assert.False(peer.HeartbeatEntered.Task.IsCompleted);
+        loop.Advance(1);
+        Assert.True(peer.HeartbeatEntered.Task.IsCompleted);
+        var cleanup = game.DisposeAsync();
+        loop.Drain();
+        Assert.True(cleanup.IsCompleted);
+        await cleanup;
+    }
+
+    [Fact]
     public async Task Disposal_during_hello_joins_the_attempt_and_disarms_its_deadline()
     {
         using var loop = new PlayerLoop();

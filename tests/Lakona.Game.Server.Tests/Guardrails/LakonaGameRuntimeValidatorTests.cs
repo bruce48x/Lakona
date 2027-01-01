@@ -320,6 +320,26 @@ public sealed class LakonaGameRuntimeValidatorTests
     }
 
     [Fact]
+    public void RuntimeValidator_requires_UTC_deadlines_but_supports_long_windows()
+    {
+        var invalid = Validate(new LakonaGameRuntimeOptions
+        {
+            Heartbeat = TestHeartbeat(interval: TimeSpan.MaxValue, timeout: TimeSpan.MaxValue),
+            Sessions = new LakonaSessionHostingOptions { ResumeWindow = TimeSpan.MaxValue }
+        });
+        Assert.Contains(invalid.Diagnostics, d => d.Code == "LAKONA10090");
+        Assert.Contains(invalid.Diagnostics, d => d.Code == "LAKONA10091");
+        Assert.Contains(invalid.Diagnostics, d => d.Code == "LAKONA10093");
+        var duration = TimeSpan.FromDays(60);
+        var valid = Validate(new LakonaGameRuntimeOptions
+        {
+            Heartbeat = TestHeartbeat(interval: duration, timeout: duration),
+            Sessions = new LakonaSessionHostingOptions { ResumeWindow = duration }
+        });
+        Assert.DoesNotContain(valid.Diagnostics, d => d.Code.StartsWith("LAKONA1009", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void RuntimeValidator_Fails_WhenHeartbeatIntervalIsNotPositive()
     {
         var runtime = new LakonaGameRuntimeOptions

@@ -165,7 +165,8 @@ Lakona Hub. Keep configuration changes aligned with the package upgrade.
 - `LAKONA10020-LAKONA10039`: endpoint transport and RPC service configuration
 - `LAKONA10040-LAKONA10069`: cluster endpoint, membership, node discovery, and route directory
 - `LAKONA10070-LAKONA10089`: hotfix source and reload readiness
-- `LAKONA10090-LAKONA10099`: heartbeat policy
+- `LAKONA10090-LAKONA10099`: heartbeat timing and session resume policy.
+  `LAKONA10093` rejects a nonpositive or unrepresentable resume deadline.
 - `LAKONA10101-LAKONA10109`: node role configuration
 - `LAKONA10130-LAKONA10149`: management admin exposure
 - `LAKONA10150-LAKONA10159`: component and server lifecycle readiness
