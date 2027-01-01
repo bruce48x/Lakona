@@ -67,7 +67,7 @@ else {
     if ($Framework -in @("all", "lakona")) {
         $requiredOutputs += @(
             (Join-Path $benchmarkRoot "adapters/lakona/FrameworkBenchmark.Lakona.Server/bin/Release/net10.0/FrameworkBenchmark.Lakona.Server.dll"),
-            (Join-Path $benchmarkRoot "adapters/lakona/FrameworkBenchmark.Lakona.Server/bin/Release/net10.0/hotfix/versions/benchmark/Server.Hotfix.dll"),
+            (Join-Path $benchmarkRoot "adapters/lakona/FrameworkBenchmark.Lakona.Server/bin/Release/net10.0/hotfix/current.txt"),
             (Join-Path $benchmarkRoot "adapters/lakona/FrameworkBenchmark.Lakona.Driver/bin/Release/net10.0/FrameworkBenchmark.Lakona.Driver.dll")
         )
     }

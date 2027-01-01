@@ -10,19 +10,18 @@
   </PropertyGroup>
   <ItemGroup>
     <CompilerVisibleProperty Include="LakonaProjectRole" />
-    <ProjectReference Include="../FrameworkBenchmark.Lakona.Server/FrameworkBenchmark.Lakona.Server.csproj" />
+    <BenchmarkServer Include="../FrameworkBenchmark.Lakona.Server/FrameworkBenchmark.Lakona.Server.csproj" />
+    <ProjectReference Include="@(BenchmarkServer)" />
     <ProjectReference Include="../../../../../src/Lakona.Game.Server.Hotfix.Generators/Lakona.Game.Server.Hotfix.Generators.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" PrivateAssets="all" />
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
       <_Parameter1>LakonaBuildTag</_Parameter1>
       <_Parameter2>$(LakonaBuildTag)</_Parameter2>
     </AssemblyAttribute>
   </ItemGroup>
-  <Target Name="CopyBenchmarkHotfix" AfterTargets="Build">
-    <PropertyGroup>
-      <BenchmarkHotfixRoot>$(MSBuildProjectDirectory)/../FrameworkBenchmark.Lakona.Server/bin/$(Configuration)/$(TargetFramework)/hotfix/</BenchmarkHotfixRoot>
-      <BenchmarkHotfixOutput>$(BenchmarkHotfixRoot)versions/benchmark/</BenchmarkHotfixOutput>
-    </PropertyGroup>
-    <Copy SourceFiles="$(TargetPath);$(ProjectDepsFilePath)" DestinationFolder="$(BenchmarkHotfixOutput)" />
-    <WriteLinesToFile File="$(BenchmarkHotfixRoot)current.txt" Lines="benchmark" Overwrite="true" />
+  <Target Name="PrepareBenchmarkHotfix" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="@(BenchmarkServer)" Targets="GetTargetPath">
+      <Output TaskParameter="TargetOutputs" ItemName="BenchmarkServerOutputs" />
+    </MSBuild>
+    <Exec Command="dotnet &quot;@(BenchmarkServerOutputs)&quot; --prepare-hotfix &quot;$(TargetPath)&quot; &quot;$(ProjectDepsFilePath)&quot; &quot;$(TargetFramework)&quot; &quot;$(LakonaBuildTag)&quot;" />
   </Target>
 </Project>

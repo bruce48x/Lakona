@@ -4,8 +4,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <LakonaProjectRole>Shared</LakonaProjectRole>
   </PropertyGroup>
   <ItemGroup>
+    <CompilerVisibleProperty Include="LakonaProjectRole" />
+    <ProjectReference Include="../../../../../src/Lakona.Rpc.Analyzers/Lakona.Rpc.Analyzers.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" PrivateAssets="all" />
     <ProjectReference Include="..\..\..\..\..\src\Lakona.Rpc.Core\Lakona.Rpc.Core.csproj" />
     <PackageReference Include="MemoryPack" Version="1.21.4" />
     <PackageReference Include="MemoryPack.Generator" Version="1.21.4" PrivateAssets="all" />

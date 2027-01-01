@@ -21,8 +21,22 @@ if (-not $Restore) {
 }
 
 & dotnet @arguments
-if ($LASTEXITCODE -ne 0 -or -not $RealAdapters) {
+if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
+}
+
+if (-not $RealAdapters) {
+    # Compile the generated server calls and verify the version directory even
+    # on machines without a Docker engine or Node.js.
+    $adapter = Join-Path $repositoryRoot "benchmarks/framework/adapters/lakona"
+    foreach ($role in 'Hotfix', 'Driver') {
+        $project = Join-Path $adapter "FrameworkBenchmark.Lakona.$role/FrameworkBenchmark.Lakona.$role.csproj"
+        $build = @('build', $project, '-c', 'Release')
+        if (-not $Restore) { $build += '--no-restore' }
+        & dotnet @build
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    exit 0
 }
 
 & pwsh -NoProfile -File (Join-Path $repositoryRoot "benchmarks/framework/run.ps1") `

@@ -8,6 +8,12 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
+if (args is ["--prepare-hotfix", var assembly, var deps, var framework, var buildTag])
+{
+    await BenchmarkHotfix.PrepareAsync(assembly, deps, framework, buildTag);
+    return 0;
+}
+
 var role = ReadOption(args, "--role");
 if (role is not ("frontdoor" or "worker-1" or "worker-2"))
     throw new ArgumentException("Expected frontdoor, worker-1, or worker-2.");
@@ -35,12 +41,12 @@ var settings = new Dictionary<string, string?>
     ["Lakona:Endpoints:0:Serializer"] = "memorypack",
     ["Lakona:Endpoints:0:Host"] = "127.0.0.1",
     ["Lakona:Endpoints:0:Port"] = endpointPort.ToString(),
-    ["Lakona:Endpoints:0:Path"] = "/ws",
     ["Lakona:Endpoints:0:ReliablePush"] = "false",
     ["Lakona:Endpoints:0:RpcServices:0"] = frontdoor ? "echo" : "worker",
     ["Benchmark:ClientPort"] = clientPort.ToString(),
     ["Benchmark:Worker1Port"] = worker1Port.ToString()
 };
+if (frontdoor) settings["Lakona:Endpoints:0:Path"] = "/ws";
 // Stdout belongs exclusively to the coordinator lifecycle protocol.
 Console.SetOut(Console.Error);
 return await LakonaGameServer.RunAsync([], server => server

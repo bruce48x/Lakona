@@ -56,7 +56,10 @@ the actionable failure details.
 
 ## Validation
 
-Run the neutral harness tests with:
+Run the neutral harness tests and compile the native Lakona adapter with
+the .NET 10 SDK and PowerShell 7. The build verifies the generated service
+calls and prepares a checksum-verified Hotfix version without starting Docker.
+Use `-Restore` on a clean checkout.
 
 ```powershell
 pwsh -NoProfile -File scripts/framework-benchmark/check-framework-benchmark.ps1
