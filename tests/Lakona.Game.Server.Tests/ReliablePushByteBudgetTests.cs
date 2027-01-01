@@ -11,6 +11,23 @@ public sealed class ReliablePushByteBudgetTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Rejected_first_publication_keeps_the_stream_for_a_waiting_valid_publisher()
+    {
+        var history = new ReliablePushReplayBuffer(new ReliablePushOptions());
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rejected = history.TryPublishAsync(A, "event", 1, () => new(decision.Task),
+            _ => throw new InvalidOperationException("A rejected item cannot be delivered."), Token).AsTask();
+        var valid = history.TryPublishAsync(A, "event", 2, static () => new(true), _ => default, Token).AsTask();
+        Assert.False(valid.IsCompleted);
+        decision.SetResult(false);
+        Assert.Null(await rejected.WaitAsync(TimeSpan.FromSeconds(5), Token));
+        Assert.Equal(1L, await valid.WaitAsync(TimeSpan.FromSeconds(5), Token));
+        Assert.True(history.CanReplayFrom(A, 1));
+        await history.RemoveAsync(A, Token);
+        Assert.Equal(0, history.StreamCount);
+    }
+
+    [Fact]
     public async Task Live_delivery_is_independent_of_history_and_only_a_complete_suffix_can_replay()
     {
         var history = new ReliablePushReplayBuffer(new ReliablePushOptions());
@@ -18,7 +35,7 @@ public sealed class ReliablePushByteBudgetTests
         ValueTask Send(ReliablePushRecord record) { delivered.Add(record.Sequence); return default; }
 
         for (var i = 1; i <= 1801; i++)
-            Assert.Equal(i, await history.PublishAsync(A, "change", i, Send, Token));
+            Assert.Equal(i, await history.TryPublishAsync(A, "change", i, static () => new(true), Send, Token));
         Assert.Equal(Enumerable.Range(1, 1801).Select(i => (long)i), delivered);
 
         delivered.Clear();
@@ -31,7 +48,7 @@ public sealed class ReliablePushByteBudgetTests
         Assert.Empty(delivered);
         Assert.True(await history.TryReplayAsync(A, 1545, Send, cancellationToken: Token));
         Assert.Equal(Enumerable.Range(1546, 256).Select(i => (long)i), delivered);
-        Assert.Equal(1802, await history.PublishAsync(A, "next", 1802, Send, Token));
+        Assert.Equal(1802, await history.TryPublishAsync(A, "next", 1802, static () => new(true), Send, Token));
     }
 
     [Fact]
@@ -40,8 +57,8 @@ public sealed class ReliablePushByteBudgetTests
         var history = new ReliablePushReplayBuffer(new ReliablePushOptions
             { MaxPendingBytesPerSession = 512, MaxPendingBytesPerProcess = 768 });
         var delivered = new List<long>();
-        ValueTask<long> Publish(GameSessionKey key, int bytes = 128) =>
-            history.PublishAsync(key, "data", new byte[bytes], r => { delivered.Add(r.Sequence); return default; },
+        ValueTask<long?> Publish(GameSessionKey key, int bytes = 128) =>
+            history.TryPublishAsync(key, "data", new byte[bytes], static () => new(true), r => { delivered.Add(r.Sequence); return default; },
                 Token, retainedBytes: bytes);
 
         await Publish(A);
@@ -72,12 +89,12 @@ public sealed class ReliablePushByteBudgetTests
     public async Task Process_eviction_preserves_pinned_bytes_until_the_send_finishes()
     {
         var history = new ReliablePushReplayBuffer(new ReliablePushOptions { MaxPendingBytesPerProcess = 768 });
-        ValueTask<long> Publish(GameSessionKey key, int retainedBytes) =>
-            history.PublishAsync(key, "event", 1, _ => default, Token, retainedBytes);
+        ValueTask<long?> Publish(GameSessionKey key, int retainedBytes) =>
+            history.TryPublishAsync(key, "event", 1, static () => new(true), _ => default, Token, retainedBytes);
 
         // A owns the oldest 256 bytes. The B stream needs 512 new bytes and
         // must evict both old records because evicting A cannot release its pin.
-        await history.PublishAsync(A, "event", 1, async _ =>
+        await history.TryPublishAsync(A, "event", 1, static () => new(true), async _ =>
         {
             await Publish(B, 128);
             await Publish(B, 384);
@@ -98,8 +115,8 @@ public sealed class ReliablePushByteBudgetTests
             { MaxPendingBytesPerSession = 512, MaxPendingBytesPerProcess = 512 });
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ValueTask<long> Publish(GameSessionKey key, CancellationToken ct) =>
-            history.PublishAsync(key, "event", 1, _ => default, ct, 128);
+        ValueTask<long?> Publish(GameSessionKey key, CancellationToken ct) =>
+            history.TryPublishAsync(key, "event", 1, static () => new(true), _ => default, ct, 128);
         await Publish(A, Token);
         await Publish(A, Token);
         var delivered = new List<long>();

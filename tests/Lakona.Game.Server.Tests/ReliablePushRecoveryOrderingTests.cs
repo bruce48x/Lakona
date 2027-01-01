@@ -11,7 +11,7 @@ using Xunit;
 
 namespace Lakona.Game.Server.Tests;
 
-public sealed class ReliablePushRecoveryOrderingTests
+public sealed partial class ReliablePushRecoveryOrderingTests
 {
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(5);
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -266,11 +266,11 @@ public sealed class ReliablePushRecoveryOrderingTests
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Continue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async ValueTask<long> PublishAsync(GameSessionKey ownerKey, string kind, object payload,
+        public async ValueTask<long?> TryPublishAsync(GameSessionKey ownerKey, string kind, object payload, Func<ValueTask<bool>> canPublish,
             Func<ReliablePushRecord, ValueTask> deliver, CancellationToken cancellationToken = default, long retainedBytes = 0)
         {
             if (PauseReplay == false) await PauseAsync(cancellationToken);
-            return await _inner.PublishAsync(ownerKey, kind, payload, deliver, cancellationToken, retainedBytes);
+            return await _inner.TryPublishAsync(ownerKey, kind, payload, canPublish, deliver, cancellationToken, retainedBytes);
         }
 
         public async ValueTask<bool> TryReplayAsync(GameSessionKey ownerKey, long cursor, Func<ReliablePushRecord, ValueTask> deliver,

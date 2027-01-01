@@ -4,7 +4,7 @@ namespace Lakona.Game.Server.ReliablePush;
 
 internal interface IReliablePushReplayBuffer
 {
-    ValueTask<long> PublishAsync(GameSessionKey session, string kind, object payload,
+    ValueTask<long?> TryPublishAsync(GameSessionKey session, string kind, object payload, Func<ValueTask<bool>> canPublish,
         Func<ReliablePushRecord, ValueTask> deliver, CancellationToken cancellationToken = default,
         long retainedBytes = 0);
 
@@ -40,24 +40,29 @@ internal sealed class ReliablePushReplayBuffer : IReliablePushReplayBuffer
             throw new ArgumentOutOfRangeException(nameof(options), "Reliable push retention limits must be positive.");
     }
 
-    public async ValueTask<long> PublishAsync(GameSessionKey session, string kind, object payload,
+    public async ValueTask<long?> TryPublishAsync(GameSessionKey session, string kind, object payload, Func<ValueTask<bool>> canPublish,
         Func<ReliablePushRecord, ValueTask> deliver, CancellationToken cancellationToken = default,
         long retainedBytes = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(canPublish);
         ArgumentNullException.ThrowIfNull(deliver);
         ArgumentOutOfRangeException.ThrowIfNegative(retainedBytes);
         var size = checked(128 + retainedBytes);
         cancellationToken.ThrowIfCancellationRequested();
-        var stream = GetOrCreate(session);
+        using var reference = ReferenceStream(session);
+        var stream = reference.Stream;
         await stream.Serial.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Removal also takes Serial. The registry decides eligibility *inside*
+            // this turn, after encoding and any earlier delivery or replay. A stale
+            // publication must not allocate a sequence or change any history.
+            if (stream.Removed || !await canPublish().ConfigureAwait(false)) return null;
             ReliablePushRecord record;
             lock (_gate)
             {
-                stream.EnsureActive();
                 cancellationToken.ThrowIfCancellationRequested();
                 record = new ReliablePushRecord(session, checked(++stream.Last), kind, payload, size);
                 Append(stream, record);
@@ -84,7 +89,8 @@ internal sealed class ReliablePushReplayBuffer : IReliablePushReplayBuffer
         ArgumentNullException.ThrowIfNull(deliver);
         cancellationToken.ThrowIfCancellationRequested();
         // Even empty recovery must serialize opening the gate with the first live publication.
-        var stream = GetOrCreate(session);
+        using var reference = ReferenceStream(session);
+        var stream = reference.Stream;
         await stream.Serial.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -142,13 +148,33 @@ internal sealed class ReliablePushReplayBuffer : IReliablePushReplayBuffer
         finally { stream.Serial.Release(); }
     }
 
-    private StreamState GetOrCreate(GameSessionKey session)
+    internal int StreamCount { get { lock (_gate) return _streams.Count; } }
+
+    private StreamReference ReferenceStream(GameSessionKey session)
     {
         lock (_gate)
         {
             if (!_streams.TryGetValue(session, out var stream))
                 _streams.Add(session, stream = new StreamState());
-            return stream;
+            stream.References++;
+            return new StreamReference(this, session, stream);
+        }
+    }
+
+    private readonly struct StreamReference(ReliablePushReplayBuffer owner, GameSessionKey key, StreamState stream) : IDisposable
+    {
+        public StreamState Stream => stream;
+
+        public void Dispose()
+        {
+            // Count waiters too. An empty lane coordinates concurrent first delivery
+            // and replay, but a rejected/canceled operation must not leave it behind.
+            lock (owner._gate)
+            {
+                if (--stream.References != 0 || stream.Removed || stream.Last != 0) return;
+                stream.Removed = true;
+                owner._streams.Remove(key);
+            }
         }
     }
 
@@ -204,6 +230,7 @@ internal sealed class ReliablePushReplayBuffer : IReliablePushReplayBuffer
     {
         public readonly SemaphoreSlim Serial = new(1, 1);
         public readonly Queue<LinkedListNode<ReliablePushRecord>> History = new();
+        public int References;
         public long Last;
         public long Bytes;
         public bool Removed;

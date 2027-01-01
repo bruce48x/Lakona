@@ -1025,7 +1025,15 @@ The public keys and defaults belong to
 
 ### Live delivery and replay history
 
-The gateway serializes publication and replay for each Game Session.
+The gateway serializes publication, replay and history removal for each Game
+Session. After encoding and waiting for earlier deliveries, the gateway
+checks the committed serializer profile with the session registry before
+allocating a sequence. Custom registries must return the profile only while
+the session is live or resumable. This check authorizes the publication.
+Termination and expiry reject late writes without advancing the sequence or
+evicting another session's records. A disconnect inside the resume window
+still allows retention. Removal waits for deliveries that already committed.
+
 Sequences start at 1. The retention limits bound the most recent contiguous
 suffix. An old record can leave history without interrupting live sends,
 failing the publishing RPC or invalidating the active session. Even a record

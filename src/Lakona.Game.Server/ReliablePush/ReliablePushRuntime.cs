@@ -42,7 +42,7 @@ internal sealed class ReliablePushRuntime : IReliablePushRuntime
             return await _localDispatcher.DispatchAsync(command, cancellationToken).ConfigureAwait(false);
         }
 
-        if (!await _localDispatcher.MatchesSessionProfileAsync(session, command, cancellationToken).ConfigureAwait(false))
+        if (string.IsNullOrEmpty(command.SerializerProfile) || command.Payload is null)
             return ClientNotificationStatus.Failed;
 
         return await PublishReliableAsync(session, command, cancellationToken).ConfigureAwait(false);
@@ -54,7 +54,12 @@ internal sealed class ReliablePushRuntime : IReliablePushRuntime
         CancellationToken cancellationToken)
     {
         var immediateStatus = ClientNotificationStatus.RouteNotFound;
-        await _history.PublishAsync(session, CreateRecordKind(command), command, async record =>
+        var sequence = await _history.TryPublishAsync(session, CreateRecordKind(command), command,
+            () => _localDispatcher.MatchesSessionProfileAsync(session, command, cancellationToken),
+            DeliverAsync, cancellationToken, ClientNotificationSize.RetainedBytes(command)).ConfigureAwait(false);
+        return sequence.HasValue ? immediateStatus : ClientNotificationStatus.Failed;
+
+        async ValueTask DeliverAsync(ReliablePushRecord record)
         {
             // Capture the destination first. A rebind cannot redirect a live write onto
             // a replacement that is still waiting for the recovery heartbeat.
@@ -80,9 +85,7 @@ internal sealed class ReliablePushRuntime : IReliablePushRuntime
                 if (immediateStatus != ClientNotificationStatus.Accepted)
                     _connections?.TryClose(connectionId);
             }
-        }, cancellationToken, ClientNotificationSize.RetainedBytes(command)).ConfigureAwait(false);
-
-        return immediateStatus;
+        }
     }
 
     public async ValueTask<ClientNotificationStatus> PublishGeneratedAsync<TCallback, TPayload>(

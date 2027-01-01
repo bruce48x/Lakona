@@ -1182,7 +1182,7 @@ public sealed class LakonaGameServerTests
         provider.GetRequiredService<GameFrameworkConnectionRegistry>().Set("connection-a", notifications);
         var history = provider.GetRequiredService<IReliablePushReplayBuffer>();
         var payload = new byte[700];
-        var publishing = history.PublishAsync(session, "blocked", payload,
+        var publishing = history.TryPublishAsync(session, "blocked", payload, static () => new(true),
             _ => notifications.SendRawAsync(1, 1, payload, cancellationToken: sendCancellation.Token),
             ct, retainedBytes: payload.Length).AsTask();
         Task? terminating = null;
@@ -1201,7 +1201,7 @@ public sealed class LakonaGameServerTests
             Assert.False(terminating.IsCompleted);
             // A blocked send still owns its bytes. Other sessions can send without retaining.
             var overflow = new GameSessionKey("player-b", "overflow");
-            await history.PublishAsync(overflow, "blocked", new byte[200], _ => default, ct, retainedBytes: 200);
+            await history.TryPublishAsync(overflow, "blocked", new byte[200], static () => new(true), _ => default, ct, retainedBytes: 200);
             Assert.False(history.CanReplayFrom(overflow, 0));
         }
         finally
@@ -1218,7 +1218,7 @@ public sealed class LakonaGameServerTests
         await history.TryReplayAsync(session, 0, record => { replayed.Add(record); return default; },
             cancellationToken: ct);
         Assert.Empty(replayed);
-        await history.PublishAsync(new GameSessionKey("player-c", "next-session"), "fits", payload, _ => default, ct, retainedBytes: payload.Length);
+        await history.TryPublishAsync(new GameSessionKey("player-c", "next-session"), "fits", payload, static () => new(true), _ => default, ct, retainedBytes: payload.Length);
     }
 
     [Fact]
