@@ -76,6 +76,39 @@ public sealed class TransactionalOutputWriterTests
 
     public static bool IsWindows => OperatingSystem.IsWindows();
 
+    [Fact(Skip = "Windows directory rename sharing modes.", SkipUnless = nameof(IsWindows))]
+    public async Task CancellationDuringRenameRestoresOriginalEmptyDirectory()
+    {
+        var parent = CreateTempRoot();
+        var target = Directory.CreateDirectory(Path.Combine(parent, "Sample"));
+        var created = DateTime.UtcNow.Date.AddDays(-2);
+        target.CreationTimeUtc = created;
+        FileStream? heldFile = null;
+        using var stop = new CancellationTokenSource();
+        try
+        {
+            var files = new FilesWrittenDuringStaging(() =>
+            {
+                var staging = Assert.Single(Directory.GetDirectories(parent, ".Sample.tmp-*"));
+                heldFile = File.Open(Path.Combine(staging, "held.txt"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            });
+            var publish = new TransactionalOutputWriter().WriteAsync(
+                new GenerationPlan(target.FullName, files, [], []), stop.Token);
+            Assert.False(publish.IsCompleted);
+            heldFile!.Dispose();
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publish);
+            Assert.Equal(created, Directory.GetCreationTimeUtc(target.FullName));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(target.FullName));
+            Assert.Single(Directory.GetDirectories(parent));
+        }
+        finally
+        {
+            heldFile?.Dispose();
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
     [Theory(Skip = "Windows directory renames honor open file sharing modes.", SkipUnless = nameof(IsWindows))]
     [InlineData(true, false)]
     [InlineData(false, false)]

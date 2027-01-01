@@ -12,7 +12,7 @@ internal sealed class TransactionalOutputWriter
     public Task WriteAsync(GenerationPlan plan, CancellationToken cancellationToken) =>
         WriteAsync(plan, restoredUnityPackagesPath: null, cancellationToken);
 
-    public async Task WriteAsync(GenerationPlan plan, string? restoredUnityPackagesPath, CancellationToken cancellationToken,
+    public async Task<string?> WriteAsync(GenerationPlan plan, string? restoredUnityPackagesPath, CancellationToken cancellationToken,
         Func<string, CancellationToken, Task>? beforePublish = null)
     {
         var targetRoot = Path.GetFullPath(plan.RootPath);
@@ -67,13 +67,8 @@ internal sealed class TransactionalOutputWriter
 
             try
             {
-                // Only the empty directory accepted at startup may be removed.
-                // A concurrent write makes the non-recursive delete fail safely.
-                cancellationToken.ThrowIfCancellationRequested();
-                if (targetExisted)
-                    Directory.Delete(targetRoot, recursive: false);
-
-                await StagedDirectory.MoveAsync(stagingRootFullPath, targetRoot, cancellationToken).ConfigureAwait(false);
+                return await PublishAsync(stagingRootFullPath, targetRoot, targetExisted, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (IOException error)
             {
@@ -98,6 +93,51 @@ internal sealed class TransactionalOutputWriter
 
             throw;
         }
+    }
+
+    private static async Task<string?> PublishAsync(string stage, string target, bool targetExisted, CancellationToken token)
+    {
+        if (!targetExisted)
+        {
+            await StagedDirectory.MoveAsync(stage, target, token).ConfigureAwait(false);
+            return null;
+        }
+
+        // Renaming the original preserves its identity and permissions on rollback.
+        token.ThrowIfCancellationRequested();
+        if ((File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0 ||
+            Directory.EnumerateFileSystemEntries(target).Any())
+            throw new IOException("The target must still be an empty directory and cannot be a link.");
+        var original = stage + ".original";
+        await StagedDirectory.MoveAsync(target, original, token).ConfigureAwait(false);
+        try
+        {
+            if (Directory.EnumerateFileSystemEntries(original).Any())
+                throw new IOException("The original directory changed during publication.");
+            await StagedDirectory.MoveAsync(stage, target, token).ConfigureAwait(false);
+        }
+        catch (Exception publication)
+        {
+            try
+            {
+                await StagedDirectory.MoveAsync(original, target, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception rollback)
+            {
+                throw new LakonaProjectCreationException(
+                    $"Could not publish to '{target}' or restore the original directory. Recover it from '{original}'.",
+                    new AggregateException(publication, rollback));
+            }
+            throw;
+        }
+
+        // After publication never recursively clean a user-owned directory.
+        try { Directory.Delete(original, recursive: false); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return $"Project published. Review the original directory at '{original}'. {error.Message}";
+        }
+        return null;
     }
 
     private static void CopyDirectory(string sourceRoot, string destinationRoot, CancellationToken cancellationToken)

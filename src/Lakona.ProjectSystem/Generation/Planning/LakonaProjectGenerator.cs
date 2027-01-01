@@ -39,10 +39,11 @@ internal sealed class LakonaProjectGenerator(
         var restoredDependencies = unityDependencyRestorer is null || inputs is null
             ? null
             : await unityDependencyRestorer.RestoreAsync(plan, inputs, cancellationToken).ConfigureAwait(false);
+        string? publicationNotice;
         using (restoredDependencies)
         {
             progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.WritingProject));
-            await executor.ExecuteAsync(plan, restoredDependencies?.RootPath, cancellationToken,
+            publicationNotice = await executor.ExecuteAsync(plan, restoredDependencies?.RootPath, cancellationToken,
                 spec.ClientEngine == ClientEngine.Web ? GenerateWebSdkAsync : null).ConfigureAwait(false);
         }
 
@@ -75,6 +76,7 @@ internal sealed class LakonaProjectGenerator(
         }
 
         var notice = restoredDependencies?.CleanupNotice;
+        if (publicationNotice is not null) notice = $"{notice} {publicationNotice}".Trim();
         try { progress?.Report(new LakonaProjectCreationProgress(LakonaProjectCreationStage.Completed)); }
         catch (Exception ex) { notice = $"{notice} Completion notification failed. {ex.Message}".Trim(); }
         return new LakonaProjectGenerationResult(plan.RootPath, gitResult, notice);
