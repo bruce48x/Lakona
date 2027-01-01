@@ -17,497 +17,383 @@ namespace SampleClient.Gameplay
 {
     internal sealed class DotArenaNetworkSession
     {
+        // Detach under the gate. No network operation or asynchronous cleanup
+        // can mutate the next owner's services, credentials or replay requests.
+        private readonly object _gate = new object();
         private readonly Action<Exception?> _onDisconnected;
-        private LakonaGameClient? _controlConnection;
-        private ILoginService? _loginService;
-        private IPlayerService? _controlPlayerService;
-        private LakonaGameClient? _realtimeConnection;
-        private IBattleService? _battleService;
-        private string _playerId = string.Empty;
-        private string _token = string.Empty;
-        private string _realtimeRoomId = string.Empty;
-        private string _realtimeMatchId = string.Empty;
-        private string _realtimeSessionToken = string.Empty;
+        private readonly InMemoryReliablePushCursorStore _controlReliablePushCursors = new InMemoryReliablePushCursorStore();
+        private volatile Control? _control;
+        private volatile Realtime? _realtime;
         private long _controlRpcSerial;
         private long _realtimeRpcSerial;
 #if UNITY_INCLUDE_TESTS
-        private bool _networkGateOpen = true;
+        private volatile bool _networkGateOpen = true;
         private readonly TestTransportGate _testTransportGate = new TestTransportGate();
 #endif
-        private bool _isLoggedIn;
-        private bool _isRealtimeAttached;
-        private bool _ignoreControlDisconnect;
-        private bool _ignoreRealtimeDisconnect;
-        private bool _realtimeRecoveryObserved;
-        private bool _realtimeReplayRefreshInProgress;
-        private readonly InMemoryReliablePushCursorStore _controlReliablePushCursors = new InMemoryReliablePushCursorStore();
 
-        public DotArenaNetworkSession(Action<Exception?> onDisconnected)
+        private sealed class Control
         {
-            _onDisconnected = onDisconnected;
+            public readonly LakonaGameClient Client;
+            public readonly Action<Exception?> Disconnected;
+            public string PlayerId = string.Empty;
+            public string Token = string.Empty;
+            public volatile IPlayerService? Player;
+
+            public Control(DotArenaNetworkSession owner, LakonaGameClient client)
+            {
+                Client = client;
+                Disconnected = error => owner.DisconnectControl(this, error);
+                Client.Disconnected += Disconnected;
+            }
         }
 
-        public bool HasAuthenticatedSession => _isLoggedIn && _controlConnection != null;
+        private sealed class Realtime
+        {
+            public readonly LakonaGameClient Client;
+            public readonly RealtimeAttachRequest Request;
+            public readonly Action<Exception?> Disconnected;
+            public readonly Action<LakonaGameConnectionStateChange> StateChanged;
+            public TaskCompletionSource<RealtimeAttachReply?>? Ready =
+                new TaskCompletionSource<RealtimeAttachReply?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            public volatile IBattleService? Battle;
+            public bool ReplayPending;
+            public bool Refreshing;
 
-        public bool IsConnected => _isLoggedIn && _controlConnection?.IsConnected == true;
+            public Realtime(DotArenaNetworkSession owner, LakonaGameClient client, RealtimeAttachRequest request)
+            {
+                Client = client;
+                Request = request;
+                Disconnected = error => owner.DisconnectRealtime(this, error);
+                StateChanged = change => owner.ObserveRecovery(this, change);
+                Client.Disconnected += Disconnected;
+                Client.ConnectionStateChanged += StateChanged;
+            }
 
-        public bool IsRecovering =>
-            _controlConnection?.ConnectionState == LakonaGameConnectionState.Reconnecting;
+            public bool Connected => Battle != null && Client.IsConnected;
+            public bool CanRefresh => ReplayPending && !Refreshing && Connected &&
+                Client.Snapshot.Phase == ClientSessionPhase.Active;
+        }
 
-        public bool IsConnecting { get; private set; }
+        public DotArenaNetworkSession(Action<Exception?> onDisconnected) => _onDisconnected = onDisconnected;
 
-        public bool IsRealtimeConnected => _isRealtimeAttached && _realtimeConnection?.IsConnected == true;
-
-        public bool IsRealtimeConnecting { get; private set; }
-
+        public bool HasAuthenticatedSession => _control?.Player != null;
+        public bool IsConnected => _control is { Player: not null } control && control.Client.IsConnected;
+        public bool IsRecovering => _control?.Client.ConnectionState == LakonaGameConnectionState.Reconnecting;
+        public bool IsConnecting => _control is { Player: null };
+        public bool IsRealtimeConnected => _realtime?.Connected == true;
+        public bool IsRealtimeConnecting => _realtime is { Battle: null };
         public bool CanSubmitGameplayInput => IsRealtimeConnected;
-
-        public string ControlSessionId => _controlConnection?.Snapshot.SessionId ?? string.Empty;
-        public string RealtimeSessionId => _realtimeConnection?.Snapshot.SessionId ?? string.Empty;
-        public long ControlRpcSerial => _controlRpcSerial;
-        public long RealtimeRpcSerial => _realtimeRpcSerial;
-        public bool ControlReliablePushEnabled => _controlConnection?.ReliablePushEnabled ?? false;
-        public bool RealtimeReliablePushEnabled => _realtimeConnection?.ReliablePushEnabled ?? false;
-        public long ControlLastReliableSequence => _controlConnection?.Snapshot.LastReliableSequence ?? 0;
+        public string ControlSessionId => _control?.Client.Snapshot.SessionId ?? string.Empty;
+        public string RealtimeSessionId => _realtime?.Client.Snapshot.SessionId ?? string.Empty;
+        public long ControlRpcSerial => Interlocked.Read(ref _controlRpcSerial);
+        public long RealtimeRpcSerial => Interlocked.Read(ref _realtimeRpcSerial);
+        public bool ControlReliablePushEnabled => _control?.Client.ReliablePushEnabled ?? false;
+        public bool RealtimeReliablePushEnabled => _realtime?.Client.ReliablePushEnabled ?? false;
+        public long ControlLastReliableSequence => _control?.Client.Snapshot.LastReliableSequence ?? 0;
 
         public async Task<LoginReply> ConnectAndLoginAsync(
-            string host,
-            int port,
-            string path,
-            string account,
-            string password,
-            bool guestLogin,
-            IPlayerCallback callback,
-            CancellationToken cancellationToken)
+            string host, int port, string path, string account, string password,
+            bool guestLogin, IPlayerCallback callback, CancellationToken cancellationToken)
         {
 #if UNITY_INCLUDE_TESTS
-            if (!_networkGateOpen)
-            {
-                throw new InvalidOperationException("The test network gate is closed.");
-            }
+            if (!_networkGateOpen) throw new InvalidOperationException("The test network gate is closed.");
 #endif
-            if (IsConnecting || _controlConnection != null)
+            Control owner;
+            lock (_gate)
             {
-                throw new InvalidOperationException("A control session already exists or login is in progress.");
-            }
-
-            IsConnecting = true;
-            try
-            {
-                var controlOptions = WebSocketRpcClientFactory.CreateOptions(host, port, path
+                if (_control != null)
+                    throw new InvalidOperationException("A control session already exists or login is in progress.");
+                var options = WebSocketRpcClientFactory.CreateOptions(host, port, path
 #if UNITY_INCLUDE_TESTS
                     , _testTransportGate
 #endif
                 );
-                controlOptions.ReliablePushCursorStore = _controlReliablePushCursors;
-                _controlConnection = new LakonaGameClient(
-                    controlOptions,
-                    callback);
-                _controlRpcSerial += 1;
-                _controlConnection.Disconnected += HandleControlDisconnected;
+                options.ReliablePushCursorStore = _controlReliablePushCursors;
+                owner = _control = new Control(this, new LakonaGameClient(options, callback));
+                Interlocked.Increment(ref _controlRpcSerial);
+            }
 
-                await _controlConnection.ConnectAsync(cancellationToken).ConfigureAwait(false);
-                _loginService = _controlConnection.Api.Shared.Login;
-                _controlPlayerService = _controlConnection.Api.Shared.Player;
-                var reply = await _loginService.LoginAsync(new LoginRequest
+            try
+            {
+                await owner.Client.ConnectAsync(cancellationToken).ConfigureAwait(false);
+                if (_control != owner) throw new OperationCanceledException();
+                var api = owner.Client.Api.Shared;
+                var reply = await api.Login.LoginAsync(new LoginRequest
                 {
-                    Account = account,
-                    Password = password,
-                    GuestLogin = guestLogin
-                });
+                    Account = account, Password = password, GuestLogin = guestLogin
+                }).ConfigureAwait(false);
 
-                if (reply.Code != 0)
+                lock (_gate)
                 {
-                    await DisposeControlAsync(logout: false).ConfigureAwait(false);
-
-                    return reply;
+                    if (_control != owner) throw new OperationCanceledException();
+                    if (reply.Code == 0)
+                    {
+                        owner.PlayerId = reply.PlayerId;
+                        owner.Token = reply.Token;
+                        owner.Player = api.Player;
+                        return reply;
+                    }
+                    _control = null;
                 }
-
-                _playerId = reply.PlayerId;
-                _token = reply.Token;
-                _isLoggedIn = true;
+                await ReleaseControlAsync(owner, false).ConfigureAwait(false);
                 return reply;
             }
-            catch
+            catch (Exception ex)
             {
-                await DisposeControlAsync(logout: false).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    if (_control != owner) throw new OperationCanceledException("Control login superseded.", ex);
+                    _control = null;
+                }
+                await ReleaseControlAsync(owner, false).ConfigureAwait(false);
                 throw;
-            }
-            finally
-            {
-                IsConnecting = false;
             }
         }
 
         public async Task SubmitInputAsync(InputMessage input)
         {
-            if (_battleService == null)
-            {
-                return;
-            }
-
-            await _battleService.SubmitInputAsync(input).ConfigureAwait(false);
+            var owner = _realtime;
+            if (owner != null && owner.Connected)
+                await owner.Battle!.SubmitInputAsync(input).ConfigureAwait(false);
         }
 
-        public Task SubmitMatchResultAsync(MatchReportSubmission submission, FrameSyncMatchResult result) =>
-            submission.SendAsync(IsRealtimeConnected ? _battleService : null, _realtimeRoomId, _realtimeMatchId, result);
+        public Task SubmitMatchResultAsync(MatchReportSubmission submission, FrameSyncMatchResult result)
+        {
+            var owner = _realtime;
+            return submission.SendAsync(owner?.Connected == true ? owner.Battle : null,
+                owner?.Request.RoomId ?? string.Empty, owner?.Request.MatchId ?? string.Empty, result);
+        }
 
         public async Task StartMatchmakingAsync(CancellationToken cancellationToken = default)
         {
-            if (_controlPlayerService == null || string.IsNullOrWhiteSpace(_playerId))
-            {
-                return;
-            }
-
-            await _controlPlayerService.StartMatchmakingAsync(new MatchmakingRequest
-            {
-                PlayerId = _playerId,
-                Token = _token
-            }).ConfigureAwait(false);
+            var owner = _control;
+            if (owner?.Player == null || string.IsNullOrWhiteSpace(owner.PlayerId)) return;
+            await owner.Player.StartMatchmakingAsync(new MatchmakingRequest
+                { PlayerId = owner.PlayerId, Token = owner.Token }).ConfigureAwait(false);
         }
 
         public async Task CancelMatchmakingAsync(CancellationToken cancellationToken = default)
         {
-            if (_controlPlayerService == null || string.IsNullOrWhiteSpace(_playerId))
-            {
-                return;
-            }
-
-            await _controlPlayerService.CancelMatchmakingAsync(new CancelMatchmakingRequest
-            {
-                PlayerId = _playerId,
-                Token = _token
-            }).ConfigureAwait(false);
+            var owner = _control;
+            if (owner?.Player == null || string.IsNullOrWhiteSpace(owner.PlayerId)) return;
+            await owner.Player.CancelMatchmakingAsync(new CancelMatchmakingRequest
+                { PlayerId = owner.PlayerId, Token = owner.Token }).ConfigureAwait(false);
         }
 
         public async Task<LeaderboardReply> GetLeaderboardAsync(int topN, CancellationToken cancellationToken = default)
         {
-            if (_controlPlayerService == null)
-            {
-                return new LeaderboardReply
-                {
-                    Code = 1,
-                    Message = "Not connected."
-                };
-            }
-
-            return await _controlPlayerService.GetLeaderboardAsync(new LeaderboardRequest
-            {
-                TopN = topN
-            }).ConfigureAwait(false);
+            var player = _control?.Player;
+            if (player == null) return new LeaderboardReply { Code = 1, Message = "Not connected." };
+            return await player.GetLeaderboardAsync(new LeaderboardRequest { TopN = topN }).ConfigureAwait(false);
         }
 
-        public async Task<RealtimeAttachReply?> EnsureRealtimeConnectedAsync(
-            RealtimeConnectionInfo realtimeConnection,
-            IBattleCallback callback,
-            CancellationToken cancellationToken)
+        public Task<RealtimeAttachReply?> EnsureRealtimeConnectedAsync(
+            RealtimeConnectionInfo realtimeConnection, IBattleCallback callback, CancellationToken cancellationToken)
         {
 #if UNITY_INCLUDE_TESTS
-            if (!_networkGateOpen)
-            {
-                return null;
-            }
+            if (!_networkGateOpen) return Task.FromResult<RealtimeAttachReply?>(null);
 #endif
-            if (realtimeConnection == null)
-            {
-                return null;
-            }
+            if (realtimeConnection?.Transport != RealtimeTransportKind.Kcp)
+                return Task.FromResult<RealtimeAttachReply?>(null);
 
-            if (realtimeConnection.Transport != RealtimeTransportKind.Kcp)
+            Realtime? previous;
+            Realtime owner;
+            lock (_gate)
             {
-                return null;
-            }
-
-            if (_isRealtimeAttached &&
-                string.Equals(_realtimeRoomId, realtimeConnection.RoomId, StringComparison.Ordinal) &&
-                string.Equals(_realtimeMatchId, realtimeConnection.MatchId, StringComparison.Ordinal))
-            {
-                return new RealtimeAttachReply
+                previous = _realtime;
+                if (previous != null && previous.Request.RoomId == realtimeConnection.RoomId &&
+                    previous.Request.MatchId == realtimeConnection.MatchId)
                 {
-                    Code = 0,
-                    PlayerId = _playerId,
-                    RoomId = _realtimeRoomId,
-                    MatchId = _realtimeMatchId
-                };
-            }
-
-            if (IsRealtimeConnecting &&
-                string.Equals(_realtimeRoomId, realtimeConnection.RoomId, StringComparison.Ordinal) &&
-                string.Equals(_realtimeMatchId, realtimeConnection.MatchId, StringComparison.Ordinal))
-            {
-                return null;
-            }
-
-            await DisposeRealtimeAsync().ConfigureAwait(false);
-
-            IsRealtimeConnecting = true;
-            _realtimeRoomId = realtimeConnection.RoomId ?? string.Empty;
-            _realtimeMatchId = realtimeConnection.MatchId ?? string.Empty;
-            _realtimeSessionToken = string.IsNullOrWhiteSpace(realtimeConnection.SessionToken)
-                ? _token
-                : realtimeConnection.SessionToken;
-
-            try
-            {
-                _realtimeConnection = new LakonaGameClient(
-                    KcpRpcClientFactory.CreateOptions(realtimeConnection.Host, realtimeConnection.Port
-#if UNITY_INCLUDE_TESTS
-                        , _testTransportGate
-#endif
-                    ),
-                    callback);
-                _realtimeRpcSerial += 1;
-                _realtimeConnection.Disconnected += HandleRealtimeDisconnected;
-
-                await _realtimeConnection.ConnectAsync(cancellationToken).ConfigureAwait(false);
-                _battleService = _realtimeConnection.Api.Shared.Battle;
-                var reply = await _battleService.AttachRealtimeAsync(new RealtimeAttachRequest
-                {
-                    PlayerId = _playerId,
-                    Token = _realtimeSessionToken,
-                    RoomId = realtimeConnection.RoomId ?? string.Empty,
-                    MatchId = realtimeConnection.MatchId ?? string.Empty
-                }).ConfigureAwait(false);
-
-                if (reply.Code != 0)
-                {
-                    await DisposeRealtimeAsync().ConfigureAwait(false);
-                    return null;
+                    if (previous.Battle == null) return previous.Ready!.Task;
+                    if (!previous.Connected) return Task.FromCanceled<RealtimeAttachReply?>(new CancellationToken(true));
+                    return Task.FromResult<RealtimeAttachReply?>(new RealtimeAttachReply
+                    {
+                        PlayerId = previous.Request.PlayerId,
+                        RoomId = previous.Request.RoomId,
+                        MatchId = previous.Request.MatchId
+                    });
                 }
 
-                _isRealtimeAttached = true;
-                return reply;
+                var options = KcpRpcClientFactory.CreateOptions(realtimeConnection.Host, realtimeConnection.Port
+#if UNITY_INCLUDE_TESTS
+                    , _testTransportGate
+#endif
+                );
+                owner = _realtime = new Realtime(this, new LakonaGameClient(options, callback), new RealtimeAttachRequest
+                {
+                    PlayerId = _control?.PlayerId ?? string.Empty,
+                    Token = string.IsNullOrWhiteSpace(realtimeConnection.SessionToken)
+                        ? _control?.Token ?? string.Empty : realtimeConnection.SessionToken,
+                    RoomId = realtimeConnection.RoomId ?? string.Empty,
+                    MatchId = realtimeConnection.MatchId ?? string.Empty
+                });
+                Interlocked.Increment(ref _realtimeRpcSerial);
             }
-            catch
+
+            var pending = owner.Ready!.Task;
+            _ = AttachAsync(previous, owner, cancellationToken);
+            return pending;
+        }
+
+        private async Task AttachAsync(Realtime? previous, Realtime owner, CancellationToken cancellationToken)
+        {
+            Exception? failure = null;
+            try
             {
-                await DisposeRealtimeAsync().ConfigureAwait(false);
-                throw;
+                if (previous != null) await ReleaseRealtimeAsync(previous).ConfigureAwait(false);
+                if (_realtime != owner) return;
+                await owner.Client.ConnectAsync(cancellationToken).ConfigureAwait(false);
+                if (_realtime != owner) return;
+                var service = owner.Client.Api.Shared.Battle;
+                var reply = await service.AttachRealtimeAsync(owner.Request).ConfigureAwait(false);
+                if (reply.Code == 0)
+                {
+                    lock (_gate)
+                    {
+                        if (_realtime != owner) return;
+                        owner.Battle = service;
+                        owner.Ready!.TrySetResult(reply);
+                        owner.Ready = null; // Let the initial frame history go after delivery.
+                    }
+                    return;
+                }
             }
-            finally
+            catch (Exception ex) { failure = ex; }
+
+            lock (_gate)
             {
-                IsRealtimeConnecting = false;
+                if (_realtime != owner) return;
+                _realtime = null;
             }
+            await ReleaseRealtimeAsync(owner, cancelPending: false).ConfigureAwait(false);
+            if (failure == null) owner.Ready!.TrySetResult(null);
+            else if (failure is OperationCanceledException) owner.Ready!.TrySetCanceled();
+            else owner.Ready!.TrySetException(failure);
+        }
+
+        private void ObserveRecovery(Realtime owner, LakonaGameConnectionStateChange change)
+        {
+            if (change.PreviousState != LakonaGameConnectionState.Reconnecting ||
+                change.CurrentState != LakonaGameConnectionState.Connected) return;
+            lock (_gate)
+                if (_realtime == owner) owner.ReplayPending = true;
         }
 
         public bool ShouldRefreshRealtimeReplayAfterRecovery()
         {
-            if (_realtimeConnection == null || _battleService == null || !_isRealtimeAttached)
-            {
-                return false;
-            }
-
-            var phase = _realtimeConnection.Snapshot.Phase;
-            if (_realtimeConnection.ConnectionState == LakonaGameConnectionState.Reconnecting)
-            {
-                _realtimeRecoveryObserved = true;
-                return false;
-            }
-
-            return IsRealtimeConnected &&
-                   _realtimeRecoveryObserved &&
-                   phase == ClientSessionPhase.Active &&
-                   !_realtimeReplayRefreshInProgress;
+            lock (_gate) return _realtime?.CanRefresh == true;
         }
 
         public async Task<RealtimeAttachReply?> RefreshRealtimeReplayAfterRecoveryAsync()
         {
-            if (!ShouldRefreshRealtimeReplayAfterRecovery())
+            Realtime owner;
+            lock (_gate)
             {
-                return null;
+                if (_realtime?.CanRefresh != true) return null;
+                owner = _realtime;
+                owner.ReplayPending = false;
+                owner.Refreshing = true;
             }
-
-            var battleService = _battleService;
-            if (battleService == null)
-            {
-                return null;
-            }
-
-            _realtimeRecoveryObserved = false;
-            _realtimeReplayRefreshInProgress = true;
             try
             {
-                var reply = await battleService.AttachRealtimeAsync(new RealtimeAttachRequest
+                RealtimeAttachReply reply;
+                try { reply = await owner.Battle!.AttachRealtimeAsync(owner.Request).ConfigureAwait(false); }
+                catch (Exception ex) when (_realtime != owner || !owner.Connected)
                 {
-                    PlayerId = _playerId,
-                    Token = _realtimeSessionToken,
-                    RoomId = _realtimeRoomId,
-                    MatchId = _realtimeMatchId
-                }).ConfigureAwait(false);
-
+                    throw new OperationCanceledException("Realtime recovery superseded.", ex);
+                }
+                if (_realtime != owner || !owner.Connected)
+                    throw new OperationCanceledException("Realtime recovery superseded.");
                 return reply.Code == 0 ? reply : null;
             }
             finally
             {
-                _realtimeReplayRefreshInProgress = false;
+                lock (_gate) owner.Refreshing = false;
             }
         }
 
-        public async Task DisposeAsync(bool logout = true)
+        public Task DisposeAsync(bool logout = true)
         {
-            await DisposeRealtimeAsync().ConfigureAwait(false);
-            await DisposeControlAsync(logout).ConfigureAwait(false);
-        }
-
-        private async Task DisposeControlAsync(bool logout)
-        {
-            if (_controlConnection == null)
+            Realtime? realtime;
+            Control? control;
+            lock (_gate)
             {
-                _loginService = null;
-                _controlPlayerService = null;
-                _isLoggedIn = false;
-                IsConnecting = false;
-                return;
+                realtime = _realtime;
+                control = _control;
+                _realtime = null;
+                _control = null;
             }
+            return Task.WhenAll(ReleaseRealtimeAsync(realtime), ReleaseControlAsync(control, logout));
+        }
 
-            var connection = _controlConnection;
-            var playerService = _controlPlayerService;
-            var shouldLogout = logout && IsConnected && playerService != null;
+        public Task DisposeRealtimeAsync()
+        {
+            Realtime? owner;
+            lock (_gate)
+            {
+                owner = _realtime;
+                _realtime = null;
+            }
+            return ReleaseRealtimeAsync(owner);
+        }
 
-            _controlConnection = null;
-            _ignoreControlDisconnect = true;
-            connection.Disconnected -= HandleControlDisconnected;
-
+        private static async Task ReleaseControlAsync(Control? owner, bool logout)
+        {
+            if (owner == null) return;
+            owner.Client.Disconnected -= owner.Disconnected;
             try
             {
-                if (shouldLogout)
-                {
-                    await playerService!.LogoutAsync(new LogoutRequest()).ConfigureAwait(false);
-                }
+                if (logout && owner.Player != null && owner.Client.IsConnected)
+                    await owner.Player.LogoutAsync(new LogoutRequest()).ConfigureAwait(false);
             }
-            catch
-            {
-            }
-
-            try
-            {
-                await connection.DisposeAsync().ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-            finally
-            {
-                _ignoreControlDisconnect = false;
-                _loginService = null;
-                _controlPlayerService = null;
-                if (logout)
-                {
-                    _playerId = string.Empty;
-                    _token = string.Empty;
-                }
-
-                _isLoggedIn = false;
-                IsConnecting = false;
-            }
+            catch (Exception) { /* Best effort on the retired connection. */ }
+            await CloseAsync(owner.Client).ConfigureAwait(false);
         }
 
-        public async Task DisposeRealtimeAsync()
+        private static async Task ReleaseRealtimeAsync(Realtime? owner, bool cancelPending = true)
         {
-            if (_realtimeConnection == null)
-            {
-                _battleService = null;
-                _isRealtimeAttached = false;
-                IsRealtimeConnecting = false;
-                _realtimeRoomId = string.Empty;
-                _realtimeMatchId = string.Empty;
-                _realtimeSessionToken = string.Empty;
-                _realtimeRecoveryObserved = false;
-                _realtimeReplayRefreshInProgress = false;
-                return;
-            }
-
-            var connection = _realtimeConnection;
-            _realtimeConnection = null;
-            _ignoreRealtimeDisconnect = true;
-            connection.Disconnected -= HandleRealtimeDisconnected;
-
-            try
-            {
-                await connection.DisposeAsync().ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-            finally
-            {
-                _ignoreRealtimeDisconnect = false;
-                _battleService = null;
-                _isRealtimeAttached = false;
-                IsRealtimeConnecting = false;
-                _realtimeRoomId = string.Empty;
-                _realtimeMatchId = string.Empty;
-                _realtimeSessionToken = string.Empty;
-                _realtimeRecoveryObserved = false;
-                _realtimeReplayRefreshInProgress = false;
-            }
+            if (owner == null) return;
+            owner.Client.Disconnected -= owner.Disconnected;
+            owner.Client.ConnectionStateChanged -= owner.StateChanged;
+            if (cancelPending) owner.Ready?.TrySetCanceled();
+            await CloseAsync(owner.Client).ConfigureAwait(false);
         }
 
-        private void HandleControlDisconnected(Exception? ex)
+        private static async Task CloseAsync(LakonaGameClient client)
         {
-            if (_ignoreControlDisconnect)
-            {
-                return;
-            }
+            try { await client.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception) { /* Terminal cleanup cannot alter the current login. */ }
+        }
 
-            _isLoggedIn = false;
-            _loginService = null;
-            _controlPlayerService = null;
-            _ = DisposeControlAfterDisconnectAsync();
-            _onDisconnected(ex);
+        private void DisconnectControl(Control owner, Exception? error)
+        {
+            lock (_gate)
+            {
+                if (_control != owner || owner.Player == null) return;
+                _control = null;
+            }
+            _ = ReleaseControlAsync(owner, false);
+            _onDisconnected(error);
+        }
+
+        private void DisconnectRealtime(Realtime owner, Exception? error)
+        {
+            lock (_gate)
+            {
+                if (_realtime != owner || owner.Battle == null) return;
+                _realtime = null;
+            }
+            _ = ReleaseRealtimeAsync(owner);
+            if (!HasAuthenticatedSession) _onDisconnected(error);
         }
 
 #if UNITY_INCLUDE_TESTS
         public async Task SetNetworkGateForTestAsync(bool open)
         {
-            if (_networkGateOpen == open)
-            {
-                return;
-            }
-
+            if (_networkGateOpen == open) return;
             _networkGateOpen = open;
             await _testTransportGate.SetOpenAsync(open).ConfigureAwait(false);
         }
 #endif
-
-        private void HandleRealtimeDisconnected(Exception? ex)
-        {
-            if (_ignoreRealtimeDisconnect)
-            {
-                return;
-            }
-
-            _isRealtimeAttached = false;
-            _battleService = null;
-            _realtimeRoomId = string.Empty;
-            _realtimeMatchId = string.Empty;
-            _ = DisposeRealtimeAfterDisconnectAsync();
-
-            if (!HasAuthenticatedSession)
-            {
-                _onDisconnected(ex);
-            }
-        }
-
-        private async Task DisposeControlAfterDisconnectAsync()
-        {
-            try
-            {
-                await DisposeControlAsync(logout: false).ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        }
-
-        private async Task DisposeRealtimeAfterDisconnectAsync()
-        {
-            try
-            {
-                await DisposeRealtimeAsync().ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        }
     }
 }

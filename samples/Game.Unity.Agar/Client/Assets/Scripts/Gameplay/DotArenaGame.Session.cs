@@ -205,11 +205,6 @@ namespace SampleClient.Gameplay
 
         private void OnDisconnected(Exception? ex)
         {
-            if (_ignoreDisconnectCallback)
-            {
-                return;
-            }
-
             _callbackInbox.EnqueueDisconnected(ex?.Message);
         }
 
@@ -310,23 +305,15 @@ namespace SampleClient.Gameplay
             _ = DisposeConnectionAsync();
         }
 
-        private async Task DisposeConnectionAsync(bool clearSessionState = true, bool logout = true)
+        private Task DisposeConnectionAsync(bool clearSessionState = true, bool logout = true)
         {
-            _ignoreDisconnectCallback = true;
-            try
-            {
-                await NetworkSession.DisposeAsync(logout).ConfigureAwait(false);
-            }
-            finally
-            {
-                _ignoreDisconnectCallback = false;
-            }
-
+            var retiring = NetworkSession.DisposeAsync(logout);
             if (clearSessionState)
             {
                 _multiplayerState.ClearSession();
                 _localMatch = null;
             }
+            return retiring;
         }
 
         private async Task CancelMatchmakingAsync()

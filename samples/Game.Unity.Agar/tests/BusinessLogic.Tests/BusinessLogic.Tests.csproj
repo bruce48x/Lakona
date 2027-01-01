@@ -14,6 +14,8 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../Client/Assets/Scripts/Gameplay/MatchReportSubmission.cs" Link="Client/MatchReportSubmission.cs" />
+    <Compile Include="../../Client/Assets/Scripts/Gameplay/DotArenaNetworkSession.cs" Link="Client/DotArenaNetworkSession.cs" />
+    <ProjectReference Include="../../../../src/Lakona.Game.Client/Lakona.Game.Client.csproj" />
     <ProjectReference Include="../../Shared/Shared.csproj" />
     <ProjectReference Include="../../Server/Hotfix/Server.Hotfix.csproj" />
     <ProjectReference Include="../../../../src/Lakona.Rpc.Serializer.Json/Lakona.Rpc.Serializer.Json.csproj" />

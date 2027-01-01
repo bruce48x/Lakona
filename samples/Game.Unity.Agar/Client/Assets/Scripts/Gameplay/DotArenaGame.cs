@@ -60,7 +60,6 @@ namespace SampleClient.Gameplay
         private int _lastWorldTick = -1;
         private int _lastLoggedPlayerCount = -1;
         private bool _shutdownStarted;
-        private bool _ignoreDisconnectCallback;
         private string _lastLoggedInputVector = string.Empty;
         private int _lastRoundRemainingSeconds;
         private MatchSettlementSummary? _settlementSummary;
