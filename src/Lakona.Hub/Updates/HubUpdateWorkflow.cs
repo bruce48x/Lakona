@@ -27,10 +27,9 @@ public sealed class HubUpdateWorkflow : INotifyPropertyChanged, IDisposable
     private readonly HubLocalization localization;
     private readonly TimeProvider timeProvider;
     private bool wasDeactivated;
-    private bool hasChecked;
+    private HubUpdateCheckSettings? lastCheck;
     private bool isChecking;
     private bool isInstalling;
-    private DateTimeOffset? checkedAtUtc;
     private HubAvailableUpdate? availableUpdate;
     private HubUpdateProgress? progress;
     private string? error;
@@ -65,7 +64,7 @@ public sealed class HubUpdateWorkflow : INotifyPropertyChanged, IDisposable
                 HubUpdateStatusKind.InstallerOpened => Text.SystemPackageInstallerOpened,
                 HubUpdateStatusKind.ApplicationRestartInitiated => Text.SystemPackageInstalled,
                 _ => availableUpdate is null
-                    ? hasChecked
+                    ? lastCheck is not null
                         ? Text.NoUpdatesAvailable(updateService.CurrentVersion)
                         : Text.UpdateCheckDescription
                     : Text.SystemPackageUpdateAvailable(availableUpdate.Version)
@@ -121,23 +120,12 @@ public sealed class HubUpdateWorkflow : INotifyPropertyChanged, IDisposable
             return HubUpdateActionOutcome.NoChange;
         }
 
-        return availableUpdate is null
+        return availableUpdate is null || !CanReuse(lastCheck)
             ? await RefreshAsync(cancellationToken)
             : await InstallAsync(availableUpdate, cancellationToken);
     }
 
-    internal HubUpdateCheckSettings? Capture() => !hasChecked
-        ? null
-        : availableUpdate is null
-            ? new HubUpdateCheckSettings(checkedAtUtc ?? timeProvider.GetUtcNow(), null, null, null, null, null, null)
-            : new HubUpdateCheckSettings(
-                checkedAtUtc ?? timeProvider.GetUtcNow(),
-                availableUpdate.Version,
-                availableUpdate.Platform,
-                availableUpdate.Tag,
-                availableUpdate.Asset.AssetName,
-                availableUpdate.Asset.Sha256,
-                availableUpdate.Asset.Size);
+    internal HubUpdateCheckSettings? Capture() => lastCheck;
 
     public void Dispose() => localization.PropertyChanged -= Localization_PropertyChanged;
 
@@ -151,20 +139,30 @@ public sealed class HubUpdateWorkflow : INotifyPropertyChanged, IDisposable
 
     private async Task CheckAsync(bool force, CancellationToken cancellationToken)
     {
-        if (isChecking || isInstalling || (!force && IsAutomaticCheckFresh()))
+        if (isChecking || isInstalling || (!force && CanReuse(lastCheck)))
         {
             return;
         }
 
         isChecking = true;
+        availableUpdate = null;
+        lastCheck = null;
         error = null;
         statusKind = HubUpdateStatusKind.Checking;
         NotifyStateChanged();
         try
         {
-            availableUpdate = await updateService.CheckAsync(cancellationToken);
-            hasChecked = true;
-            checkedAtUtc = timeProvider.GetUtcNow();
+            var version = updateService.CurrentVersion;
+            var platform = updateService.CurrentPlatform;
+            var candidate = await updateService.CheckAsync(cancellationToken);
+            if (version != updateService.CurrentVersion || platform != updateService.CurrentPlatform ||
+                candidate is not null && !candidate.AppliesTo(version, platform))
+                throw new InvalidOperationException("Hub installation changed. Check for updates again.");
+
+            availableUpdate = candidate;
+            lastCheck = new HubUpdateCheckSettings(
+                timeProvider.GetUtcNow(), candidate?.Version, platform, candidate?.Tag,
+                candidate?.Asset.AssetName, candidate?.Asset.Sha256, candidate?.Asset.Size, version);
             statusKind = HubUpdateStatusKind.None;
             PersistentStateChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -227,36 +225,44 @@ public sealed class HubUpdateWorkflow : INotifyPropertyChanged, IDisposable
 
     private void Restore(HubUpdateCheckSettings? settings)
     {
-        if (settings is null)
+        if (settings is null || !CanReuse(settings))
         {
             return;
         }
 
-        hasChecked = true;
-        checkedAtUtc = settings.CheckedAtUtc;
-        if (settings is { Version: { } version, Platform: { } platform, Tag: { } tag,
-                          AssetName: { } assetName, Sha256: { } sha256, Size: { } size } &&
-            Version.TryParse(version, out var availableVersion) &&
-            Version.TryParse(updateService.CurrentVersion, out var currentVersion) &&
-            availableVersion > currentVersion)
+        // A negative check also belongs to one specific installation.
+        if (settings is { Version: null, Tag: null, AssetName: null, Sha256: null, Size: null })
         {
-            availableUpdate = new HubAvailableUpdate(
-                version,
-                platform,
-                tag,
-                new HubReleaseAsset(assetName, sha256, size));
+            lastCheck = settings;
+            return;
         }
+        if (settings is not { Version: { } version, Platform: { } platform, Tag: { } tag,
+                               AssetName: { } assetName, Sha256: { } sha256, Size: { } size })
+            return;
+
+        var candidate = new HubAvailableUpdate(version, platform, tag, new HubReleaseAsset(assetName, sha256, size));
+        if (!candidate.AppliesTo(updateService.CurrentVersion, platform)) return;
+        availableUpdate = candidate;
+        lastCheck = settings;
     }
 
-    private bool IsAutomaticCheckFresh()
+    private bool CanReuse(HubUpdateCheckSettings? settings)
     {
-        if (!hasChecked || checkedAtUtc is not { } checkedAt)
+        if (settings is not { InstalledVersion: { } version, Platform: { } platform } ||
+            version != updateService.CurrentVersion)
+            return false;
+
+        var age = timeProvider.GetUtcNow() - settings.CheckedAtUtc;
+        if (age < TimeSpan.Zero || age >= AutomaticCheckInterval) return false;
+        try
         {
+            return platform == updateService.CurrentPlatform;
+        }
+        catch (Exception exception) when (exception is PlatformNotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            // Discovery owns diagnostics. A cached result must never prevent startup.
             return false;
         }
-
-        var now = timeProvider.GetUtcNow();
-        return checkedAt <= now && now - checkedAt < AutomaticCheckInterval;
     }
 
     private void UpdateProgress(HubUpdateProgress value)

@@ -478,6 +478,15 @@ performs a fresh check. When an update is available, an **Update** button
 appears beside the version number, and both the dialog action and the button
 run the same verified installer flow.
 
+Both available and no-update results are scoped to the installed version
+and platform identifier, including architecture and installation channel.
+Legacy settings remain readable. A check without that identity or from a
+different installation is discarded and refreshed. In particular, a cached
+`win-x64` MSI cannot be reused after migration to `win-x64-user`.
+Hub checks compatibility before downloading and again before installer
+handoff. A change while the dialog is open requires a fresh check and a
+new selection before installing.
+
 Hub compares stable `hub-v<major>.<minor>.<patch>` tags across the release
 listing, including later pages. It skips drafts and prereleases and reads only
 the manifest of the highest version newer than the installed Hub. A missing

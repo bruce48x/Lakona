@@ -11,6 +11,7 @@ namespace Lakona.Hub.Updates;
 internal interface IHubUpdateService
 {
     string CurrentVersion { get; }
+    string CurrentPlatform { get; }
 
     Task<HubAvailableUpdate?> CheckAsync(CancellationToken cancellationToken = default);
 
@@ -48,7 +49,15 @@ internal sealed record HubAvailableUpdate(
     string Version,
     string Platform,
     string Tag,
-    HubReleaseAsset Asset);
+    HubReleaseAsset Asset)
+{
+    public bool AppliesTo(string installedVersion, string platform) =>
+        Platform == platform &&
+        System.Version.TryParse(Version, out var version) &&
+        version.Build >= 0 && version.Revision < 0 &&
+        Tag == $"hub-v{version}" &&
+        HubVersionComparer.Compare(Version, installedVersion) > 0;
+}
 
 internal sealed class HubUpdateService : IHubUpdateService
 {
@@ -93,11 +102,12 @@ internal sealed class HubUpdateService : IHubUpdateService
     }
 
     public string CurrentVersion { get; }
+    public string CurrentPlatform => platformProvider();
 
     public async Task<HubAvailableUpdate?> CheckAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var platform = platformProvider();
+        var platform = CurrentPlatform;
         var manifest = await HubReleaseFeed.FindUpgradeAsync(httpClient, Repository, CurrentVersion, cancellationToken);
         if (manifest == null) return null;
 
@@ -113,6 +123,14 @@ internal sealed class HubUpdateService : IHubUpdateService
         IProgress<HubUpdateProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        void EnsureCompatible()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!update.AppliesTo(CurrentVersion, CurrentPlatform))
+                throw new InvalidOperationException("This update no longer applies to this Hub installation. Check for updates again.");
+        }
+
+        EnsureCompatible();
         static bool SafeSegment(string value) => !string.IsNullOrEmpty(value) && value is not "." and not ".." &&
             value.Length <= 100 && !value.EndsWith('.') && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_');
         if (!SafeSegment(update.Version) || !SafeSegment(update.Platform))
@@ -140,6 +158,7 @@ internal sealed class HubUpdateService : IHubUpdateService
             if (!OperatingSystem.IsWindows() || !InstallationPaths.Current.Owns(AppContext.BaseDirectory))
                 throw new InvalidOperationException("This update requires the per-user Hub installation.");
             var settings = new HubUserSettingsStore().Load(HubLocalization.DetectLanguage(System.Globalization.CultureInfo.CurrentUICulture));
+            EnsureCompatible();
             await UpdaterLaunch.StartAsync(archivePath, update.Version, settings.Language.ToString(), settings.Theme.ToString(), cancellationToken);
             return HubUpdateLaunchResult.ApplicationRestartInitiated;
         }
@@ -150,6 +169,7 @@ internal sealed class HubUpdateService : IHubUpdateService
             progress?.Report(new HubUpdateProgress(HubUpdateStage.Installing, update.Asset.Size, update.Asset.Size));
         }
 
+        EnsureCompatible();
         return await systemPackageLauncher.OpenAsync(archivePath, cancellationToken);
     }
 

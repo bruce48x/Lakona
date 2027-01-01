@@ -43,7 +43,8 @@ internal sealed record HubUpdateCheckSettings(
     string? Tag,
     string? AssetName,
     string? Sha256,
-    long? Size);
+    long? Size,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InstalledVersion = null);
 
 internal sealed record HubUserSettings(
     HubLanguage Language,

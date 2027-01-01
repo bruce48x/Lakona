@@ -69,6 +69,84 @@ public sealed class HubUpdateWorkflowTests
     }
 
     [Fact]
+    public async Task Migrated_user_installation_rechecks_and_never_hands_off_a_cached_msi()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var expected = new HubAvailableUpdate("1.2.0", "win-x64-user", "hub-v1.2.0",
+            new HubReleaseAsset("Lakona.Hub.win-x64-user.zip", new string('b', 64), 456));
+        var service = new RecordingUpdateService { CurrentPlatform = expected.Platform, Candidate = expected };
+        using var workflow = Workflow(service, Settings(now - TimeSpan.FromMinutes(10)), new ManualTimeProvider(now));
+
+        await workflow.StartAsync(TestContext.Current.CancellationToken);
+        await workflow.ExecutePrimaryActionAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, service.CheckCount);
+        Assert.Equal(expected, service.Launched);
+        Assert.Equal(expected.Platform, workflow.Capture()?.Platform);
+    }
+
+    [Fact]
+    public async Task Changed_installation_after_discovery_requires_a_new_check_before_install()
+    {
+        var service = new RecordingUpdateService();
+        using var workflow = Workflow(service, Settings(DateTimeOffset.UtcNow));
+        Assert.True(workflow.IsUpdateAvailable);
+        service.CurrentPlatform = "win-x64-user";
+
+        var outcome = await workflow.ExecutePrimaryActionAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(HubUpdateActionOutcome.Checked, outcome);
+        Assert.Equal(1, service.CheckCount);
+        Assert.Null(service.Launched);
+        Assert.False(workflow.IsUpdateAvailable);
+    }
+
+    [Fact]
+    public async Task Old_or_mismatched_checks_cannot_suppress_discovery()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var cached = Settings(now);
+        foreach (var invalid in new[]
+        {
+            cached with { InstalledVersion = null },
+            cached with { InstalledVersion = "0.9.0" },
+            cached with { Platform = "osx-arm64" },
+            cached with { CheckedAtUtc = now.AddHours(-1) },
+            cached with { CheckedAtUtc = now.AddMinutes(1) },
+            cached with { Version = "1.0.0", Tag = "hub-v1.0.0" },
+            cached with { Tag = null }
+        })
+        {
+            var service = new RecordingUpdateService();
+            using var workflow = Workflow(service, invalid, new ManualTimeProvider(now));
+            Assert.Null(workflow.Capture());
+            await workflow.StartAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(1, service.CheckCount);
+            Assert.False(workflow.IsUpdateAvailable);
+        }
+    }
+
+    [Fact]
+    public async Task Negative_results_are_fresh_only_for_the_same_installation()
+    {
+        var service = new RecordingUpdateService();
+        var token = TestContext.Current.CancellationToken;
+        using var initial = Workflow(service);
+        await initial.StartAsync(token);
+        var noUpdate = Assert.IsType<HubUpdateCheckSettings>(initial.Capture());
+        Assert.Equal(service.CurrentPlatform, noUpdate.Platform);
+        Assert.Equal(service.CurrentVersion, noUpdate.InstalledVersion);
+
+        using var restored = Workflow(service, noUpdate);
+        await restored.StartAsync(token);
+        Assert.Equal(1, service.CheckCount);
+        service.CurrentVersion = "1.0.1";
+        restored.Deactivate();
+        await restored.ActivateAsync(token);
+        Assert.Equal(2, service.CheckCount);
+    }
+
+    [Fact]
     public async Task ExplicitActionChecksEvenWhenLastCheckIsRecent()
     {
         var service = new RecordingUpdateService();
@@ -152,7 +230,8 @@ public sealed class HubUpdateWorkflowTests
         "hub-v1.1.0",
         "Lakona.Hub.msi",
         new string('a', 64),
-        123);
+        123,
+        "1.0.0");
 
     private sealed class RecordingUpdateService : IHubUpdateService
     {
@@ -164,13 +243,16 @@ public sealed class HubUpdateWorkflowTests
 
         public HubUpdateLaunchResult LaunchResult { get; init; } = HubUpdateLaunchResult.InstallerOpened;
 
-        public string CurrentVersion => "1.0.0";
+        public string CurrentVersion { get; set; } = "1.0.0";
+        public string CurrentPlatform { get; set; } = "win-x64";
+        public HubAvailableUpdate? Candidate { get; init; }
+        public HubAvailableUpdate? Launched { get; private set; }
 
         public Task<HubAvailableUpdate?> CheckAsync(CancellationToken cancellationToken = default)
         {
             CheckCount++;
             return CheckError is null
-                ? Task.FromResult<HubAvailableUpdate?>(null)
+                ? Task.FromResult(Candidate)
                 : Task.FromException<HubAvailableUpdate?>(CheckError);
         }
 
@@ -180,6 +262,7 @@ public sealed class HubUpdateWorkflowTests
             CancellationToken cancellationToken = default)
         {
             InstallCount++;
+            Launched = update;
             progress?.Report(new HubUpdateProgress(
                 HubUpdateStage.Downloading,
                 update.Asset.Size,
@@ -201,6 +284,7 @@ public sealed class HubUpdateWorkflowTests
         public int CheckCount { get; private set; }
 
         public string CurrentVersion => "1.0.0";
+        public string CurrentPlatform => "win-x64";
 
         public async Task<HubAvailableUpdate?> CheckAsync(CancellationToken cancellationToken = default)
         {

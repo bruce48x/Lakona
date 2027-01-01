@@ -8,8 +8,10 @@ public sealed class HubUserSettingsStoreTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "Lakona.Hub.Tests", Guid.NewGuid().ToString("N"));
 
-    [Fact]
-    public void SaveAndLoad_RestoresLanguageAndImportedProjectsInANewStoreInstance()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("0.2.17")]
+    public void SaveAndLoad_RestoresLanguageAndImportedProjectsInANewStoreInstance(string? installedVersion)
     {
         var path = Path.Combine(root, "user-settings.json");
         var projectPaths = new[]
@@ -31,7 +33,7 @@ public sealed class HubUserSettingsStoreTests : IDisposable
             new HubCreationDraft("SavedGame", root, "godot", "4.6", "tcp", "json", "embedded"),
             "Settings",
             new HubWindowSettings(120, 80, 1280, 900, "Maximized"),
-            new HubUpdateCheckSettings(checkedAt, "0.2.18", "win-x64", "hub-v0.2.18", "Lakona.msi", "abc", 123));
+            new HubUpdateCheckSettings(checkedAt, "0.2.18", "win-x64", "hub-v0.2.18", "Lakona.msi", "abc", 123, installedVersion));
 
         new HubUserSettingsStore(path).Save(settings);
 

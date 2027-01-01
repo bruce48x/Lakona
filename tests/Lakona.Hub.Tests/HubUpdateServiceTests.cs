@@ -176,6 +176,46 @@ public sealed class HubUpdateServiceTests
     }
 
     [Theory]
+    [InlineData("win-x64-user", "1.0.0", false)]
+    [InlineData("osx-arm64", "1.0.0", false)]
+    [InlineData("win-x64", "2.0.0", false)]
+    [InlineData("win-x64", "2.1.0", false)]
+    [InlineData("win-x64", "1.0.0", true)]
+    public async Task Download_and_handoff_both_require_a_compatible_installation(
+        string platform, string version, bool migrateBeforeLaunch)
+    {
+        const string tag = "hub-v2.0.0";
+        const string name = "Lakona.Hub.msi";
+        var bytes = Encoding.UTF8.GetBytes("test package");
+        var candidate = new HubAvailableUpdate("2.0.0", "win-x64", tag,
+            new HubReleaseAsset(name, Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length));
+        var handler = new ByteArrayHandler($"https://github.com/bruce48x/Lakona/releases/download/{tag}/{name}", bytes);
+        using var client = new HttpClient(handler);
+        var root = Directory.CreateTempSubdirectory("lakona-hub-update-target-");
+        try
+        {
+            var launcher = new RecordingPackageLauncher();
+            var service = new HubUpdateService(client, version, () => platform, root.FullName, launcher);
+            var progress = new MigrationProgress(() => { if (migrateBeforeLaunch) platform = "win-x64-user"; });
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.PrepareAndLaunchAsync(candidate, progress, TestContext.Current.CancellationToken));
+
+            Assert.Equal(migrateBeforeLaunch ? 1 : 0, handler.RequestCount);
+            Assert.Null(launcher.PackagePath);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private sealed class MigrationProgress(Action migrate) : IProgress<HubUpdateProgress>
+    {
+        public void Report(HubUpdateProgress value)
+        {
+            if (value.Stage == HubUpdateStage.LaunchingInstaller) migrate();
+        }
+    }
+
+    [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 1)]
     public async Task PrepareAndLaunchAsync_ReusesOnlyVerifiedCachedPackage(bool corruptCache, int expectedDownloads)
