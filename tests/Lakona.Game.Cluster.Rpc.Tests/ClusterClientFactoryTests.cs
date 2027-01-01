@@ -181,11 +181,11 @@ public sealed class ClusterClientFactoryTests
                 transport.DisposeRelease = release;
                 transport.DisposeError = cleanup;
                 if (stage == "negotiate") transport.NegotiationError = failure;
+                if (stage == "construct") transport.ConstructionError = failure;
                 if (stage == "start") transport.StartError = failure;
             }
         };
-        var logger = new RecordingLoggerFactory { Error = stage == "construct" ? failure : null };
-        await using var factory = new ClusterClientFactory(CreateChannel(transports), loggerFactory: logger);
+        await using var factory = new ClusterClientFactory(CreateChannel(transports));
         var target = CreateTarget("tcp://127.0.0.1:20010", "bbbbbbbb-0000-0000-0000-000000000001");
         var call = factory.GetClientAsync(target, ct).AsTask();
         var connection = Assert.Single(transports.Transports);
@@ -206,6 +206,17 @@ public sealed class ClusterClientFactoryTests
         Assert.False(connection.IsConnected);
         Assert.Equal(stage != "negotiate", connection.Negotiated);
         Assert.Equal(stage == "start", connection.StartAttempted);
+    }
+
+    [Fact]
+    public async Task Logger_creation_failure_does_not_abort_cluster_client_construction()
+    {
+        var transports = new RecordingTransportFactory();
+        var logger = new RecordingLoggerFactory { Error = new IOException("logger unavailable") };
+        await using var factory = new ClusterClientFactory(CreateChannel(transports), loggerFactory: logger);
+        var target = CreateTarget("tcp://127.0.0.1:20010", "bbbbbbbb-0000-0000-0000-000000000001");
+        _ = await factory.GetClientAsync(target, TestContext.Current.CancellationToken);
+        Assert.True(Assert.Single(transports.Transports).StartAttempted);
     }
 
     [Fact]
@@ -858,7 +869,7 @@ public sealed class ClusterClientFactoryTests
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
-    private sealed class IdleTransport : ITransport
+    private sealed class IdleTransport : ITransport, IRpcScheduledTransport
     {
         private byte[]? _negotiationRequest;
         private bool _negotiated;
@@ -867,6 +878,9 @@ public sealed class ClusterClientFactoryTests
         public bool Negotiated => _negotiated;
         public bool StartAttempted { get; private set; }
         public Exception? NegotiationError { get; set; }
+        public Exception? ConstructionError { get; set; }
+        public RpcClientScheduler Scheduler => Negotiated && ConstructionError is { } failure
+            ? throw failure : RpcClientScheduler.Default;
         public Exception? StartError { get; set; }
         public Exception? DisposeError { get; set; }
         public bool RespondToRequests { get; set; }
