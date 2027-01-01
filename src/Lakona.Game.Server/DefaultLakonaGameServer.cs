@@ -291,6 +291,7 @@ internal sealed class DefaultLakonaGameServer : ILakonaGameServer
         await _sessions
             .CommitSessionBindingAsync(session, connectionId, cancellationToken)
             .ConfigureAwait(false);
+        GameResponsePublications.Bound(connectionId, session);
         if (binding.SessionBecameActive is { } snapshot)
         {
             await PublishSessionBoundAsync(snapshot, CancellationToken.None).ConfigureAwait(false);

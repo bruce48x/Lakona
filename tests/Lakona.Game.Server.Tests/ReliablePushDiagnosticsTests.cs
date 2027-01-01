@@ -40,7 +40,7 @@ public sealed partial class ReliablePushDiagnosticsTests
             }
             var dispatcher = new LocalClientNotificationCommandDispatcher(bindings[0].Resolver, sessions, evidence, clock);
             await using var router = new ClientNotificationCommandRouter(dispatcher, TestNotificationProfiles.JsonCommands(),
-                logger: evidence.CreateLogger<ClientNotificationCommandRouter>(), sessions: sessions, timeProvider: clock);
+                logger: evidence.CreateLogger<ClientNotificationCommandRouter>(), timeProvider: clock);
 
             if (concurrent)
                 await Task.WhenAll(keys.Select(key => Task.Run(() => SendAsync(key), Token)));

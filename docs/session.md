@@ -1274,9 +1274,17 @@ owner retains the record for framework replay.
 
 Before returning a service response, the runtime waits for notifications
 registered in that request's publication scope to finish target delivery.
-For a bound client request only notifications to its Game Session participate;
-internal RPCs without a bound client conservatively wait for their own published
-notifications before returning upstream. Actor work items propagate the scope
+The Game endpoint captures the requesting Game Session at admission. Only
+notifications to that session participate, even during a pending replacement,
+rollback, takeover or disconnect. Identity includes the session ID. Two
+sessions for the same player are distinct recipients.
+
+For an initially unbound client, a successful binding on the request's own
+connection sets the origin once. This also filters notifications queued
+earlier in the same login. A prepared binding, a login on another connection
+or a binding committed after the handler closes cannot change the selection.
+An unbound request that never establishes a session and an internal RPC both
+wait for all their own publications. Actor work items propagate the scope
 explicitly. Detached work after scope closure is outside this guarantee.
 
 Each notification queue work item reports delivery completion, including remote

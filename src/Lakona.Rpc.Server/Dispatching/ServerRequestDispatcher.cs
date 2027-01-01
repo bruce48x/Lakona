@@ -33,8 +33,10 @@ internal sealed class ServerRequestDispatcher
         var deferReceived = session.PayloadLogger is not null && _registry.IsTypedRequest(req.ServiceId, req.MethodId);
         if (!deferReceived) session.LogRequestReceived(req);
 
+        var admission = _requestGates.Count == 0 ? null :
+            new RpcSessionRequestGateContext(session.ConnectionInfo, req.ServiceId, req.MethodId);
         RpcServerResponse? rejection;
-        try { rejection = await EvaluateGatesAsync(session, req, ct).ConfigureAwait(false); }
+        try { rejection = admission is null ? null : await EvaluateGatesAsync(admission, req, ct).ConfigureAwait(false); }
         catch
         {
             if (deferReceived) session.LogRequestReceived(req);
@@ -48,7 +50,7 @@ internal sealed class ServerRequestDispatcher
 
         if (_registry.TryGetHandler(req.ServiceId, req.MethodId, out var sessionHandler))
         {
-            var work = DispatchRegistryHandlerAsync(session, req, sessionHandler, ct, startedAt);
+            var work = DispatchRegistryHandlerAsync(session, req, sessionHandler, admission, ct, startedAt);
             onEntered?.Invoke();
             return await work.ConfigureAwait(false);
         }
@@ -60,12 +62,8 @@ internal sealed class ServerRequestDispatcher
     }
 
     private async ValueTask<RpcServerResponse?> EvaluateGatesAsync(
-        RpcSession session, RpcRequestFrame req, CancellationToken ct)
+        RpcSessionRequestGateContext context, RpcRequestFrame req, CancellationToken ct)
     {
-        if (_requestGates.Count == 0)
-            return null;
-
-        var context = new RpcSessionRequestGateContext(session.ConnectionInfo, req.ServiceId, req.MethodId);
         foreach (var gate in _requestGates)
         {
             ct.ThrowIfCancellationRequested();
@@ -90,7 +88,7 @@ internal sealed class ServerRequestDispatcher
                     req.RequestId,
                     req.ServiceId,
                     req.MethodId,
-                    session.ConnectionId);
+                    context.Connection.ConnectionId);
                 return RpcServerResponse.InternalError(req.RequestId);
             }
 
@@ -114,10 +112,11 @@ internal sealed class ServerRequestDispatcher
         RpcSession session,
         RpcRequestFrame req,
         RpcSessionHandler sessionHandler,
+        RpcSessionRequestGateContext? admission,
         CancellationToken ct,
         long startedAt)
     {
-        using var publications = new RpcResponsePublicationScope(session.ConnectionId);
+        using var publications = new RpcResponsePublicationScope(session.ConnectionId, admission);
         RpcServerResponse response;
         try
         {

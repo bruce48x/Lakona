@@ -61,6 +61,7 @@ public sealed class GameHeartbeatService : IGameHeartbeatService
             return reply;
 
         var session = result.Session!.Value;
+        GameResponsePublications.Bound(connectionId, session);
         // A normal heartbeat must never resend the rolling history. Between
         // handshake and confirmation, new publications can advance its floor.
         var replay = await _sessions.IsReliableReplayPendingAsync(session, cancellationToken).ConfigureAwait(false);

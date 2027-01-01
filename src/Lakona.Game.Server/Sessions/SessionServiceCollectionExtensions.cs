@@ -115,7 +115,6 @@ public static class SessionServiceCollectionExtensions
                 logger,
                 notificationOptions.MaximumPendingPerSession,
                 notificationOptions.MaximumPendingPerProcess,
-                services.GetRequiredService<IGameSessionRegistry>(),
                 notificationOptions.MaximumPendingBytesPerSession,
                 notificationOptions.MaximumPendingBytesPerProcess)
             : new ClientNotificationCommandRouter(
@@ -127,7 +126,6 @@ public static class SessionServiceCollectionExtensions
                 logger,
                 notificationOptions.MaximumPendingPerSession,
                 notificationOptions.MaximumPendingPerProcess,
-                services.GetRequiredService<IGameSessionRegistry>(),
                 notificationOptions.MaximumPendingBytesPerSession,
                 notificationOptions.MaximumPendingBytesPerProcess);
     }

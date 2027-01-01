@@ -13,25 +13,27 @@ internal sealed class GameHandshakeRpcGate(
         RpcSessionRequestGateContext context,
         CancellationToken cancellationToken = default)
     {
-        if (context.ServiceId == GameHandshakeRpc.ServiceId &&
-            context.MethodId == GameHandshakeRpc.HandshakeMethodId)
+        var connectionId = context.Connection.ConnectionId;
+        var framework = context.ServiceId == GameHandshakeRpc.ServiceId;
+        var handshake = framework && context.MethodId == GameHandshakeRpc.HandshakeMethodId;
+        if (!handshake && !states.IsComplete(connectionId))
+            return RpcSessionRequestGateResult.Deny("HandshakeRequired");
+        // Recovery has its own binding checks and must progress while business admission is closed.
+        if (framework)
         {
+            GameResponsePublications.Begin(context, null);
             return RpcSessionRequestGateResult.Allow;
         }
-
-        if (!states.IsComplete(context.Connection.ConnectionId))
-            return RpcSessionRequestGateResult.Deny("HandshakeRequired");
-        // Framework recovery traffic must still progress while business admission is closed.
-        if (context.ServiceId == GameHandshakeRpc.ServiceId)
-            return RpcSessionRequestGateResult.Allow;
         if (readiness?.ListenerFailure is not null)
             return RpcSessionRequestGateResult.Deny("NodeUnavailable", RpcStatus.InternalError);
+        GameSessionKey? session = null;
         if (sessions is not null)
         {
-            var session = await sessions.GetCurrentSessionAsync(context.Connection.ConnectionId, cancellationToken).ConfigureAwait(false);
+            session = await sessions.GetCurrentSessionAsync(connectionId, cancellationToken).ConfigureAwait(false);
             if (session is not null && await sessions.IsReliableReplayPendingAsync(session.Value, cancellationToken).ConfigureAwait(false))
                 return RpcSessionRequestGateResult.Deny("ReliableReplayPending");
         }
+        GameResponsePublications.Begin(context, session);
         return RpcSessionRequestGateResult.Allow;
     }
 }

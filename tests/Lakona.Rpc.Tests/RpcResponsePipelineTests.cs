@@ -133,6 +133,85 @@ public sealed class RpcResponsePipelineTests
         Assert.Equal("RPC server failed to process the request.", response.ErrorMessage);
     }
 
+    [Fact]
+    public async Task Concurrent_requests_keep_their_own_admission_identity_and_only_handlers_can_publish()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        await using var transport = new RecordingTransport();
+        var registry = new RpcServiceRegistry();
+        var gate = new RecordingGate();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scopes = new List<RpcResponsePublicationScope>();
+        var deliveries = new List<uint>();
+        registry.Register(1, 1, async (_, request, token) =>
+        {
+            var scope = Assert.IsType<RpcResponsePublicationScope>(RpcResponsePublicationScope.Capture());
+            Assert.False(scope.IsClosed);
+            scopes.Add(scope);
+            var id = request.RequestId;
+            if (id == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+            }
+            RpcResponsePublicationScope.Register((_, _) =>
+            {
+                Assert.True(scope.IsClosed);
+                deliveries.Add(id);
+                return default;
+            });
+            return RpcServerResponse.Encode(id, RpcStatus.Ok, ReadOnlyMemory<byte>.Empty);
+        });
+        await using var session = CreateSession(transport, registry);
+        using var connection = new RpcConnectionChannel(transport, RpcKeepAliveOptions.Disabled);
+        var dispatcher = new ServerRequestDispatcher(registry, [gate], connection, new RecordingLogger());
+        var first = CallAsync(1);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(RpcStatus.Ok, await CallAsync(2));
+            Assert.Equal([2u], deliveries);
+            Assert.False(scopes[0].IsClosed);
+            Assert.True(scopes[1].IsClosed);
+        }
+        finally { release.TrySetResult(); }
+        Assert.Equal(RpcStatus.Ok, await first);
+        Assert.Equal([2u, 1u], deliveries);
+        Assert.Equal(gate.Requests[0].Connection.ConnectionId, gate.Requests[1].Connection.ConnectionId);
+        Assert.Equal(gate.Requests[0].MethodId, gate.Requests[1].MethodId);
+        Assert.Equal(gate.Requests[0].ServiceId, gate.Requests[1].ServiceId);
+        Assert.NotSame(gate.Requests[0], gate.Requests[1]);
+        Assert.Same(gate.Requests[0], scopes[0].Admission);
+        Assert.Same(gate.Requests[1], scopes[1].Admission);
+        Assert.Null(RpcResponsePublicationScope.Capture());
+
+        async Task<RpcStatus> CallAsync(uint id)
+        {
+            using var frame = RpcEnvelopeCodec.EncodeRequest(new RpcRequestEnvelope
+            {
+                RequestId = id, ServiceId = 1, MethodId = 1
+            });
+            using var request = RpcEnvelopeCodec.DecodeRequest(frame);
+            return await dispatcher.DispatchAsync(session, request, ct, Stopwatch.GetTimestamp());
+        }
+    }
+
+    private sealed class RecordingGate : IRpcSessionRequestGate
+    {
+        public List<RpcSessionRequestGateContext> Requests { get; } = [];
+
+        public async ValueTask<RpcSessionRequestGateResult> EvaluateAsync(
+            RpcSessionRequestGateContext context, CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            Assert.Null(RpcResponsePublicationScope.Capture());
+            Requests.Add(context);
+            return RpcSessionRequestGateResult.Allow;
+        }
+    }
+
     private static RpcSession CreateSession(ITransport transport, RpcServiceRegistry registry) =>
         new(transport, new JsonRpcSerializer(), registry, "response-pipeline", ownsTransport: false);
 

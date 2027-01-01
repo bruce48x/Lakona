@@ -12,7 +12,6 @@ internal sealed partial class ClientNotificationCommandRouter : IClientNotificat
 
     private readonly IReliablePushRuntime? _localOwner;
     private readonly ClientNotificationCommandFactory _commands;
-    private readonly IGameSessionRegistry? _sessions;
     private readonly LocalClientNotificationCommandDispatcher? _localDispatcher;
     private readonly IClusterMembership? _membership;
     private readonly IClientNotificationRemoteDispatcher? _remoteDispatcher;
@@ -31,14 +30,12 @@ internal sealed partial class ClientNotificationCommandRouter : IClientNotificat
         ILogger<ClientNotificationCommandRouter>? logger = null,
         int capacityPerSession = DefaultCapacityPerSession,
         int totalCapacity = DefaultTotalCapacity,
-        IGameSessionRegistry? sessions = null,
         int maximumPendingBytesPerSession = 128 * 1024 * 1024,
         int maximumPendingBytesPerProcess = 512 * 1024 * 1024,
         TimeProvider? timeProvider = null)
     {
         _localOwner = localOwner ?? throw new ArgumentNullException(nameof(localOwner));
         _commands = commands;
-        _sessions = sessions;
         _membership = membership;
         _remoteDispatcher = remoteDispatcher;
         _localNode = localNode;
@@ -57,14 +54,12 @@ internal sealed partial class ClientNotificationCommandRouter : IClientNotificat
         ILogger<ClientNotificationCommandRouter>? logger = null,
         int capacityPerSession = DefaultCapacityPerSession,
         int totalCapacity = DefaultTotalCapacity,
-        IGameSessionRegistry? sessions = null,
         int maximumPendingBytesPerSession = 128 * 1024 * 1024,
         int maximumPendingBytesPerProcess = 512 * 1024 * 1024,
         TimeProvider? timeProvider = null)
     {
         _localDispatcher = localDispatcher ?? throw new ArgumentNullException(nameof(localDispatcher));
         _commands = commands;
-        _sessions = sessions;
         _membership = membership;
         _remoteDispatcher = remoteDispatcher;
         _localNode = localNode;
@@ -103,18 +98,6 @@ internal sealed partial class ClientNotificationCommandRouter : IClientNotificat
                 methodId,
                 methodName,
                 payload));
-
-    private async ValueTask AwaitPublicationAsync(ClientNotificationWorkItem item, string connectionId, CancellationToken ct)
-    {
-        if (_sessions is not null)
-        {
-            var origin = await _sessions.GetCurrentSessionAsync(connectionId, ct).ConfigureAwait(false);
-            if (origin is not null && origin.Value != item.Session) return;
-        }
-        var status = await item.Completion.Task.WaitAsync(ct).ConfigureAwait(false);
-        if (status != ClientNotificationStatus.Accepted)
-            throw new InvalidOperationException($"Client notification publication failed: {status}.");
-    }
 
     private async ValueTask<ClientNotificationStatus> DeliverCommandAsync(
         GameSessionKey session,

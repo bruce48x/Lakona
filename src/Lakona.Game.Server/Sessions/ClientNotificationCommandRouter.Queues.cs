@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using Lakona.Rpc.Server;
 
 namespace Lakona.Game.Server.Sessions;
 
@@ -86,7 +85,7 @@ internal sealed partial class ClientNotificationCommandRouter
                         // The worker must take the same gate before it can run. Install
                         // the consumer before handing it ownership of this item.
                         queue.DrainTask ??= StartDrain(queue);
-                        RpcResponsePublicationScope.Register((connection, ct) => AwaitPublicationAsync(item, connection, ct));
+                        GameResponsePublications.Register(item.Session, item.Completion.Task);
                         queue.Items.Enqueue(item);
                         queue.PendingCount++;
                         return ClientNotificationStatus.Accepted;

@@ -51,6 +51,13 @@ sending, so a failed response write ends the Session without a second reply.
 See [error mapping](status-error-model.md#implementation-mapping) and
 [request telemetry](../observability.md#instrumentation-scopes).
 
+Each request that passes through admission gates carries that exact gate
+context into its response publication scope. Framework integrations can
+associate request metadata by object identity. Concurrent requests to the
+same method on one connection still have distinct contexts. The scope opens
+at handler entry and closes before delivery waits. Gates cannot register
+work for the handler's response. See the [Game notification ordering rules](../session.md#notification-and-response-publication-order).
+
 Admission is provisional until handler entry. The dispatcher rechecks Session
 cancellation around each asynchronous gate and before invoking the registered
 handler. Typed registrations also check after decoding and before and after
