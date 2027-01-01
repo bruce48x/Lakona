@@ -9,7 +9,11 @@ Each case starts an isolated Redis container and three ordinary Game servers:
 generated framework binding. Nodes share Redis Membership with separate TCP
 cluster endpoints. The coordinator removes Redis on success, failure, or
 cancellation. Abruptly killing the coordinator cannot guarantee cleanup;
-containers carry the label `dev.lakona.framework-benchmark=true`.
+containers carry the label `dev.lakona.framework-benchmark=true`. Docker
+records the full container ID in `case-command.json.redis.cid` under the
+case working directory. Shutdown checks the ID and the run-specific
+`dev.lakona.benchmark-owner` label before removal. If creation is uncertain,
+inspect that record and the container labels before any manual cleanup.
 
 `frontdoor.echo` uses a generated `LakonaGameClient` over WebSocket with
 MemoryPack. Each slot owns one persistent connection; Game handshakes finish

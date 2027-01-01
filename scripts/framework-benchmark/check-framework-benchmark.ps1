@@ -12,6 +12,9 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
+& pwsh -NoProfile -File (Join-Path $repositoryRoot "benchmarks/framework/tests/test-redis-ownership.ps1")
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 $arguments = @("test", $solution)
 if (-not $Restore) {
     $arguments += "--no-restore"

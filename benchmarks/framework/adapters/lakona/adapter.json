@@ -44,6 +44,8 @@
           "${adapterRoot}/redis.ps1",
           "-Name",
           "lakona-framework-benchmark-${runId}-${caseId}",
+          "-IdFile",
+          "${caseFile}.redis.cid",
           "-Port",
           "${redisPort}",
           "-Image",
@@ -58,6 +60,8 @@
           "${adapterRoot}/redis.ps1",
           "-Name",
           "lakona-framework-benchmark-${runId}-${caseId}",
+          "-IdFile",
+          "${caseFile}.redis.cid",
           "-Stop"
         ]
       }
