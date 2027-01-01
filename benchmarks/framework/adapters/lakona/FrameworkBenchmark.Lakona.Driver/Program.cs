@@ -30,25 +30,22 @@ internal static class DriverProgram
             var endpoint = command.Endpoints.TryGetValue("client", out var value)
                 ? value
                 : throw new InvalidDataException("The case command does not contain the client endpoint.");
-            var clients = await ConnectAsync(endpoint, command.ConnectionCount);
-            try
+            CaseResult? result = null;
+            await WithClientsAsync(
+                command.ConnectionCount, command.Timing.StartupTimeoutMilliseconds,
+                _ => new LakonaGameClient(new LakonaGameClientOptions(
+                    new WsTransport(endpoint), new MemoryPackRpcSerializer())),
+                (client, token) => client.ConnectAsync(token).AsTask(), async clients =>
             {
                 var requestIds = new RequestIdSource();
                 await RunWarmupAsync(clients, command, requestIds);
                 var calls = clients.Select(client =>
                     new Func<EchoRequest, CancellationToken, ValueTask<EchoResponse>>((request, token) =>
                         SendAsync(client, command.Workload, request, token))).ToArray();
-                var result = await MeasureAsync(command, calls, requestIds);
-                BenchmarkJson.Write(resultPath, result);
-                return 0;
-            }
-            finally
-            {
-                foreach (var client in clients)
-                {
-                    await client.DisposeAsync();
-                }
-            }
+                result = await MeasureAsync(command, calls, requestIds);
+            });
+            BenchmarkJson.Write(resultPath, result!);
+            return 0;
         }
         catch (Exception ex)
         {
@@ -57,27 +54,39 @@ internal static class DriverProgram
         }
     }
 
-    private static async Task<LakonaGameClient[]> ConnectAsync(string endpoint, int count)
+    internal static async Task WithClientsAsync<T>(
+        int count,
+        int startupMilliseconds,
+        Func<int, T> create,
+        Func<T, CancellationToken, Task> connect,
+        Func<IReadOnlyList<T>, Task> measure) where T : IAsyncDisposable
     {
-        var clients = Enumerable.Range(0, count)
-            .Select(_ => new LakonaGameClient(new LakonaGameClientOptions(
-                new WsTransport(endpoint),
-                new MemoryPackRpcSerializer())))
-            .ToArray();
+        var clients = new List<T>(count);
+        var failures = new List<Exception>();
         try
         {
-            await Task.WhenAll(clients.Select(client => client.ConnectAsync().AsTask()));
-            return clients;
+            for (var i = 0; i < count; i++) clients.Add(create(i));
+            using (var deadline = new CancellationTokenSource(startupMilliseconds))
+            {
+                // Capture synchronous throws too. No disposal while another connect is in flight.
+                var started = Task.WhenAll(clients.Select(async client => await connect(client, deadline.Token)));
+                try { await started; }
+                catch when (started.Exception is { } errors) { failures.AddRange(errors.InnerExceptions); }
+                if (failures.Count == 0) deadline.Token.ThrowIfCancellationRequested();
+            }
+            if (failures.Count == 0) await measure(clients);
         }
-        catch
+        catch (Exception error) { failures.Add(error); }
+        finally
         {
             foreach (var client in clients)
             {
-                await client.DisposeAsync();
+                try { await client.DisposeAsync(); }
+                catch (Exception error) { failures.Add(error); }
             }
-
-            throw;
         }
+
+        if (failures.Count > 0) throw new AggregateException("Benchmark client lifecycle failed.", failures);
     }
 
     internal static async Task<CaseResult> MeasureAsync(

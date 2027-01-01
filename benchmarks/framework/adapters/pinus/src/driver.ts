@@ -20,6 +20,7 @@ interface CaseCommand {
   connectionCount: number;
   seed: number;
   timing: {
+    startupTimeoutMilliseconds: number;
     warmupMilliseconds: number;
     measurementMilliseconds: number;
     requestTimeoutMilliseconds: number;
@@ -54,26 +55,53 @@ async function main(): Promise<void> {
   }
 
   const endpoint = new URL(command.endpoints.client);
-  const clients = await Promise.all(Array.from(
-    { length: command.connectionCount },
-    () => connect(endpoint)));
-  try {
+  const result = await withClients(endpoint, command.connectionCount, command.timing.startupTimeoutMilliseconds, async clients => {
     const ids = { value: 0 };
     if (command.timing.warmupMilliseconds > 0) {
       const warmupEnd = Date.now() + command.timing.warmupMilliseconds;
-      await Promise.all(clients.map(client => warmup(client, command, ids, warmupEnd)));
+      await join(clients.map(client => warmup(client, command, ids, warmupEnd)));
     }
 
-    const result = await measureClients(clients, command, ids);
-    writeFileSync(resultPath, `${JSON.stringify(result, null, 2)}\n`);
-  } finally {
-    for (const client of clients) {
-      client.disconnect();
-    }
+    return measureClients(clients, command, ids);
+  });
+  writeFileSync(resultPath, `${JSON.stringify(result, null, 2)}\n`);
+}
+
+function throwFailures(errors: unknown[]): void {
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) {
+    throw Object.assign(new Error(errors.map(String).join("\n")), { errors });
   }
 }
 
-async function connect(endpoint: URL): Promise<PomeloClient> {
+async function join(tasks: Promise<void>[]): Promise<void> {
+  const results = await Promise.allSettled(tasks);
+  throwFailures(results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
+}
+
+export async function withClients<T>(
+  endpoint: URL, count: number, startupMilliseconds: number,
+  use: (clients: PomeloClient[]) => Promise<T>,
+  create: (i: number) => PomeloClient = createClient): Promise<T> {
+  const clients: PomeloClient[] = [];
+  const failures: unknown[] = [];
+  let result!: T;
+  try {
+    for (let i = 0; i < count; i++) clients.push(create(i));
+    await join(clients.map(client => connect(client, endpoint, startupMilliseconds)));
+    result = await use(clients);
+  } catch (error) {
+    failures.push(error);
+  } finally {
+    for (const client of clients) {
+      try { client.disconnect(); } catch (error) { failures.push(error); }
+    }
+  }
+  throwFailures(failures);
+  return result;
+}
+
+function createClient(): PomeloClient {
   const root: any = globalThis;
   root.window = root;
   const protocol = require("pinus-protocol");
@@ -93,21 +121,28 @@ async function connect(endpoint: URL): Promise<PomeloClient> {
 
   const modulePath = require.resolve("pomelo-jsclient-websocket");
   delete require.cache[modulePath];
-  const client = require(modulePath) as PomeloClient;
-  await new Promise<void>((accept, reject) => {
-    const onError = (error: unknown) => reject(error instanceof Error ? error : new Error(String(error)));
-    client.once("io-error", onError);
-    client.init({
-      host: endpoint.hostname,
-      port: Number(endpoint.port),
-      user: {},
-      handshakeCallback: () => undefined
-    }, () => {
-      client.removeListener("io-error", onError);
-      accept();
+  return require(modulePath) as PomeloClient;
+}
+
+async function connect(client: PomeloClient, endpoint: URL, startupMilliseconds: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  let onError!: (error: unknown) => void;
+  try {
+    await new Promise<void>((accept, reject) => {
+      onError = error => reject(error instanceof Error ? error : new Error(String(error)));
+      client.once("io-error", onError);
+      timer = setTimeout(() => reject(new TimeoutError("Pinus startup timed out.")), startupMilliseconds);
+      client.init({
+        host: endpoint.hostname,
+        port: Number(endpoint.port),
+        user: {},
+        handshakeCallback: () => undefined
+      }, accept);
     });
-  });
-  return client;
+  } finally {
+    if (timer) clearTimeout(timer);
+    client.removeListener("io-error", onError);
+  }
 }
 
 async function warmup(
@@ -134,7 +169,7 @@ export async function measureClients(clients: PomeloClient[], command: CaseComma
   const accumulator = new Accumulator(command);
   const end = process.hrtime.bigint() + BigInt(command.timing.measurementMilliseconds) * 1_000_000n;
   const drainEnd = end + BigInt(command.timing.drainTimeoutMilliseconds) * 1_000_000n;
-  await Promise.all(clients.map(client => measure(client, command, ids, accumulator, end, drainEnd)));
+  await join(clients.map(client => measure(client, command, ids, accumulator, end, drainEnd)));
   return accumulator.result(command);
 }
 

@@ -6,6 +6,39 @@ namespace FrameworkBenchmark.Lakona.Tests;
 
 public sealed class DrainTests
 {
+    private sealed class Probe(int index, List<int> disposed) : IAsyncDisposable
+    {
+        public int Index => index;
+
+        public ValueTask DisposeAsync()
+        {
+            disposed.Add(index);
+            if (index == 0) throw new InvalidOperationException("cleanup");
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClientScopeDrainsAllConnectionsAndRetainsBothErrors(bool creating)
+    {
+        var disposed = new List<int>();
+        var settled = false;
+        var failure = await Assert.ThrowsAsync<AggregateException>(() => DriverProgram.WithClientsAsync(
+            3, 10000, i => creating && i == 2 ? throw new InvalidOperationException("create") : new Probe(i, disposed),
+            async (client, token) =>
+            {
+                if (client.Index == 1) throw new InvalidOperationException("connect");
+                await Task.Yield();
+                Assert.Empty(disposed);
+                settled = true;
+            }, _ => throw new InvalidOperationException("must not measure")));
+        Assert.Equal(!creating, settled);
+        Assert.Equal(creating ? [0, 1] : new[] { 0, 1, 2 }, disposed);
+        Assert.Equal([creating ? "create" : "connect", "cleanup"], failure.InnerExceptions.Select(e => e.Message));
+    }
+
     [Theory]
     [InlineData(10000, 40, true)]
     [InlineData(40, 10000, false)]

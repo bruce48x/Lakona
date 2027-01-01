@@ -6,6 +6,7 @@ const {
   createPayload,
   quantizeUpperBound,
   measureClients,
+  withClients,
   request
 } = require("../dist/driver");
 const { ownerNumber, targetKey, workerNode } = require("../dist/routing");
@@ -79,6 +80,38 @@ class FakeClient extends EventEmitter {
     this.callback(value);
   }
 }
+
+test("partial startup joins late handshakes and preserves every cleanup failure", async () => {
+  const disposed = [];
+  let late = false;
+  const clients = Array.from({ length: 3 }, (_, i) => Object.assign(new FakeClient(), {
+    init(_options, done) {
+      if (i === 1) this.emit("io-error", new Error("connect"));
+      else if (i === 2) setImmediate(() => { late = true; done(); });
+      else done();
+    },
+    disconnect() {
+      disposed.push([i, late]);
+      if (i !== 1) throw new Error("cleanup " + i);
+    }
+  }));
+  await assert.rejects(withClients(new URL("ws://localhost:1111"), 3, 1000, async () => assert.fail(),
+    i => clients[i]), e => {
+      assert.deepEqual(e.errors.map(error => error.message), ["connect", "cleanup 0", "cleanup 2"]);
+      return true;
+    });
+  assert.deepEqual(disposed, [[0, true], [1, true], [2, true]]);
+  clients.forEach(client => assert.equal(client.listenerCount("io-error"), 0));
+});
+
+test("startup timeout disconnects a client whose init never calls back", async () => {
+  let closed = 0;
+  const client = Object.assign(new FakeClient(), { init() {}, disconnect() { closed++; } });
+  await assert.rejects(withClients(new URL("ws://localhost:1111"), 1, 10, async () => assert.fail(),
+    () => client), /startup timed out/);
+  assert.equal(closed, 1);
+  assert.equal(client.listenerCount("io-error"), 0);
+});
 
 const command = (requestTimeoutMilliseconds, drainTimeoutMilliseconds) => ({
   schemaVersion: "1", caseId: "test", framework: "pinus", workload: "frontdoor.echo",
