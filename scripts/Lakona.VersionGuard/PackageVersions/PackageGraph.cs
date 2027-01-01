@@ -16,7 +16,7 @@ internal sealed class PackageGraph
         var graph = new PackageGraph(byPath);
         foreach (var project in projects)
         {
-            foreach (var dependencyPath in project.ProjectReferences.Concat(project.VersionSourceReferences))
+            foreach (var dependencyPath in project.ProjectReferences.Union(project.VersionSourceReferences, StringComparer.Ordinal))
             {
                 if (!byPath.ContainsKey(dependencyPath))
                     continue;
@@ -41,27 +41,54 @@ internal sealed class PackageGraph
         return reverseEdges.TryGetValue(dependencyPath, out var consumers) ? consumers : [];
     }
 
-    public string DescribePath(string consumerPath, string dependencyPath)
+    public IEnumerable<(string Path, string Root)> PropagateFrom(IEnumerable<string> roots)
     {
-        var queue = new Queue<(string Path, List<string> Chain)>();
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        queue.Enqueue((consumerPath, [consumerPath]));
-        visited.Add(consumerPath);
+        var scheduled = new HashSet<string>(StringComparer.Ordinal);
+        var work = new Queue<(string Path, string Root)>();
+        foreach (var root in roots)
+            if (scheduled.Add(root)) work.Enqueue((root, root));
 
-        while (queue.Count > 0)
+        while (work.TryDequeue(out var current))
         {
-            var (current, chain) = queue.Dequeue();
-            if (string.Equals(current, dependencyPath, StringComparison.Ordinal))
-                return string.Join(" -> ", chain.Select(path => byPath[path].PackageId));
+            yield return current;
+            foreach (var consumer in ConsumersOf(current.Path))
+                if (scheduled.Add(consumer)) work.Enqueue((consumer, current.Root));
+        }
+    }
 
+    public string DescribeRequirement(string path, string root)
+    {
+        var reason = path == root
+            ? $"{byPath[path].PackageId} changed its packed inputs."
+            : $"{FindPath(path, root)} requires a new consumer package version because {byPath[root].PackageId} changed.";
+        return FindPath(path, path) is { } cycle ? $"{reason} Dependency cycle: {cycle}." : reason;
+    }
+
+    // Require at least one edge. A path back to the start identifies a real
+    // cycle, unlike a second arrival at a shared consumer in a diamond.
+    private string? FindPath(string consumerPath, string dependencyPath)
+    {
+        var queue = new Queue<string>();
+        var parent = new Dictionary<string, string?>(StringComparer.Ordinal) { [consumerPath] = null };
+        queue.Enqueue(consumerPath);
+
+        while (queue.TryDequeue(out var current))
+        {
             foreach (var next in byPath[current].ProjectReferences.Concat(byPath[current].VersionSourceReferences))
             {
-                if (!byPath.ContainsKey(next) || !visited.Add(next))
-                    continue;
-                queue.Enqueue((next, [.. chain, next]));
+                if (next == dependencyPath)
+                {
+                    var chain = new Stack<string>();
+                    chain.Push(byPath[next].PackageId);
+                    for (string? path = current; path is not null; path = parent[path])
+                        chain.Push(byPath[path].PackageId);
+                    return string.Join(" -> ", chain);
+                }
+                if (byPath.ContainsKey(next) && parent.TryAdd(next, current))
+                    queue.Enqueue(next);
             }
         }
 
-        return $"{byPath[consumerPath].PackageId} -> {byPath[dependencyPath].PackageId}";
+        return null;
     }
 }

@@ -9,44 +9,28 @@ internal static class PackageVersionGuard
     {
         var baseByPath = baseProjects.ToDictionary(project => project.ProjectPath, StringComparer.Ordinal);
         var graph = PackageGraph.Create(headProjects);
-        var required = new HashSet<string>(StringComparer.Ordinal);
-        var reasons = new Dictionary<string, string>(StringComparer.Ordinal);
-        var work = new Queue<(string PropagationSource, string RootCause)>();
+        var required = new Dictionary<string, string>(StringComparer.Ordinal);
+        var roots = new List<string>();
         var repositoryRoot = FindRepositoryRoot(headProjects);
 
         foreach (var project in headProjects)
         {
-            var artifactChanged = HasArtifactChange(project, baseByPath, changedPaths, repositoryRoot);
-            if (!artifactChanged)
-                continue;
-
-            required.Add(project.ProjectPath);
-            reasons[project.ProjectPath] = $"{project.PackageId} changed its packed inputs.";
-            if (HasDirectContentChange(project, changedPaths, repositoryRoot))
-                work.Enqueue((project.ProjectPath, project.ProjectPath));
+            var direct = HasDirectContentChange(project, changedPaths, repositoryRoot);
+            if (direct || VersionChanged(project, baseByPath))
+                required.Add(project.ProjectPath, project.ProjectPath);
+            if (direct) roots.Add(project.ProjectPath);
         }
 
-        var propagated = new HashSet<string>(StringComparer.Ordinal);
-        while (work.Count > 0)
-        {
-            var (propagationSource, rootCause) = work.Dequeue();
-            if (!propagated.Add(propagationSource)) continue;
-            foreach (var consumerPath in graph.ConsumersOf(propagationSource))
-            {
-                if (required.Add(consumerPath))
-                {
-                    var chain = graph.DescribePath(consumerPath, rootCause);
-                    reasons[consumerPath] = $"{chain} requires a new consumer package version because {graph[rootCause].PackageId} changed.";
-                }
+        // A previous version bump may satisfy this node while an input change
+        // in the current comparison still has to reach its downstream consumers.
+        foreach (var (path, root) in graph.PropagateFrom(roots))
+            required.TryAdd(path, root);
 
-                work.Enqueue((consumerPath, rootCause));
-            }
-        }
-
-        var failures = required
+        var failures = required.Keys
             .Select(path => graph[path])
             .Where(project => !VersionChanged(project, baseByPath))
-            .Select(project => new PackageVersionFailure(project.PackageId, project.Version, reasons[project.ProjectPath]))
+            .Select(project => new PackageVersionFailure(project.PackageId, project.Version,
+                graph.DescribeRequirement(project.ProjectPath, required[project.ProjectPath])))
             .OrderBy(failure => failure.PackageId, StringComparer.Ordinal)
             .ToArray();
 
@@ -66,18 +50,6 @@ internal static class PackageVersionGuard
 
         var directory = Path.GetDirectoryName(project.ProjectPath)!.Replace('\\', '/').TrimEnd('/') + "/";
         return changedPaths.Any(path => PackageProjectReader.NormalizePath(path).StartsWith(directory, StringComparison.Ordinal));
-    }
-
-    private static bool HasArtifactChange(
-        PackageProject project,
-        IReadOnlyDictionary<string, PackageProject> baseByPath,
-        IReadOnlyCollection<string> changedPaths,
-        string repositoryRoot)
-    {
-        if (VersionChanged(project, baseByPath))
-            return true;
-
-        return HasDirectContentChange(project, changedPaths, repositoryRoot);
     }
 
     private static bool HasPackedInputChange(PackageProject project, IReadOnlyCollection<string> changedPaths)

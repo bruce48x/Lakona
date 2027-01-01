@@ -237,19 +237,30 @@ the reverse dependency graph.
 
 ```mermaid
 flowchart TD
-    C["Find every package where<br/>artifactChanged = true"] --> I["Add each changed package to<br/>required set and work queue"]
+    C["Add changed artifacts to the required set"] --> I["Schedule each package with changed<br/>packed inputs in this comparison"]
     I --> W{"Work queue empty?"}
     W -- "No" --> P["Pop one changed or affected package"]
     P --> R["Enumerate reverse-edge consumers"]
     R --> M{"Another consumer?"}
     M -- "No" --> W
-    M -- "Yes" --> U{"Consumer already required?"}
-    U -- "No" --> A["Add consumer to required set<br/>and work queue"]
+    M -- "Yes" --> U{"Consumer already scheduled?"}
+    U -- "No" --> A["Record first reason if missing<br/>and schedule the consumer"]
     U -- "Yes" --> M
     A --> M
     W -- "Yes" --> V["Compare required targets with versionChanged"]
     V --> F["Report every required package<br/>whose version did not change"]
 ```
+
+The required set records each package's first reason. A separate set tracks
+packages already scheduled in this comparison. The breadth-first walk follows
+project references and version sources, so shared consumers enter the queue
+once even when several roots reach them. A version change outside the current
+range cannot start propagation by itself. A package that already bumped still
+passes on changes from dependencies in the current range.
+
+A reachable cycle terminates under the same rule. A missing bump on a cycle
+includes the return path in its diagnostic. A cycle alone adds no bump or
+separate guard failure.
 
 The transitive walk is required. If `B` changes, `A -> B` must bump. Once `A`
 bumps, `C -> A` must also bump so `C`'s `.nuspec` points at the new `A`

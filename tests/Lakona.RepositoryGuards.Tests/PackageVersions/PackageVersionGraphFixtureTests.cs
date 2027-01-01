@@ -154,6 +154,76 @@ public sealed class PackageVersionGraphFixtureTests
     }
 
     [Fact]
+    public void PackageVersionGuard_MultipleRootsMeetAtAnAlreadyBumpedDiamond()
+    {
+        var a = Project("src/A/A.csproj", "A", "1.0.0");
+        var b = Project("src/B/B.csproj", "B", "1.0.0");
+        var left = Project("src/Left/Left.csproj", "Left", "1.0.0", a.ProjectPath)
+            with { VersionSourceReferences = [a.ProjectPath] };
+        var right = Project("src/Right/Right.csproj", "Right", "1.0.0", a.ProjectPath, b.ProjectPath);
+        var middle = Project("src/Middle/Middle.csproj", "Middle", "1.0.0", left.ProjectPath, right.ProjectPath);
+        var leaf = Project("src/Leaf/Leaf.csproj", "Leaf", "1.0.0", versionSources: [middle.ProjectPath]);
+        var baseline = new[] { a, b, left, right, middle, leaf };
+        var candidate = new[] { a, b, left, right, middle with { Version = "1.1.0" }, leaf };
+        var graph = PackageGraph.Create(candidate);
+
+        Assert.Equal([left.ProjectPath, right.ProjectPath], graph.ConsumersOf(a.ProjectPath));
+        var visits = graph.PropagateFrom([a.ProjectPath, b.ProjectPath, a.ProjectPath]).ToArray();
+        Assert.Equal(candidate.Select(project => project.ProjectPath), visits.Select(visit => visit.Path));
+        Assert.Equal(a.ProjectPath, visits[^1].Root);
+        var result = PackageVersionGuard.Evaluate(baseline, candidate, ["src/A/A.cs", "src/B/B.cs"]);
+        Assert.Equal(["A", "B", "Leaf", "Left", "Right"], result.Failures.Select(item => item.PackageId));
+        var failure = Assert.Single(result.Failures, item => item.PackageId == "Leaf");
+        Assert.Contains("Leaf -> Middle -> Left -> A", failure.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("cycle", failure.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PackageVersionGuard_UsesTheCurrentRangeEvenWhenOtherVersionsAlreadyChanged()
+    {
+        var a = Project("src/A/A.csproj", "A", "1.0.0");
+        var b = Project("src/B/B.csproj", "B", "1.0.0");
+        var middle = Project("src/M/M.csproj", "M", "1.0.0", a.ProjectPath, b.ProjectPath);
+        var leaf = Project("src/C/C.csproj", "C", "1.0.0", middle.ProjectPath);
+        var baseline = new[] { a, b, middle, leaf };
+        var candidate = new[] { a with { Version = "1.0.1" }, b, middle with { Version = "1.0.1" }, leaf };
+
+        Assert.Empty(PackageVersionGuard.Evaluate(baseline, candidate, []).Failures);
+        var result = PackageVersionGuard.Evaluate(baseline, candidate, ["src/B/B.cs"]);
+        Assert.Equal(["B", "C"], result.Failures.Select(item => item.PackageId));
+        Assert.Contains("C -> M -> B", result.Failures[1].Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PackageVersionGuard_VisitsASelfReferenceOnceAndDiagnosesTheCycle()
+    {
+        var project = Project("src/A/A.csproj", "A", "1.0.0", versionSources: ["src/A/A.csproj"]);
+        var graph = PackageGraph.Create([project]);
+        Assert.Single(graph.PropagateFrom([project.ProjectPath]));
+        var result = PackageVersionGuard.Evaluate([project], [project], ["src/A/A.cs"]);
+        Assert.Contains("cycle: A -> A", Assert.Single(result.Failures).Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PackageVersionGuard_ExplainsVersionSourceCyclesOnlyOnExistingFailures()
+    {
+        var a = Project("src/A/A.csproj", "A", "1.0.0", versionSources: ["src/B/B.csproj"]);
+        var b = Project("src/B/B.csproj", "B", "1.0.0", versionSources: [a.ProjectPath]);
+        var c = Project("src/C/C.csproj", "C", "1.0.0", b.ProjectPath);
+        var baseline = new[] { a, b, c };
+        var result = PackageVersionGuard.Evaluate(baseline, baseline, ["src/A/A.cs"]);
+        Assert.Equal(["A", "B", "C"], result.Failures.Select(item => item.PackageId));
+        Assert.Contains("cycle: A -> B -> A", result.Failures[0].Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("cycle: B -> A -> B", result.Failures[1].Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("C -> B -> A", result.Failures[2].Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("cycle", result.Failures[2].Reason, StringComparison.OrdinalIgnoreCase);
+
+        var bumped = baseline.Select(project => project with { Version = "1.0.1" }).ToArray();
+        Assert.Empty(PackageVersionGuard.Evaluate(baseline, bumped, ["src/A/A.cs"]).Failures);
+        Assert.Empty(PackageVersionGuard.Evaluate(baseline, baseline, []).Failures);
+    }
+
+    [Fact]
     public void PackageVersionGuard_UsesVersionSourceEdges()
     {
         var baseProjects = new[]
