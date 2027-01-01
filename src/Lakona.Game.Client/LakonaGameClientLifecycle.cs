@@ -82,9 +82,37 @@ namespace Lakona.Game.Client
         public bool ReliablePushAckRequired => _core.ReliablePushAckRequired;
         public TimeSpan SessionResumeWindow => _core.SessionResumeWindow;
 
-        public ValueTask StartSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+        public async ValueTask StartSessionAsync(string sessionId, CancellationToken cancellationToken = default)
         {
-            return _core.StartSessionAsync(sessionId, cancellationToken);
+            RpcClientRuntime owner;
+            ClientSessionController.SessionLoad? load;
+            lock (_stateGate)
+            {
+                owner = RequireLiveConnection();
+                cancellationToken.ThrowIfCancellationRequested();
+                load = _core.BeginManualSession(sessionId);
+            }
+            if (load is null) return;
+            using (load)
+            {
+                var sequence = await load.LoadAsync(cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
+                lock (_stateGate)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!ReferenceEquals(RequireLiveConnection(), owner) || !load.TryCommit(sequence))
+                        throw new InvalidOperationException("The Game Session changed during cursor loading.");
+                }
+            }
+        }
+
+        // Called under _stateGate. The API proxy can outlive a draining connection.
+        private RpcClientRuntime RequireLiveConnection()
+        {
+            if (_disposal is not null) throw new ObjectDisposedException("LakonaGameClient");
+            if (!_apiReady || _connectionState != LakonaGameConnectionState.Connected ||
+                _rpcClient is null || _rpcClient.ConnectionState != RpcClientConnectionState.Connected)
+                throw new InvalidOperationException("A manual Game Session requires a live connection.");
+            return _rpcClient;
         }
 
         public void EnsureApiReady()
@@ -282,17 +310,22 @@ namespace Lakona.Game.Client
                 GameSessionNotificationRpcIds.EstablishedNotificationId, async payload =>
                 {
                     CancellationToken token;
+                    ClientSessionController.SessionLoad? load;
+                    var established = LakonaInternalCodec.DecodeGameSessionEstablished(payload);
                     lock (_stateGate)
                     {
                         if (!CanApplyFrameworkNotification(client, isCandidate)) return;
                         token = ReferenceEquals(_rpcClient, client) && _apiReady ? _lifetime.Token : candidateToken;
+                        load = _core.BeginGameSessionEstablished(established);
                     }
-                    var apply = await _core.PrepareGameSessionEstablishedAsync(
-                        LakonaInternalCodec.DecodeGameSessionEstablished(payload), token).ConfigureAwait(_scheduler.IsSingleThreaded);
-                    lock (_stateGate)
+                    if (load is null) return;
+                    using (load)
                     {
-                        if (!CanApplyFrameworkNotification(client, isCandidate)) return;
-                        apply();
+                        var sequence = await load.LoadAsync(token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                        lock (_stateGate)
+                        {
+                            if (!CanApplyFrameworkNotification(client, isCandidate) || !load.TryCommit(sequence)) return;
+                        }
                     }
                     using var acknowledgement = await client.CallRawAsync(GameSessionEstablishedRpcIds.ServiceId,
                         GameSessionEstablishedRpcIds.AckMethodId, ReadOnlyMemory<byte>.Empty, token)

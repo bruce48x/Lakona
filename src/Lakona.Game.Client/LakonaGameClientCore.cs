@@ -73,27 +73,19 @@ namespace Lakona.Game.Client
             GameSessionEstablished established,
             CancellationToken cancellationToken = default)
         {
-            var apply = await PrepareGameSessionEstablishedAsync(established, cancellationToken)
-                .ConfigureAwait(_scheduler.IsSingleThreaded);
-            apply();
+            using var load = BeginGameSessionEstablished(established);
+            if (load is null) return;
+            var sequence = await load.LoadAsync(cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
+            load.TryCommit(sequence);
         }
 
-        // Read external cursor storage before committing under the connection owner's lock.
-        internal async ValueTask<Action> PrepareGameSessionEstablishedAsync(
-            GameSessionEstablished established, CancellationToken cancellationToken)
-        {
-            ValidateSessionEstablished(established);
-            var sequence = await _reliablePush.LoadSessionSequenceAsync(established.SessionId, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
-            return () => _sessions.StartSession(established.SessionId, sequence, established.ResumeTicket);
-        }
-
-        private static void ValidateSessionEstablished(GameSessionEstablished established)
+        internal ClientSessionController.SessionLoad? BeginGameSessionEstablished(GameSessionEstablished established)
         {
             if (established == null) throw new ArgumentNullException(nameof(established));
-            if (string.IsNullOrWhiteSpace(established.ResumeTicket))
-            {
+            var ticket = established.ResumeTicket;
+            if (string.IsNullOrWhiteSpace(ticket))
                 throw new InvalidOperationException("Game session resume ticket is required.");
-            }
+            return _sessions.BeginLoad(established.SessionId, ticket);
         }
 
         public void ApplyServerHello(GameServerHello hello)
@@ -388,24 +380,14 @@ namespace Lakona.Game.Client
             string sessionId,
             CancellationToken cancellationToken = default)
         {
-            if (Snapshot.Phase == ClientSessionPhase.ConnectionFailed)
-            {
-                return;
-            }
-
-            await _reliablePush
-                .StartSessionAsync(sessionId, cancellationToken)
-                .ConfigureAwait(_scheduler.IsSingleThreaded);
-            if (Snapshot.Phase == ClientSessionPhase.ConnectionFailed)
-            {
-                _reliablePush.Reset();
-                return;
-            }
-
-            _sessions.StartSession(
-                sessionId,
-                _reliablePush.LastReceivedSequence);
+            using var load = _sessions.BeginLoad(sessionId, null);
+            if (load is null) return;
+            var sequence = await load.LoadAsync(cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
+            load.TryCommit(sequence);
         }
+
+        internal ClientSessionController.SessionLoad? BeginManualSession(string sessionId) =>
+            _sessions.BeginLoad(sessionId, null, managedManual: true);
 
         internal bool TryBeginRecovery(bool hasFactory, out string? failure) =>
             _sessions.TryBeginRecovery(hasFactory, out failure);
@@ -450,6 +432,7 @@ namespace Lakona.Game.Client
 
         public async ValueTask DisposeAsync()
         {
+            _sessions.Close();
             lock (_receiptLock)
             {
                 _receiptRuntime = null;

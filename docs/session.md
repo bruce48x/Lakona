@@ -540,6 +540,24 @@ heartbeat, and reliable-push state. The initial `ConnectAsync` synchronization
 context is retained across replacement RPC connections. Recovery completes its
 replay heartbeat before reporting the new connection as recovered.
 
+The C# generated client normally learns its session from the server's
+establishment notification. For a manually managed login, call
+`StartSessionAsync` only on a live, ready connection without a session. This
+creates a local binding without a resume ticket. Repeating the active ID does
+nothing and keeps the current cursor. A different ID, a pending establishment,
+a terminal session or a reconnecting connection rejects manual initialization
+with `InvalidOperationException`. Disposal rejects it with
+`ObjectDisposedException`. Existing wrappers that manually switched IDs must
+wait for the new server establishment or use a separate client.
+
+Custom wrappers using `LakonaGameClientCore` directly can still start a new
+identity. A change of identity clears the old ticket. A manual start for the
+same ticketed ID preserves the existing binding. A later start, end, terminal
+outcome or disposal invalidates a pending cursor load. The direct Core ignores
+a superseded result. The generated client reports a failed manual start.
+Each snapshot reads the session identity and its current receipt cursor
+together, including receipts processed since the session started.
+
 The generated client's `ConnectionState` is a synchronized
 `LakonaGameConnectionState`, independent of `Snapshot.Phase`:
 

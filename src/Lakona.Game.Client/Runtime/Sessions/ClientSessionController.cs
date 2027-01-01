@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Lakona.Game.Abstractions;
 using Lakona.Game.Client.ReliablePush;
 
@@ -10,6 +12,8 @@ namespace Lakona.Game.Client.Sessions
         private readonly object _gate = new object();
         private ClientSessionSnapshot _snapshot = new ClientSessionSnapshot(ClientSessionPhase.SignedOut, null, 0);
         private string? _resumeTicket;
+        private SessionLoad? _pending;
+        private bool _closed;
 
         public ClientSessionController(ReliablePushInbox? reliablePushInbox = null)
         {
@@ -50,17 +54,92 @@ namespace Lakona.Game.Client.Sessions
             lock (_gate) Reset(ClientSessionPhase.ConnectionFailed, failure: failure);
         }
 
-        public void StartSession(string sessionId, long lastReliableSequence = 0) =>
-            StartSession(sessionId, lastReliableSequence, null);
-
-        internal void StartSession(string sessionId, long lastReliableSequence, string? ticket)
+        public void StartSession(string sessionId, long lastReliableSequence = 0)
         {
             lock (_gate)
             {
+                ThrowIfClosed();
                 if (_snapshot.Phase == ClientSessionPhase.ConnectionFailed) return;
-                _reliablePushInbox.StartSession(sessionId, lastReliableSequence);
-                if (ticket is not null || _snapshot.SessionId != sessionId) _resumeTicket = ticket;
-                _snapshot = new ClientSessionSnapshot(ClientSessionPhase.Active, sessionId, lastReliableSequence);
+                if (_resumeTicket is not null && _snapshot.SessionId == sessionId) return;
+                Publish(sessionId, lastReliableSequence, null);
+            }
+        }
+
+        // One reservation owns each storage read. Reusing an ID after an end or
+        // replacement cannot make an earlier reservation current again.
+        internal SessionLoad? BeginLoad(string sessionId, string? ticket, bool managedManual = false)
+        {
+            lock (_gate)
+            {
+                ThrowIfClosed();
+                if (string.IsNullOrWhiteSpace(sessionId))
+                    throw new ArgumentException("Session id is required.", nameof(sessionId));
+                if (managedManual)
+                {
+                    if (_pending is not null)
+                        throw new InvalidOperationException("A Game Session is already being established.");
+                    if (_snapshot.Phase == ClientSessionPhase.Active && _snapshot.SessionId == sessionId) return null;
+                    if (_snapshot.Phase != ClientSessionPhase.Ready)
+                        throw new InvalidOperationException("A manual Game Session requires a ready, unbound connection.");
+                }
+                if (_snapshot.Phase == ClientSessionPhase.ConnectionFailed) return null;
+                if (ticket is null && _resumeTicket is not null && _snapshot.SessionId == sessionId) return null;
+                return _pending = new SessionLoad(this, sessionId, ticket);
+            }
+        }
+
+        private void Publish(string sessionId, long sequence, string? ticket)
+        {
+            _reliablePushInbox.StartSession(sessionId, sequence);
+            _pending = null;
+            _resumeTicket = ticket;
+            _snapshot = new ClientSessionSnapshot(ClientSessionPhase.Active, sessionId, sequence);
+        }
+
+        internal void Close()
+        {
+            lock (_gate)
+            {
+                _closed = true;
+                _pending = null;
+            }
+        }
+
+        private void ThrowIfClosed()
+        {
+            if (_closed) throw new ObjectDisposedException(nameof(LakonaGameClientCore));
+        }
+
+        internal sealed class SessionLoad : IDisposable
+        {
+            private readonly ClientSessionController _owner;
+            private readonly string _id;
+            private readonly string? _ticket;
+
+            internal SessionLoad(ClientSessionController owner, string id, string? ticket)
+            {
+                _owner = owner;
+                _id = id;
+                _ticket = ticket;
+            }
+
+            internal ValueTask<long> LoadAsync(CancellationToken token) =>
+                _owner._reliablePushInbox.LoadSessionSequenceAsync(_id, token);
+
+            internal bool TryCommit(long sequence)
+            {
+                lock (_owner._gate)
+                {
+                    if (!ReferenceEquals(_owner._pending, this)) return false;
+                    _owner.Publish(_id, sequence, _ticket);
+                    return true;
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (_owner._gate)
+                    if (ReferenceEquals(_owner._pending, this)) _owner._pending = null;
             }
         }
 
@@ -106,7 +185,11 @@ namespace Lakona.Game.Client.Sessions
         {
             lock (_gate)
             {
-                if (IsTerminalPhase(_snapshot.Phase)) return;
+                if (IsTerminalPhase(_snapshot.Phase))
+                {
+                    _pending = null;
+                    return;
+                }
                 _resumeTicket = null;
                 SetPhase(ClientSessionPhase.RefreshRequired);
             }
@@ -116,14 +199,21 @@ namespace Lakona.Game.Client.Sessions
         {
             if (notice is null) throw new ArgumentNullException(nameof(notice));
             lock (_gate)
-                if (_snapshot.SessionId is not null && !IsTerminalPhase(_snapshot.Phase))
-                    Reset(ClientSessionPhase.Terminated, notice);
+            {
+                // A notice may arrive before the first cursor load publishes an ID.
+                if (_snapshot.SessionId is null && _pending is null) return;
+                _pending = null;
+                if (!IsTerminalPhase(_snapshot.Phase)) Reset(ClientSessionPhase.Terminated, notice);
+            }
         }
 
         public void MarkStateLost()
         {
             lock (_gate)
+            {
+                _pending = null;
                 if (!IsTerminalPhase(_snapshot.Phase)) Reset(ClientSessionPhase.StateLost);
+            }
         }
 
         public void EndSession()
@@ -134,14 +224,19 @@ namespace Lakona.Game.Client.Sessions
         private void Reset(ClientSessionPhase phase, SessionTerminationNotice? termination = null,
             ClientConnectionFailure? failure = null)
         {
+            _pending = null;
             _reliablePushInbox.Reset();
             _resumeTicket = null;
             _snapshot = new ClientSessionSnapshot(phase, null, 0, termination, failure);
         }
 
-        private void SetPhase(ClientSessionPhase phase) =>
+        private void SetPhase(ClientSessionPhase phase)
+        {
+            if (phase is ClientSessionPhase.Reconnecting or ClientSessionPhase.RefreshRequired or ClientSessionPhase.Connecting)
+                _pending = null;
             _snapshot = new ClientSessionSnapshot(phase, _snapshot.SessionId, _snapshot.LastReliableSequence,
                 _snapshot.Termination, null);
+        }
 
         private static bool IsTerminalPhase(ClientSessionPhase phase) =>
             phase is ClientSessionPhase.RefreshRequired
