@@ -317,6 +317,12 @@ the selected handler's generation-owned `IGameSessionLifecycle` instance while h
 runtime lease. User-authored hotfix implementations and their interfaces share the same `HotfixLifecycleCall<TRequest>`
 signature. Disconnect may be temporary while the session is still recoverable;
 expiration means the old session has been removed and can no longer resume.
+The expiration scan accepts cancellation until the registry hands off a batch.
+After handoff the cleaner finishes every ticket revocation and releases lifecycle
+bindings even during shutdown. Custom ticket stores must bound their own work.
+A failed revocation suppresses that session's callback and is reported after
+the remaining entries have been processed. Expiration callbacks are cancellable.
+Shutdown can skip pending callbacks, and later scans do not replay them.
 Explicit termination does not produce an expiration callback. All callbacks
 must check the exact session identity before modifying current business state,
 because another session for the same owner may already exist.

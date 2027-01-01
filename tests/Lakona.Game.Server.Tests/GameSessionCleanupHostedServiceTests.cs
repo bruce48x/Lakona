@@ -122,6 +122,59 @@ public sealed class GameSessionCleanupHostedServiceTests
         Assert.Null(handler.ExpiredConnectionId);
     }
 
+    [Theory]
+    [InlineData("before")]
+    [InlineData("callback")]
+    [InlineData("revoke")]
+    public async Task Expiry_interruption_does_not_abandon_tickets_or_replay_callbacks(string phase)
+    {
+        var before = phase == "before";
+        var token = TestContext.Current.CancellationToken;
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var time = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var directory = new InMemoryGameSessionRegistry(
+            new Lakona.Game.Server.Configuration.LakonaGameHostingOptions
+            {
+                Sessions = new Lakona.Game.Server.Configuration.LakonaSessionHostingOptions { ResumeWindow = TimeSpan.FromSeconds(1) }
+            }, time);
+        var tickets = new InMemoryGameSessionResumeTicketStore();
+        var issued = new List<string>();
+        for (var index = 0; index < 3; index++)
+        {
+            var session = await directory.StartNewSessionAsync($"player-{index}", token);
+            var connection = $"connection-{index}";
+            await directory.BindSessionAsync(session, connection, token);
+            issued.Add(await tickets.IssueAsync(session, "control", token));
+            await directory.MarkSessionDisconnectedAsync(session, connection, token);
+        }
+        time.Advance(TimeSpan.FromSeconds(1));
+
+        var first = new RecordingLifecycleHandler(phase == "callback" ? stopping.Cancel : null);
+        var second = new RecordingLifecycleHandler();
+        var store = new RevocationProbe(tickets, phase == "revoke");
+        var service = new GameSessionCleanupHostedService(directory, store, new SessionCleanupOptions(),
+            [first, second], NullLogger<GameSessionCleanupHostedService>.Instance, time);
+        if (before) stopping.Cancel();
+
+        if (phase == "revoke")
+        {
+            var error = await Assert.ThrowsAsync<AggregateException>(() => service.CleanupOnceAsync(stopping.Token).AsTask());
+            Assert.IsType<IOException>(Assert.Single(error.InnerExceptions));
+        }
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.CleanupOnceAsync(stopping.Token).AsTask());
+        Assert.Equal(before ? 3 : 0, directory.GetDiagnosticsSnapshot().TotalSessions);
+        Assert.Equal(before ? 0 : 3, store.Attempts);
+        foreach (var ticket in issued)
+            Assert.Equal(before, (await tickets.ResolveAsync(ticket, "control", token)) is not null);
+
+        await service.CleanupOnceAsync(token);
+        await service.CleanupOnceAsync(token);
+        Assert.Equal(3, store.Attempts);
+        Assert.Equal(before ? 3 : phase == "callback" ? 1 : 2, first.ExpiredCount);
+        Assert.Equal(before ? 3 : phase == "callback" ? 0 : 2, second.ExpiredCount);
+        foreach (var ticket in issued) Assert.Null(await tickets.ResolveAsync(ticket, "control", token));
+    }
+
     [Fact]
     public void AddSessionCleanupRegistersHostedServiceAndOptions()
     {
@@ -179,8 +232,25 @@ public sealed class GameSessionCleanupHostedServiceTests
         }
     }
 
-    private sealed class RecordingLifecycleHandler : IGameSessionLifecycleHandler
+    private sealed class RevocationProbe(IGameSessionResumeTicketStore inner, bool failAfterFirst) : IGameSessionResumeTicketStore
     {
+        public int Attempts { get; private set; }
+        public ValueTask<string> IssueAsync(GameSessionKey session, string endpointScope, CancellationToken cancellationToken = default) =>
+            inner.IssueAsync(session, endpointScope, cancellationToken);
+        public ValueTask<GameSessionKey?> ResolveAsync(string ticket, string endpointScope, CancellationToken cancellationToken = default) =>
+            inner.ResolveAsync(ticket, endpointScope, cancellationToken);
+
+        public async ValueTask RevokeAsync(GameSessionKey session, CancellationToken cancellationToken = default)
+        {
+            Attempts++;
+            await inner.RevokeAsync(session, cancellationToken);
+            if (Attempts == 1 && failAfterFirst) throw new IOException("Revocation outcome unknown");
+        }
+    }
+
+    private sealed class RecordingLifecycleHandler(Action? onExpired = null) : IGameSessionLifecycleHandler
+    {
+        public int ExpiredCount { get; private set; }
         public string? ExpiredConnectionId { get; private set; }
 
         public ValueTask OnConnectionOpenedAsync(GameConnectionContext context, CancellationToken cancellationToken = default)
@@ -201,6 +271,8 @@ public sealed class GameSessionCleanupHostedServiceTests
         public ValueTask OnSessionExpiredAsync(GameSessionBindingContext context, CancellationToken cancellationToken = default)
         {
             ExpiredConnectionId = context.ConnectionId;
+            ExpiredCount++;
+            onExpired?.Invoke();
             return default;
         }
 

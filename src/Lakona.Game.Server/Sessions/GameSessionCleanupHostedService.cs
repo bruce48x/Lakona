@@ -47,12 +47,25 @@ internal sealed class GameSessionCleanupHostedService : BackgroundService
                 cancellationToken)
             .ConfigureAwait(false);
 
+        // The registry has already removed the entire batch. From here the
+        // cleaner owns each ticket even if shutdown interrupts a callback.
+        List<Exception>? revocationFailures = null;
         try
         {
             foreach (var expiration in expirations)
             {
-                await _tickets.RevokeAsync(expiration.Session, cancellationToken).ConfigureAwait(false);
-                if (expiration.Kind == GameSessionExpirationKind.RetainedTermination ||
+                try
+                {
+                    await _tickets.RevokeAsync(expiration.Session, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    (revocationFailures ??= []).Add(ex);
+                    continue;
+                }
+
+                if (cancellationToken.IsCancellationRequested ||
+                    expiration.Kind == GameSessionExpirationKind.RetainedTermination ||
                     expiration.ConnectionId is not { } connectionId)
                 {
                     continue;
@@ -63,13 +76,14 @@ internal sealed class GameSessionCleanupHostedService : BackgroundService
                     connectionId);
                 foreach (var handler in _handlers)
                 {
+                    if (cancellationToken.IsCancellationRequested) break;
                     try
                     {
                         await handler.OnSessionExpiredAsync(context, cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
-                        throw;
+                        break;
                     }
                     catch (Exception ex)
                     {
@@ -85,6 +99,10 @@ internal sealed class GameSessionCleanupHostedService : BackgroundService
         {
             foreach (var expiration in expirations) _lifecycleBindings?.Remove(expiration.Session);
         }
+
+        if (revocationFailures is not null)
+            throw new AggregateException("Failed to revoke expired game session tickets.", revocationFailures);
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private TimeSpan GetInterval()
