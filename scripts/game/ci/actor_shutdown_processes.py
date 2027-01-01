@@ -35,9 +35,19 @@ def owner_key(value):
     return value["Node"], value["Incarnation"]
 
 
-def views_match(expected, active_views, table):
-    committed = sorted(owner_key(row) for row in table if row["Status"] == "Active")
-    return committed == expected and all(sorted(map(owner_key, view)) == expected for view in active_views)
+def views_match(expected, views, table):
+    # Activation and descriptor publication are two independent commits. A
+    # worker can be Active while still absent from the placement candidates.
+    rows = [row for row in table["Table"] if row["Status"] == "Active"]
+    if sorted(map(owner_key, rows)) != sorted(expected) or len(views) != len(expected):
+        return False
+    hosts = {owner_key(row): row.get("ProbeHost") for row in rows}
+    if any(bool(hosts[key]) != worker for key, worker in expected.items()):
+        return False
+    return all(view["Cluster"] == table["Cluster"] and view["View"] == table["View"]
+               and len(view["Active"]) == len(rows)
+               and {owner_key(row): row.get("ProbeHost") for row in view["Active"]} == hosts
+               for view in views)
 
 
 def audit_requests(events, expected):
@@ -106,6 +116,7 @@ def windows_signal(pid):
 class Node:
     def __init__(self, run, name, role, connection, suffix="", host_deadline=None, *, wait_ready=True):
         self.name = name
+        self.role = role
         self.root = run.root / (name + suffix)
         self.root.mkdir()
         self.app = self.root / "app"
@@ -311,13 +322,14 @@ class Run:
             self.database_command("postgres", "ALTER DATABASE shutdown ALLOW_CONNECTIONS true")
 
     def converge(self, nodes):
-        expected = sorted(owner_key(node.identity) for node in nodes)
+        expected = {owner_key(node.identity): node.role == "worker" for node in nodes}
 
         def converged():
             snapshots = [node.request("view") for node in nodes]
-            table = nodes[0].request("table")["Table"]
-            if views_match(expected, [item["Active"] for item in snapshots], table):
-                return {"views": snapshots, "table": table}
+            table = nodes[0].request("table")
+            if views_match(expected, snapshots, table):
+                return {"views": snapshots, "table": table["Table"],
+                        "cluster": table["Cluster"], "version": table["View"]}
 
         evidence = eventually(converged, f"all process views and committed membership converge on {expected}", 60)
         self.result.setdefault("convergence", []).append(evidence)
@@ -520,7 +532,12 @@ class Run:
                         f"Original owner still authoritative: {table}")
                 if not crash:
                     eventually(lambda: not old.ready(), "superseded process fenced while call remained in flight")
+                before = len(gateway.events("placement"))
                 replacement = gateway.request("ensure")
+                choices = gateway.events("placement")[before:]
+                candidates = sorted(node.name for node in active if node.role == "worker")
+                require(choices and all(item["Value"] == {"Candidates": candidates, "Selected": target.name}
+                                        for item in choices), f"Unexpected placement candidates: {choices}")
                 require(owner_key(replacement) == owner_key(target.identity)
                         and initial["Activation"] != replacement["Activation"], f"Invalid new claim {replacement}")
                 self.traffic([gateway, other], replacement, "new-owner", 24)

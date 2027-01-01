@@ -7,14 +7,36 @@ from actor_shutdown_processes import audit_requests, views_match
 
 class EvidenceTests(unittest.TestCase):
     def test_same_name_cannot_hide_old_incarnation_in_either_view(self):
-        current = {"Node": "a", "Incarnation": "new"}
+        current = {"Node": "a", "Incarnation": "new",
+                   "ProbeHost": {"Actor": "probe", "PolicyHash": "p", "HotfixVersion": "v"}}
         stale = {**current, "Incarnation": "old"}
-        target = [("a", "new")]
-        table = [{**current, "Status": "Active"}, {**stale, "Status": "Dead"}]
-        self.assertTrue(views_match(target, [[current]], table))
-        self.assertFalse(views_match(target, [[current], [stale]], table))
-        self.assertFalse(views_match(target, [[current]], [{**stale, "Status": "Active"}]))
-        self.assertFalse(views_match(target, [[current, current]], table))
+        target = {("a", "new"): True}
+        view = {"Cluster": "c", "View": 12, "Active": [current]}
+        table = {"Cluster": "c", "View": 12, "Table": [
+            {**current, "Status": "Active"}, {**stale, "Status": "Dead"}]}
+        self.assertTrue(views_match(target, [view], table))
+        self.assertFalse(views_match(target, [{**view, "Active": [stale]}], table))
+        self.assertFalse(views_match(target, [view], {**table, "Table": [{**stale, "Status": "Active"}]}))
+        self.assertFalse(views_match(target, [{**view, "Active": [current, current]}], table))
+
+    def test_active_identity_is_insufficient_before_host_descriptor_publication(self):
+        host = {"Actor": "probe", "PolicyHash": "p", "HotfixVersion": "v"}
+        a = {"Node": "a", "Incarnation": "new", "ProbeHost": host}
+        b = {"Node": "b", "Incarnation": "other", "ProbeHost": host}
+        expected = {("a", "new"): True, ("b", "other"): True}
+        view = {"Cluster": "c", "View": 12, "Active": [a, b]}
+        table = {"Cluster": "c", "View": 12, "Table": [{**row, "Status": "Active"} for row in (a, b)]}
+        self.assertTrue(views_match(expected, [view, view], table))
+        for change in ({"View": 11}, {"Cluster": "different"},
+                       {"Active": [{**a, "ProbeHost": None}, b]},
+                       {"Active": [{**a, "ProbeHost": {**host, "PolicyHash": "old"}}, b]}):
+            with self.subTest(change=change):
+                self.assertFalse(views_match(expected, [{**view, **change}, view], table))
+        # Even complete agreement on Active version 11 must wait for the worker to advertise.
+        early = [{**a, "ProbeHost": None}, b]
+        early_view = {**view, "View": 11, "Active": early}
+        early_table = {**table, "View": 11, "Table": [{**row, "Status": "Active"} for row in early]}
+        self.assertFalse(views_match(expected, [early_view, early_view], early_table))
 
     def test_matching_counts_do_not_prove_per_request_execution_identity(self):
         first = {"Node": "a", "Incarnation": "one", "Activation": "alpha", "Pid": 7}

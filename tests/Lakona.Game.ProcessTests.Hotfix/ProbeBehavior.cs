@@ -54,5 +54,14 @@ public static class ProbeStartup
     [HotfixConfigureActors]
     public static void Configure(ActorHostBuilder actors) =>
         actors.RegisterPlacement<ProbeActor, ProbeId>(static context =>
-            context.Candidates.OrderBy(candidate => candidate.NodeId, StringComparer.Ordinal).First());
+        {
+            var candidates = context.Candidates.OrderBy(candidate => candidate.NodeId, StringComparer.Ordinal).ToArray();
+            var selected = candidates.First();
+            ProcessEvidence.Write("placement", new
+            {
+                Candidates = candidates.Select(candidate => candidate.NodeId).ToArray(),
+                Selected = selected.NodeId
+            });
+            return selected;
+        });
 }

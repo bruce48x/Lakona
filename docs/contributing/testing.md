@@ -299,8 +299,11 @@ alongside three failure scenarios. Select a single case with `-Scenario`.
 | `replacement` | Start a new process with the same name while the original call is in flight. Only the new identity owns the current claim. The admitted old call may finish. Its cleanup cannot erase that claim. |
 | `outage` | Temporarily deny connections to the run's own PostgreSQL database. Confirm warm routing during a short outage. During a sustained outage all three processes must close admission and exit before cold recovery. |
 
-Each convergence check compares the local views and an independent table
-read by node and incarnation. The driver checks each request ID against
+Each convergence check compares every local view with an independent table
+read by cluster, version, node, incarnation and ProbeActor host descriptor.
+Workers become Active before publishing their capabilities. The driver waits
+for every expected worker to advertise and checks the actual candidates
+and selected host during replacement. It checks each request ID against
 its intended process, incarnation and activation, including calls that never
 entered, entered without a recorded exit or finished without a confirmed reply.
 

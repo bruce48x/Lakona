@@ -31,22 +31,27 @@ public sealed class ProbeHttpService(
                 {
                     Node = local.NodeId.Value, Pid = Environment.ProcessId,
                     Incarnation = local.Reference!.Incarnation.Value.ToString("N"),
+                    Cluster = snapshot.Cluster.Value,
                     View = snapshot.View.Value,
                     Active = snapshot.Members.Where(member => member.State == ClusterMemberState.Active)
                         .Select(member => new
                         {
                             Node = member.Reference.Node.Value,
-                            Incarnation = member.Reference.Incarnation.Value.ToString("N")
+                            Incarnation = member.Reference.Incarnation.Value.ToString("N"),
+                            ProbeHost = ProbeHost(member.ActorHosts)
                         }).ToArray()
                 });
             case "table":
                 var committed = await table.ReadOrCreateAsync(token);
                 return LakonaHttpResponse.Json(new
                 {
+                    Cluster = committed.Cluster.Value,
+                    View = committed.Version.Value,
                     Table = committed.Entries.Select(entry => new
                     {
                         Node = entry.Reference.Node.Value,
-                        Incarnation = entry.Reference.Incarnation.Value.ToString("N"), Status = entry.Status.ToString()
+                        Incarnation = entry.Reference.Incarnation.Value.ToString("N"), Status = entry.Status.ToString(),
+                        ProbeHost = ProbeHost(entry.ActorHosts)
                     }).ToArray()
                 });
             case "ensure":
@@ -81,6 +86,9 @@ public sealed class ProbeHttpService(
             default:
                 return LakonaHttpResponse.Text("Unknown probe action", 404);
         }
+
+        static NodeActorHostDescriptor? ProbeHost(IReadOnlyList<NodeActorHostDescriptor> hosts) =>
+            hosts.SingleOrDefault(host => host.Actor == ActorNameConventions.Resolve(typeof(ProbeActor)));
 
         static object? Describe(ActorDirectoryRecord? record) => record is null ? null : new
         {
