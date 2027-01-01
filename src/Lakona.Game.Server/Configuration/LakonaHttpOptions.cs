@@ -18,7 +18,7 @@ public sealed class LakonaHttpOptions
         for (var index = 0; index < listeners.Count; index++)
         {
             var listener = listeners[index];
-            var path = $"Lakona:Http:Listeners:{index}";
+            var path = listeners.PathAt(index, "Lakona:Http:Listeners");
             if (string.IsNullOrWhiteSpace(listener.Id))
             {
                 throw new InvalidOperationException($"{path}:Id must not be empty.");
@@ -79,7 +79,8 @@ public sealed class LakonaHttpListenerOptions
 
     public string Id { get; init; } = "";
 
-    public string Host { get; init; } = "127.0.0.1";
+    internal const string DefaultHost = "127.0.0.1";
+    public string Host { get; init; } = DefaultHost;
 
     public int Port { get; init; }
 

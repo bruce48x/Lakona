@@ -48,14 +48,18 @@ internal static class LakonaConfigurationReader
         }
     }
 
-    internal static IReadOnlyList<string> ReadStringArray(IConfigurationSection section)
+    internal static IReadOnlyList<string> ReadStringArray(IConfigurationSection section, IConfiguration? source = null)
     {
-        if (section.Value is { } json)
+        if (ConfigurationArrays.Scalar(section, source) is { } json)
         {
             try
             {
-                return JsonSerializer.Deserialize<string[]>(json)
+                var values = JsonSerializer.Deserialize<string[]>(json)
                     ?? throw new JsonException("Expected an array.");
+                for (var index = 0; index < values.Length; index++)
+                    if (values[index] is null)
+                        throw new InvalidOperationException($"{section.Path}:{index} must not be null.");
+                return values;
             }
             catch (JsonException exception)
             {
@@ -63,7 +67,8 @@ internal static class LakonaConfigurationReader
             }
         }
 
-        return section.GetChildren().Select(static child => child.Value ?? "").ToArray();
+        return ConfigurationArrays.ReadIndexed(section, child =>
+            child.Value ?? throw new InvalidOperationException($"{child.Path} must be a string."));
     }
 
     private static InvalidOperationException InvalidValue(IConfiguration section, string name, string expected) =>

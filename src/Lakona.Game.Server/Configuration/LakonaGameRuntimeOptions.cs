@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Lakona.Game.Server.ReliablePush;
 using Microsoft.Extensions.Configuration;
 using Lakona.Game.Server.Sessions;
@@ -17,12 +15,6 @@ namespace Lakona.Game.Server.Configuration;
 /// </remarks>
 public sealed class LakonaGameRuntimeOptions
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        Converters = { new JsonStringEnumConverter() }
-    };
-
     /// <summary>
     /// Gets the identity of the current server process.
     /// </summary>
@@ -107,8 +99,8 @@ public sealed class LakonaGameRuntimeOptions
         {
             Node = BindNode(section.GetSection("Node")),
             Logging = LakonaLoggingOptions.Bind(section.GetSection("Logging")),
-            Endpoints = BindEndpoints(section.GetSection("Endpoints")),
-            Http = BindHttp(section.GetSection("Http")),
+            Endpoints = BindEndpoints(section.GetSection("Endpoints"), configuration),
+            Http = BindHttp(section.GetSection("Http"), configuration),
             Cluster = BindCluster(section.GetSection("Cluster")),
             Heartbeat = LakonaGameHeartbeatOptions.FromConfiguration(section.GetSection("Heartbeat")),
             Sessions = LakonaSessionHostingOptions.FromConfiguration(section.GetSection("Sessions")),
@@ -204,34 +196,27 @@ public sealed class LakonaGameRuntimeOptions
         return LakonaGameNodeOptions.FromConfiguration(section);
     }
 
-    private static IReadOnlyList<LakonaGameEndpointOptions> BindEndpoints(IConfigurationSection section)
+    private static IReadOnlyList<LakonaGameEndpointOptions> BindEndpoints(IConfigurationSection section, IConfiguration source)
     {
-        if (TryReadJsonValue(section, out var json))
+        return ConfigurationArrays.ReadObjects(section, source, endpoint => new LakonaGameEndpointOptions
         {
-            return ParseJsonArray<LakonaGameEndpointOptions>(section.Path, json);
-        }
-
-        return section
-            .GetChildren()
-            .Select(endpoint => new LakonaGameEndpointOptions
-            {
-                Transport = endpoint["Transport"] ?? "",
-                Serializer = endpoint["Serializer"] ?? "",
-                Host = endpoint["Host"] ?? "",
-                Port = LakonaConfigurationReader.ReadInt(endpoint, "Port", 0),
-                Path = endpoint["Path"] ?? "",
-                AdvertisedHost = endpoint["AdvertisedHost"] ?? "",
-                ReliablePush = LakonaConfigurationReader.ReadBool(endpoint, "ReliablePush", false),
-                ConnectionLimits = BindEndpointConnectionLimits(endpoint.GetSection("ConnectionLimits")),
-                RpcServices = LakonaConfigurationReader.ReadStringArray(endpoint.GetSection("RpcServices")),
-                ExcludeRpcServices = LakonaConfigurationReader.ReadStringArray(endpoint.GetSection("ExcludeRpcServices"))
-            })
-            .ToArray();
+            Transport = endpoint["Transport"] ?? "",
+            Serializer = endpoint["Serializer"] ?? "",
+            Host = endpoint["Host"] ?? "",
+            Port = LakonaConfigurationReader.ReadInt(endpoint, "Port", 0),
+            Path = endpoint["Path"] ?? "",
+            AdvertisedHost = endpoint["AdvertisedHost"] ?? "",
+            ReliablePush = LakonaConfigurationReader.ReadBool(endpoint, "ReliablePush", false),
+            ConnectionLimits = BindEndpointConnectionLimits(endpoint.GetSection("ConnectionLimits")),
+            RpcServices = LakonaConfigurationReader.ReadStringArray(endpoint.GetSection("RpcServices"), source),
+            ExcludeRpcServices = LakonaConfigurationReader.ReadStringArray(endpoint.GetSection("ExcludeRpcServices"), source)
+        });
     }
 
     private static LakonaGameEndpointConnectionLimitsOptions BindEndpointConnectionLimits(
         IConfigurationSection section)
     {
+        if (section.Value is not null) throw new InvalidOperationException($"{section.Path} must be an object.");
         var defaults = new LakonaGameEndpointConnectionLimitsOptions();
         var timeoutValue = section["HandshakeTimeout"];
         var timeout = defaults.HandshakeTimeout;
@@ -256,77 +241,31 @@ public sealed class LakonaGameRuntimeOptions
         };
     }
 
-    private static LakonaHttpOptions BindHttp(IConfigurationSection section)
+    private static LakonaHttpOptions BindHttp(IConfigurationSection section, IConfiguration source)
     {
-        var listenersSection = section.GetSection("Listeners");
-        IReadOnlyList<LakonaHttpListenerOptions> listeners;
-        if (TryReadJsonValue(listenersSection, out var json))
+        var listeners = ConfigurationArrays.ReadObjects(section.GetSection("Listeners"), source, listener =>
         {
-            RejectRemovedHttpExposure(listenersSection.Path, json);
-            listeners = ParseJsonArray<LakonaHttpListenerOptions>(listenersSection.Path, json);
-        }
-        else
-        {
-            var listenerSections = listenersSection.GetChildren().ToArray();
-            foreach (var listener in listenerSections)
+            if (listener.GetSection("Exposure").Exists())
             {
-                if (listener.GetSection("Exposure").Exists())
-                {
-                    throw new InvalidOperationException(
-                        $"{listener.Path}:Exposure was removed. Use the bind address and deployment network to control listener exposure.");
-                }
+                throw new InvalidOperationException(
+                    $"{listener.Path}:Exposure was removed. Use the bind address and deployment network to control listener exposure.");
             }
 
-            listeners = listenerSections
-                .Select(listener => new LakonaHttpListenerOptions
-                {
-                    Id = listener["Id"] ?? "",
-                    Host = listener["Host"] ?? "",
-                    Port = LakonaConfigurationReader.ReadInt(listener, "Port", 0),
-                    Services = LakonaConfigurationReader.ReadStringArray(listener.GetSection("Services")),
-                    MaximumBodyBytes = LakonaConfigurationReader.ReadInt(
-                        listener,
-                        "MaximumBodyBytes",
-                        LakonaHttpListenerOptions.DefaultMaximumBodyBytes),
-                    RequestTimeoutSeconds = LakonaConfigurationReader.ReadInt(
-                        listener,
-                        "RequestTimeoutSeconds",
-                        LakonaHttpListenerOptions.DefaultRequestTimeoutSeconds)
-                })
-                .ToArray();
-        }
+            return new LakonaHttpListenerOptions
+            {
+                Id = listener["Id"] ?? "",
+                Host = listener["Host"] ?? LakonaHttpListenerOptions.DefaultHost,
+                Port = LakonaConfigurationReader.ReadInt(listener, "Port", 0),
+                Services = LakonaConfigurationReader.ReadStringArray(listener.GetSection("Services"), source),
+                MaximumBodyBytes = LakonaConfigurationReader.ReadInt(
+                    listener, "MaximumBodyBytes", LakonaHttpListenerOptions.DefaultMaximumBodyBytes),
+                RequestTimeoutSeconds = LakonaConfigurationReader.ReadInt(
+                    listener, "RequestTimeoutSeconds", LakonaHttpListenerOptions.DefaultRequestTimeoutSeconds)
+            };
+        });
 
         LakonaHttpOptions.Validate(listeners);
         return new LakonaHttpOptions { Listeners = listeners };
-    }
-
-    private static void RejectRemovedHttpExposure(string path, string json)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            if (document.RootElement.ValueKind != JsonValueKind.Array)
-            {
-                return;
-            }
-
-            var index = 0;
-            foreach (var listener in document.RootElement.EnumerateArray())
-            {
-                if (listener.ValueKind == JsonValueKind.Object
-                    && TryGetPropertyIgnoreCase(listener, "Exposure", out _))
-                {
-                    throw new InvalidOperationException(
-                        $"{path}:{index}:Exposure was removed. Use the bind address and deployment network to control listener exposure.");
-                }
-
-                index++;
-            }
-        }
-        catch (JsonException)
-        {
-            // ParseJsonArray owns the canonical malformed-JSON diagnostic.
-        }
     }
 
     private static LakonaGameClusterOptions BindCluster(IConfigurationSection section)
@@ -390,54 +329,6 @@ public sealed class LakonaGameRuntimeOptions
     {
         return section[name] ?? fallback;
     }
-
-    private static bool TryGetPropertyIgnoreCase(
-        JsonElement element,
-        string name,
-        out JsonElement value)
-    {
-        foreach (var property in element.EnumerateObject())
-        {
-            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-            {
-                value = property.Value;
-                return true;
-            }
-        }
-
-        value = default;
-        return false;
-    }
-
-    private static bool TryReadJsonValue(IConfigurationSection section, out string json)
-    {
-        var value = section.Value;
-        if (!string.IsNullOrWhiteSpace(value)
-            && value.TrimStart().StartsWith("[", StringComparison.Ordinal))
-        {
-            json = value;
-            return true;
-        }
-
-        json = "";
-        return false;
-    }
-
-    private static IReadOnlyList<T> ParseJsonArray<T>(string path, string json)
-    {
-        try
-        {
-            var values = JsonSerializer.Deserialize<T[]>(json, JsonOptions);
-            return values ?? [];
-        }
-        catch (JsonException ex)
-        {
-            throw new InvalidOperationException(
-                $"{path} must be a valid JSON array when configured as a string value.",
-                ex);
-        }
-    }
-
 }
 
 /// <summary>

@@ -15,7 +15,9 @@ a value.
 `LakonaGameRuntimeValidator` reads `LakonaGameRuntimeOptions` directly. Its
 optional `ClusterOptions` supplies the effective node identity, and its optional
 Hotfix assembly path selects the artifact to check. Startup and readiness use
-the same built-in checks. Indexed error paths are constructed at the check site.
+the same built-in checks. Endpoint and service errors preserve the original
+indexed configuration keys, including sparse indices. JSON arrays and
+programmatic lists use zero-based positions.
 
 Startup verifies the artifact selected during component registration. Hosted
 readiness follows the currently published Hotfix assembly path, falling back

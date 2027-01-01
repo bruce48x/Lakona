@@ -27,7 +27,7 @@ internal static class EndpointRule
         for (var index = 0; index < runtime.Endpoints.Count; index++)
         {
             var endpoint = runtime.Endpoints[index];
-            var path = $"Lakona:Endpoints:{index}";
+            var path = runtime.Endpoints.PathAt(index, "Lakona:Endpoints");
             var rpcServices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var transport = endpoint.Transport;
             if (string.IsNullOrWhiteSpace(transport))
@@ -116,14 +116,15 @@ internal static class EndpointRule
                 yield return Error("LAKONA10026", $"Endpoint bind address '{bind}' is configured more than once.", $"{path}:Port");
             }
 
-            foreach (var rpcService in endpoint.RpcServices)
+            for (var serviceIndex = 0; serviceIndex < endpoint.RpcServices.Count; serviceIndex++)
             {
+                var rpcService = endpoint.RpcServices[serviceIndex];
                 if (!rpcServices.Add(rpcService))
                 {
                     yield return Error(
                         "LAKONA10027",
                         $"Endpoint RPC service '{rpcService}' is configured more than once.",
-                        $"{path}:Transport");
+                        endpoint.RpcServices.PathAt(serviceIndex, $"{path}:RpcServices"));
                 }
             }
         }

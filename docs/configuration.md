@@ -521,6 +521,17 @@ children or a JSON array scalar. When both representations exist, the scalar
 replaces all indexed children; `[]` explicitly clears the array. Remove the
 scalar before switching back to indexed configuration.
 
+`Lakona:Endpoints` and `Lakona:Http:Listeners` use this same replacement rule.
+Each entry must be an object. A blank environment override, malformed JSON, null item,
+null listener field or null service name fails binding with its path. Remove a
+blank scalar to inherit indexed children, or supply `[]` to remove them.
+The built-in .NET JSON providers represent a native empty array and an empty
+string with the same value. At these array keys both clear the list. Use
+`[]` in JSON files to make the intent explicit.
+Omitting an application HTTP listener's `Host` selects `127.0.0.1` in both
+forms. Set it explicitly to listen on another interface. A blank host is
+invalid.
+
 The built-in configuration checks and readiness diagnostics are described in
 [Guardrails](./guardrails.md#readiness-scope). Actor hosting is derived from
 typed declarations and [node roles](#node-roles-and-actor-hosting); it is not a
