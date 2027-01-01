@@ -33,11 +33,18 @@ public class PublicApiBoundaryTests
         AssertEditorBrowsableNever(type);
     }
 
-    [Theory]
-    [MemberData(nameof(HiddenRuntimeSupportMembers))]
-    public void RuntimeSupportMembers_AreHiddenFromNormalIntelliSense(MemberInfo member)
+    [Fact]
+    public void ServiceRegistry_IsHiddenFromNormalIntelliSense()
     {
-        AssertEditorBrowsableNever(member);
+        AssertEditorBrowsableNever(typeof(RpcServerHostBuilder).GetProperty(nameof(RpcServerHostBuilder.ServiceRegistry))!);
+    }
+
+    [Fact]
+    public void ConfigureServices_WithRegistry_IsHiddenFromNormalIntelliSense()
+    {
+        AssertEditorBrowsableNever(typeof(RpcServerHostBuilder).GetMethod(
+            nameof(RpcServerHostBuilder.ConfigureServices),
+            [typeof(Action<RpcServiceRegistry>)])!);
     }
 
     public static IEnumerable<object[]> HiddenRuntimeSupportTypes()
@@ -50,14 +57,6 @@ public class PublicApiBoundaryTests
         yield return [typeof(RpcMethodDescriptor)];
         yield return [typeof(RpcNotificationChannel)];
         yield return [typeof(RpcRawResult)];
-    }
-
-    public static IEnumerable<object[]> HiddenRuntimeSupportMembers()
-    {
-        yield return [typeof(RpcServerHostBuilder).GetProperty(nameof(RpcServerHostBuilder.ServiceRegistry))!];
-        yield return [typeof(RpcServerHostBuilder).GetMethod(
-            nameof(RpcServerHostBuilder.ConfigureServices),
-            [typeof(Action<RpcServiceRegistry>)])!];
     }
 
     private static void AssertEditorBrowsableNever(MemberInfo member)
