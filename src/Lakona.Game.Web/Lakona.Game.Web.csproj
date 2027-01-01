@@ -6,7 +6,7 @@
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <NoWarn>$(NoWarn);RS2008;NU5128</NoWarn>
     <PackageId>Lakona.Game.Web</PackageId>
-    <Version>0.3.4</Version>
+    <Version>0.3.5</Version>
     <Description>Browser ES module and TypeScript declarations generated from Lakona Shared contracts.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeBuildOutput>false</IncludeBuildOutput>

@@ -122,6 +122,28 @@ test("standalone RPC has no Game hello, uses custom codecs and reports metadata 
   assert(!JSON.stringify(trace).includes("secret"))
 })
 
+// The same RPC v1 vectors exercised by RpcEnvelopeCodecTests in C#.
+for (const [label, count, type, valid] of [
+  ["opaque type", 1, "m", true],
+  ["empty type", 1, "", false],
+  ["unsupported count", 2, "m", false]
+]) {
+  test("standalone metadata accepts only valid envelopes: " + label, async () => {
+    const received = []
+    const client = new RpcClient({ url: "ws://local.invalid",
+      onUnhandledNotification(info) { received.push(info) }
+    })
+    clients.push(client)
+    await client.ConnectAsync()
+    sockets.at(-1).receive(notify(2, 3, Buffer.from([0xaa, 0xbb]),
+      joinBytes(int(count), text(type), block(byte(0x7f)))))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(client.IsConnected, valid)
+    assert.equal(received.length, valid ? 1 : 0)
+    if (!valid) assert.equal(client.Snapshot.Failure.Kind, "ProtocolError")
+  })
+}
+
 test("standalone keepalive accepts a matching pong and times out an unanswered ping", async () => {
   let pings = 0
   const client = new RpcClient({url: "ws://rpc.invalid", keepAlive: {intervalMs: 5, timeoutMs: 25}})

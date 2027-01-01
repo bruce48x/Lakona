@@ -307,6 +307,7 @@ class Connection {
         const service = r.int(), method = r.int(), count = r.int()
         check(count === 0 || count === 1)
         const metadata = count ? { type: r.string(), bytes: r.block() } : null
+        check(!metadata || metadata.type.length > 0, "Push metadata type is required")
         const payload = r.block()
         r.end()
         return this.push(this, service, method, payload, metadata)
