@@ -78,36 +78,39 @@ public sealed class LakonaTestCluster : IAsyncDisposable
                     "Lakona TestCluster has already started.");
             }
 
+            if (Nodes.Any(static node => node.IsActive))
+                throw new InvalidOperationException("Lakona TestCluster already has active nodes.");
+
+            // Hold the lifecycle gate through convergence. Until it succeeds, all
+            // active nodes belong exclusively to this startup attempt.
             startAttempted = true;
-            foreach (var specification in specifications.Values)
-            {
-                await StartNodeCoreAsync(specification, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (Exception startFailure)
-        {
             try
             {
-                await StopAllCoreAsync(kill: false, CancellationToken.None)
-                    .ConfigureAwait(false);
+                foreach (var specification in specifications.Values)
+                    await StartNodeCoreAsync(specification, cancellationToken).ConfigureAwait(false);
+                await WaitForMembershipAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception cleanupFailure)
+            catch (Exception startFailure)
             {
-                throw new AggregateException(
-                    "Lakona TestCluster startup and rollback both failed.",
-                    startFailure,
-                    cleanupFailure);
-            }
+                try
+                {
+                    await StopAllCoreAsync(kill: false, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception cleanupFailure)
+                {
+                    throw new AggregateException(
+                        "Lakona TestCluster startup and rollback both failed.",
+                        startFailure,
+                        cleanupFailure);
+                }
 
-            throw;
+                throw;
+            }
         }
         finally
         {
             gate.Release();
         }
-
-        await WaitForMembershipAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<LakonaTestNodeHandle> StartNodeAsync(
@@ -142,22 +145,22 @@ public sealed class LakonaTestCluster : IAsyncDisposable
         try
         {
             ThrowIfDisposed();
-            if (specifications.ContainsKey(nodeId))
+            var specification = LakonaTestNodeSpecification.Create(nodeId, roles);
+            if (specifications.ContainsKey(specification.NodeId))
             {
                 throw new InvalidOperationException(
                     $"Lakona TestCluster already contains node '{nodeId}'.");
             }
 
-            var specification = LakonaTestNodeSpecification.Create(nodeId, roles);
             var builder = new LakonaTestNodeBuilder(specification);
             foreach (var configure in configureNodes)
             {
                 configure(builder);
             }
 
+            var handle = await StartNodeCoreAsync(specification, cancellationToken).ConfigureAwait(false);
             specifications.Add(specification.NodeId, specification);
-            return await StartNodeCoreAsync(specification, cancellationToken)
-                .ConfigureAwait(false);
+            return handle;
         }
         finally
         {
@@ -323,7 +326,7 @@ public sealed class LakonaTestCluster : IAsyncDisposable
         }
 
         var endpointPort = current is null
-            ? nextEndpointPort++
+            ? nextEndpointPort
             : current.EndpointPort;
         var host = BuildHost(specification, endpointPort);
         try
@@ -340,6 +343,7 @@ public sealed class LakonaTestCluster : IAsyncDisposable
                 host,
                 reference,
                 endpointPort);
+            if (current is null) nextEndpointPort++;
             lock (nodes)
             {
                 nodes[specification.NodeId] = handle;
@@ -351,7 +355,10 @@ public sealed class LakonaTestCluster : IAsyncDisposable
         {
             try
             {
-                await DisposeHostAsync(host).ConfigureAwait(false);
+                // A late hosted-service failure can occur after Membership is Active.
+                // Give the host its normal shutdown budget even when startup was canceled.
+                await StopAndDisposeHostAsync(host, specification.NodeId, kill: false, CancellationToken.None)
+                    .ConfigureAwait(false);
             }
             catch (Exception cleanupFailure)
             {
@@ -526,6 +533,12 @@ public sealed class LakonaTestCluster : IAsyncDisposable
             return;
         }
 
+        await StopAndDisposeHostAsync(node.Host, node.NodeId, kill, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task StopAndDisposeHostAsync(
+        IHost host, string nodeId, bool kill, CancellationToken cancellationToken)
+    {
         try
         {
             if (kill)
@@ -534,7 +547,7 @@ public sealed class LakonaTestCluster : IAsyncDisposable
                 canceled.Cancel();
                 try
                 {
-                    await node.Host.StopAsync(canceled.Token).ConfigureAwait(false);
+                    await host.StopAsync(canceled.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -545,13 +558,25 @@ public sealed class LakonaTestCluster : IAsyncDisposable
             }
             else
             {
-                await node.Host.StopAsync(cancellationToken).ConfigureAwait(false);
+                await host.StopAsync(cancellationToken).ConfigureAwait(false);
             }
         }
-        finally
+        catch (Exception stopFailure)
         {
-            await DisposeHostAsync(node.Host).ConfigureAwait(false);
+            try
+            {
+                await DisposeHostAsync(host).ConfigureAwait(false);
+            }
+            catch (Exception disposalFailure)
+            {
+                throw new AggregateException($"Lakona TestCluster node '{nodeId}' stop and disposal both failed.",
+                    stopFailure, disposalFailure);
+            }
+
+            throw;
         }
+
+        await DisposeHostAsync(host).ConfigureAwait(false);
     }
 
     private async Task StopAllCoreAsync(bool kill, CancellationToken cancellationToken)

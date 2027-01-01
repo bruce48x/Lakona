@@ -22,7 +22,7 @@ public sealed class LakonaTestMembershipViewControl
     public Task WaitUntilBehindAsync(
         string nodeId,
         CancellationToken cancellationToken = default) =>
-        GetNode(nodeId).WaitUntilBehindAsync(cancellationToken);
+        GetNode(nodeId).WaitForWaiterArrivalCountAsync(1, cancellationToken);
 
     /// <summary>
     /// Returns the cumulative number of waits that reached a newer Membership view
@@ -68,6 +68,7 @@ public sealed class LakonaTestMembershipViewControl
     {
         lock (gate)
         {
+            if (nodes.TryGetValue(nodeId, out var previous)) previous.Close();
             var result = new NodeViewGate(nodeId);
             nodes[nodeId] = result;
             return result;
@@ -113,8 +114,10 @@ public sealed class LakonaTestMembershipViewControl
 
     private sealed class PausableClusterMembership(
         IClusterMembership inner,
-        NodeViewGate gate) : IClusterMembership
+        NodeViewGate gate) : IClusterMembership, IDisposable
     {
+        public void Dispose() => gate.Close();
+
         public ClusterMembershipSnapshot Current => gate.GetCurrent(inner);
 
         public async ValueTask<ClusterMembershipSnapshot> WaitForChangeAsync(
@@ -123,28 +126,15 @@ public sealed class LakonaTestMembershipViewControl
         {
             while (true)
             {
-                var pause = gate.GetPause();
-                if (pause is null)
-                {
-                    return await inner.WaitForChangeAsync(after, cancellationToken)
-                        .ConfigureAwait(false);
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                var visible = Current;
+                if (visible.View.CompareTo(after) > 0) return visible;
 
-                if (pause.Visible.View.CompareTo(after) > 0)
-                {
-                    return pause.Visible;
-                }
-
-                var observed = await inner.WaitForChangeAsync(
-                        pause.Visible.View,
-                        cancellationToken)
+                var observed = await inner.WaitForChangeAsync(after, cancellationToken)
                     .ConfigureAwait(false);
-                var resume = gate.BlockOn(observed);
-                if (resume is null)
-                {
-                    continue;
-                }
-
+                // A pause may have started (or been replaced) during the wait.
+                var resume = gate.PublishOrBlock(observed, after, out visible);
+                if (resume is null) return visible;
                 await resume.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
         }
@@ -153,176 +143,116 @@ public sealed class LakonaTestMembershipViewControl
     private sealed class NodeViewGate(string nodeId)
     {
         private readonly object gate = new();
-        private bool paused;
         private ClusterMembershipSnapshot? visible;
-        private int waiterArrivals;
-        private TaskCompletionSource behind = NewCompletion();
-        private TaskCompletionSource resumed = NewCompletion();
-        private TaskCompletionSource waiterArrived = NewCompletion();
+        private PauseRound? round;
+        private bool closed;
 
         internal int WaiterArrivalCount
         {
-            get
-            {
-                lock (gate)
-                {
-                    return waiterArrivals;
-                }
-            }
+            get { lock (gate) return round?.Arrivals ?? 0; }
         }
 
         internal void Pause()
         {
             lock (gate)
             {
-                if (paused)
-                {
+                ObjectDisposedException.ThrowIf(closed, this);
+                if (round is { Active: true })
                     throw new InvalidOperationException(
                         $"Membership view observation is already paused for node '{nodeId}'.");
-                }
-
                 if (visible is null)
-                {
                     throw new InvalidOperationException(
                         $"Membership view control for node '{nodeId}' has not initialized.");
-                }
-
-                paused = true;
-                waiterArrivals = 0;
-                behind = NewCompletion();
-                resumed = NewCompletion();
-                waiterArrived = NewCompletion();
+                round = new PauseRound();
             }
         }
 
         internal void Resume()
         {
-            TaskCompletionSource completion;
             lock (gate)
             {
-                if (!paused)
-                {
-                    throw new InvalidOperationException(
-                        $"Membership view observation is not paused for node '{nodeId}'.");
-                }
-
-                paused = false;
-                completion = resumed;
+                var current = GetActiveRound();
+                current.Resumed.TrySetResult();
+                current.Changed.TrySetResult();
             }
+        }
 
-            completion.TrySetResult();
+        internal void Close()
+        {
+            lock (gate)
+            {
+                closed = true;
+                round?.Resumed.TrySetCanceled();
+                round?.Changed.TrySetResult();
+            }
         }
 
         internal ClusterMembershipSnapshot GetCurrent(IClusterMembership inner)
         {
             lock (gate)
             {
-                if (paused)
-                {
-                    return visible!;
-                }
+                if (round is { Active: true }) return visible!;
             }
 
-            var current = inner.Current;
-            lock (gate)
-            {
-                if (!paused)
-                {
-                    visible = current;
-                    return current;
-                }
-
-                return visible!;
-            }
+            var observed = inner.Current;
+            lock (gate) return Publish(observed);
         }
 
-        internal PauseSnapshot? GetPause()
+        private ClusterMembershipSnapshot Publish(ClusterMembershipSnapshot observed)
+        {
+            if (round is not { Active: true } && (visible is null || observed.View.CompareTo(visible.View) > 0))
+                visible = observed;
+            return visible!;
+        }
+
+        internal Task? PublishOrBlock(ClusterMembershipSnapshot observed, MembershipViewId after,
+            out ClusterMembershipSnapshot snapshot)
         {
             lock (gate)
             {
-                return paused ? new PauseSnapshot(visible!) : null;
+                snapshot = Publish(observed);
+                if (snapshot.View.CompareTo(after) > 0) return null;
+                var current = GetActiveRound();
+                current.Arrivals++;
+                current.Changed.TrySetResult();
+                current.Changed = NewCompletion();
+                return current.Resumed.Task;
             }
         }
 
-        internal Task? BlockOn(ClusterMembershipSnapshot observed)
+        internal async Task WaitForWaiterArrivalCountAsync(int minimum, CancellationToken cancellationToken)
         {
-            TaskCompletionSource behindCompletion;
-            TaskCompletionSource arrivalCompletion;
-            Task resume;
-            lock (gate)
-            {
-                if (!paused)
-                {
-                    visible = observed;
-                    return null;
-                }
-
-                if (observed.View.CompareTo(visible!.View) <= 0)
-                {
-                    return resumed.Task;
-                }
-
-                waiterArrivals++;
-                behindCompletion = behind;
-                arrivalCompletion = waiterArrived;
-                waiterArrived = NewCompletion();
-                resume = resumed.Task;
-            }
-
-            behindCompletion.TrySetResult();
-            arrivalCompletion.TrySetResult();
-            return resume;
-        }
-
-        internal Task WaitUntilBehindAsync(CancellationToken cancellationToken)
-        {
-            lock (gate)
-            {
-                if (!paused)
-                {
-                    throw new InvalidOperationException(
-                        $"Membership view observation is not paused for node '{nodeId}'.");
-                }
-
-                return behind.Task.WaitAsync(cancellationToken);
-            }
-        }
-
-        internal async Task WaitForWaiterArrivalCountAsync(
-            int minimum,
-            CancellationToken cancellationToken)
-        {
-            if (minimum <= 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(minimum));
-            }
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimum);
+            PauseRound current;
+            lock (gate) current = GetActiveRound();
 
             while (true)
             {
                 Task changed;
                 lock (gate)
                 {
-                    if (!paused)
-                    {
-                        throw new InvalidOperationException(
-                            $"Membership view observation is not paused for node '{nodeId}'.");
-                    }
-
-                    if (waiterArrivals >= minimum)
-                    {
-                        return;
-                    }
-
-                    changed = waiterArrived.Task;
+                    if (current.Arrivals >= minimum) return;
+                    if (!current.Active)
+                        throw new OperationCanceledException($"Membership pause ended for node '{nodeId}'.");
+                    changed = current.Changed.Task;
                 }
 
                 await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
         }
 
+        private PauseRound GetActiveRound() => round is { Active: true } current ? current :
+            throw new InvalidOperationException($"Membership view observation is not paused for node '{nodeId}'.");
+
         private static TaskCompletionSource NewCompletion() =>
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal sealed record PauseSnapshot(ClusterMembershipSnapshot Visible);
+        private sealed class PauseRound
+        {
+            internal int Arrivals;
+            internal TaskCompletionSource Resumed { get; } = NewCompletion();
+            internal TaskCompletionSource Changed { get; set; } = NewCompletion();
+            internal bool Active => !Resumed.Task.IsCompleted;
+        }
     }
 }

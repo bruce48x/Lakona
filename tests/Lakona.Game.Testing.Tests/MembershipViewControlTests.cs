@@ -56,6 +56,50 @@ public sealed class MembershipViewControlTests
         }
     }
 
+    [Fact]
+    public async Task A_wait_started_before_pause_sees_the_same_view_as_a_later_wait()
+    {
+        await using var fixture = new MembershipFixture();
+        var visible = fixture.Membership.Current;
+        var early = fixture.WaitAsync(visible.View, fixture.Token);
+        fixture.Control.Pause("node");
+        fixture.Advance();
+        var late = fixture.WaitAsync(visible.View, fixture.Token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(fixture.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        await fixture.Control.WaitForBlockedWaiterCountAsync("node", 2, deadline.Token);
+
+        Assert.Same(visible, fixture.Membership.Current);
+        Assert.False(early.IsCompleted);
+        Assert.False(late.IsCompleted);
+        fixture.Control.Resume("node");
+        Assert.Equal(new MembershipViewId(2), (await early).View);
+        Assert.Same(await early, await late);
+        Assert.Same(await early, fixture.Membership.Current);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ending_a_pause_finishes_unmet_controls_without_waiting_for_a_future_pause(bool close)
+    {
+        await using var fixture = new MembershipFixture();
+        _ = fixture.Membership.Current;
+        fixture.Control.Pause("node");
+        var behind = fixture.Control.WaitUntilBehindAsync("node", fixture.Token);
+        var arrivals = fixture.Control.WaitForBlockedWaiterCountAsync("node", 1, fixture.Token);
+        if (close) await fixture.CloseProviderAsync();
+        else
+        {
+            fixture.Control.Resume("node");
+            fixture.Control.Pause("node");
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => behind.WaitAsync(TimeSpan.FromSeconds(3), fixture.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => arrivals.WaitAsync(TimeSpan.FromSeconds(3), fixture.Token));
+        Assert.False(fixture.Token.IsCancellationRequested);
+    }
+
     private sealed class MembershipFixture : IAsyncDisposable
     {
         private readonly CancellationTokenSource lifetime =
@@ -78,6 +122,7 @@ public sealed class MembershipViewControlTests
         public CancellationToken Token => lifetime.Token;
 
         public void Advance() => inner.Advance();
+        public ValueTask CloseProviderAsync() => services.DisposeAsync();
 
         public Task<ClusterMembershipSnapshot> WaitAsync(MembershipViewId after, CancellationToken cancellationToken)
         {
@@ -113,14 +158,21 @@ public sealed class MembershipViewControlTests
         public ClusterMembershipSnapshot Current { get; private set; } =
             new(new ClusterIncarnationId(Guid.NewGuid()), new MembershipViewId(1), []);
 
-        public void Advance() => Current = new(Current.Cluster, new MembershipViewId(Current.View.Value + 1), []);
+        private TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask<ClusterMembershipSnapshot> WaitForChangeAsync(MembershipViewId after, CancellationToken cancellationToken = default)
+        public void Advance()
+        {
+            var previous = changed;
+            Current = new(Current.Cluster, new MembershipViewId(Current.View.Value + 1), []);
+            changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            previous.SetResult();
+        }
+
+        public async ValueTask<ClusterMembershipSnapshot> WaitForChangeAsync(MembershipViewId after, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            // Tests publish the next view before entering the real pause wrapper.
-            Assert.True(Current.View.CompareTo(after) > 0);
-            return new ValueTask<ClusterMembershipSnapshot>(Current);
+            if (Current.View.CompareTo(after) <= 0) await changed.Task.WaitAsync(cancellationToken);
+            return Current;
         }
     }
 }

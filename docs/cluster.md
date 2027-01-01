@@ -1042,7 +1042,20 @@ Use `cluster.MembershipViews.Pause(nodeId)` and
 observe cumulative arrivals in that pause, not the number still blocked.
 Canceled waits remain counted, `Resume` preserves the count for inspection,
 and the next `Pause` resets it to zero. The threshold wait requires a paused
-node; use its cancellation token to bound a threshold that may never be reached.
+node. Bound the wait with a cancellation token if the threshold might never be
+reached. Membership readers already waiting when the pause starts observe the
+same held view as later readers. Each control wait belongs to one pause. Resume,
+node replacement, or node disposal cancels unmet control waits. Reaching a
+threshold completes that wait even if another pause starts immediately.
+
+`StartAsync` accepts a single full startup with no active nodes. It serializes
+lifecycle operations until all nodes start and membership converges. A failed
+attempt rolls back its own nodes, including cancellation during convergence.
+A rejected duplicate attempt leaves running nodes intact. For a new specification,
+`StartAdditionalNodeAsync` publishes the registration only after startup succeeds.
+On failure, retry with the same API. A failed host receives its normal shutdown
+budget to withdraw membership before disposal. Stop and disposal failures are
+reported together with the original startup error.
 
 Convergence timeout diagnostics include every node's current Membership view
 and the directed links blocked by the test. During whole-cluster disposal,
