@@ -99,7 +99,7 @@ The script builds `tests/Tests.slnx` and its fixtures once for the selected
 configuration. It runs one project at a time to prevent races, isolates
 outputs by configuration, and keeps failure details and final summaries
 in the console. Find TRX results and hang sequences under
-`artifacts/test/<configuration>/results/<project>`. Five minutes without
+`artifacts/test/<configuration>/results/<target file stem>`. Five minutes without
 progress aborts the test host. Real dependency-packaging tests also cancel
 their build and run operations after three minutes per case.
 
@@ -108,7 +108,12 @@ Game.Testing fixtures and the Hub installation fixture are build inputs.
 The runner skips test discovery only for those five projects.
 
 [Invoke-TestSuite.ps1](../../scripts/testing/Invoke-TestSuite.ps1) gives
-each invocation a unique TRX path. The runner checks the exit code, run
+each invocation a unique TRX path. It queries MSBuild for `TargetFileName`
+with the selected configuration and artifacts path. This keeps the Agar and
+MMO reports separate even though both projects are named `BusinessLogic.Tests`.
+An explicit `-ResultsDirectory` changes only the report location. The runner
+counts each verified execution even when display names repeat.
+It checks the exit code, run
 completion, assembly, individual outcomes and required identities. A missing
 report, a filter with zero matches or an entirely skipped project fails.
 Ordinary project runs may skip environment-dependent tests. The repository

@@ -106,17 +106,22 @@ function Assert-LakonaTestRun {
     $classes = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $cases = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $methods = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $passed = 0
     foreach ($row in $run.Results.UnitTestResult) {
         $definition = $definitions[$row.executionId]
         $method = $definition.TestMethod
         $source = [IO.Path]::GetFileName(([string]$method.codeBase).Replace('\', '/'))
-        if (!$definition -or $definition.id -ne $row.testId -or $source -ine $Assembly -or
+        if (!$definition -or $definition.id -ne $row.testId -or
             !$method.className -or !$method.name -or !$row.testName) {
             throw "Unexpected test identity in $Result for $Assembly"
+        }
+        if ($source -ine $Assembly) {
+            throw "Unexpected test identity in $Result. Expected '$Assembly', found '$source' for '$($row.testName)'."
         }
         $definitions.Remove($row.executionId)
         if ($policy.AllowSkipped -and $row.outcome -ceq 'NotExecuted') { continue }
         if ($row.outcome -cne 'Passed') { throw "$($row.testName) reported $($row.outcome) in $Result" }
+        $passed++
         [void]$classes.Add($method.className)
         $identity = "$($method.className).$($method.name)"
         if ($row.testName -ceq $identity -or $row.testName.StartsWith("$identity(", [StringComparison]::Ordinal)) {
@@ -144,5 +149,5 @@ function Assert-LakonaTestRun {
             if (!$methods.Contains($required)) { throw "Missing shared contract case $required in $Result" }
         }
     }
-    return [pscustomobject]@{ Cases = $cases; Result = $Result }
+    return [pscustomobject]@{ Cases = $cases; Passed = $passed; Result = $Result }
 }

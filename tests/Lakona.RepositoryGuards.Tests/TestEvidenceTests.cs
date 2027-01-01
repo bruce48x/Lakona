@@ -84,12 +84,96 @@ public sealed class TestEvidenceTests
         fixture.WriteFile("old.trx", Report([(Redis + First, "Passed")]));
         fixture.WriteFile("invoke.ps1", """
             $ErrorActionPreference = 'Stop'
-            function dotnet { $global:LASTEXITCODE = 0 }
+            function dotnet {
+                $global:LASTEXITCODE = 0
+                if ($args[0] -eq 'msbuild') { 'Lakona.Game.Cluster.Tests.dll' }
+            }
             & $env:RUNNER -Project Lakona.Game.Cluster.Tests.csproj -ResultsDirectory $PWD
             """);
         var result = Run(fixture);
         Assert.NotEqual(0, result.ExitCode);
         Assert.Contains("Missing TRX", result.StandardError);
+    }
+
+    [Fact]
+    public void The_runner_rejects_missing_target_metadata_before_running_tests()
+    {
+        using var fixture = new TemporaryDirectory();
+        fixture.WriteFile("invoke.ps1", """
+            function dotnet {
+                if ($args[0] -ne 'msbuild') { throw 'unexpected test invocation' }
+                $global:LASTEXITCODE = 0
+            }
+            & $env:RUNNER -Project Missing.csproj
+            """);
+        var result = Run(fixture);
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("TargetFileName", result.StandardError);
+    }
+
+    [Theory]
+    [InlineData("Agar", "Lakona.Samples.Agar.Tests.dll", "Lakona.Samples.Mmo.Tests.dll")]
+    [InlineData("MMO", "Lakona.Samples.Mmo.Tests.dll", "Lakona.Samples.Agar.Tests.dll")]
+    public void Sample_reports_are_bound_to_their_own_build_target(string sample, string expected, string other)
+    {
+        var project = Path.Combine(RepositoryRoot.Find(), "samples", $"Game.Unity.{sample}", "tests",
+            "BusinessLogic.Tests", "BusinessLogic.Tests.csproj");
+        AssertRunnerTarget(project, expected, other);
+    }
+
+    [Fact]
+    public void The_runner_evaluates_default_and_configuration_specific_targets()
+    {
+        using var fixture = new TemporaryDirectory();
+        fixture.WriteFile("Default.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+            </Project>
+            """);
+        fixture.WriteFile("Custom.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <AssemblyName Condition="'$(Configuration)' == 'Release' and '$(ArtifactsPath)' != ''">Custom.Release</AssemblyName>
+              </PropertyGroup>
+            </Project>
+            """);
+        AssertRunnerTarget(Path.Combine(fixture.Root, "Default.csproj"), "Default.dll", "Other.dll");
+        AssertRunnerTarget(Path.Combine(fixture.Root, "Custom.csproj"), "Custom.Release.dll", "Custom.dll");
+    }
+
+    // Evaluate real projects with MSBuild. Substitute only the test process so
+    // we can also supply a valid report from the wrong assembly without databases.
+    private static void AssertRunnerTarget(string project, string expected, string other)
+    {
+        using var fixture = new TemporaryDirectory();
+        fixture.WriteFile("invoke.ps1", """
+            $ErrorActionPreference = 'Stop'
+            $real = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
+            function dotnet {
+                if ($args[0] -eq 'msbuild') { & $real @args; return }
+                if ($args[0] -ne 'test') { throw 'unexpected command' }
+                $output = $args[$args.IndexOf('--results-directory') + 1]
+                $file = ($args -like 'trx;LogFileName=*') -replace '^trx;LogFileName=', ''
+                [void](New-Item -ItemType Directory -Path $output -Force)
+                Copy-Item -LiteralPath 'input.trx' -Destination (Join-Path $output $file[0])
+                $global:LASTEXITCODE = 0
+            }
+            & $env:RUNNER -Project $env:TEST_PROJECT -Configuration Release -Suite RequiredProject -ArtifactsPath 'isolated output'
+            """);
+        // Distinct executions may share a display name.
+        fixture.WriteFile("input.trx", Report([(Redis + First, "Passed"), (Redis + First, "Passed")], assembly: expected));
+        var result = Run(fixture, project: project);
+        Assert.True(result.ExitCode == 0, result.StandardError + result.StandardOutput);
+        Assert.Contains("Verified 2 passed cases", result.StandardOutput);
+        var directory = Path.Combine(fixture.Root, "isolated output", "results", Path.GetFileNameWithoutExtension(expected));
+        Assert.Single(Directory.GetFiles(directory, "*.trx"));
+
+        fixture.WriteFile("input.trx", Report([(Redis + First, "Passed")], assembly: other));
+        var mismatch = Run(fixture, project: project);
+        Assert.NotEqual(0, mismatch.ExitCode);
+        Assert.Contains(expected, mismatch.StandardError);
+        Assert.Contains(other, mismatch.StandardError);
     }
 
     [Fact]
@@ -110,6 +194,7 @@ public sealed class TestEvidenceTests
             function dotnet {
                 $global:LASTEXITCODE = 0
                 if ($args[0] -eq 'build') { Write-Host 'built once'; return }
+                if ($args[0] -eq 'msbuild') { return 'Lakona.Game.Cluster.Tests.dll' }
                 if ($args[0] -ne 'test' -or $args -notcontains '--no-build') { throw 'unexpected command' }
                 Write-Host "tested $([IO.Path]::GetFileName($args[1]))"
                 $output = $args[$args.IndexOf('--results-directory') + 1]
@@ -141,7 +226,7 @@ public sealed class TestEvidenceTests
         return Run(fixture, suite);
     }
 
-    private static FixtureProcess Run(TemporaryDirectory fixture, string suite = "Project")
+    private static FixtureProcess Run(TemporaryDirectory fixture, string suite = "Project", string? project = null)
     {
         var start = new ProcessStartInfo("pwsh")
         {
@@ -152,6 +237,7 @@ public sealed class TestEvidenceTests
             ArgumentList = { "-NoProfile", "-File", "invoke.ps1" }
         };
         start.Environment["SUITE"] = suite;
+        if (project is not null) start.Environment["TEST_PROJECT"] = project;
         start.Environment["RUNNER"] = Path.Combine(RepositoryRoot.Find(), "scripts/testing/Invoke-TestSuite.ps1");
         return FixtureProcess.Run(start, TestContext.Current.CancellationToken);
     }

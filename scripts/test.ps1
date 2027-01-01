@@ -50,7 +50,6 @@ $index = 0
 foreach ($project in $projects) {
     $index++
     Write-Host "[$index/$($projects.Count)] $($project.FullName)"
-    $resultsDirectory = Join-Path $artifactsPath "results/$($project.BaseName)"
     $suite = if ($project.BaseName -eq 'Lakona.RepositoryGuards.Tests') {
         'Repository'
     } elseif ($Configuration -eq 'Release' -and $project.BaseName -eq 'Lakona.Game.Cluster.Rpc.Tests') {
@@ -59,7 +58,7 @@ foreach ($project in $projects) {
         'Project'
     }
     & $runner -Project $project.FullName -Suite $suite -NoBuild -ArtifactsPath $artifactsPath `
-        -Configuration $Configuration -ResultsDirectory $resultsDirectory
+        -Configuration $Configuration
 }
 
 # Debug uses heap-allocated async state machines. Verify the optimized cache-hit
