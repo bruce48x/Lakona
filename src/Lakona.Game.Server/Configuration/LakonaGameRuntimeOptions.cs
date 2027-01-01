@@ -97,7 +97,7 @@ public sealed class LakonaGameRuntimeOptions
 
         return new LakonaGameRuntimeOptions
         {
-            Node = BindNode(section.GetSection("Node")),
+            Node = LakonaGameNodeOptions.Bind(section.GetSection("Node"), section.GetSection("Cluster")),
             Logging = LakonaLoggingOptions.Bind(section.GetSection("Logging")),
             Endpoints = BindEndpoints(section.GetSection("Endpoints"), configuration),
             Http = BindHttp(section.GetSection("Http"), configuration),
@@ -170,9 +170,10 @@ public sealed class LakonaGameRuntimeOptions
         var defaults = ToClusterOptions();
         var section = GetRuntimeSection(configuration).GetSection("Cluster");
 
+        LakonaGameNodeOptions.EnsureMatchingId(defaults.NodeId, section["NodeId"]);
         var options = new ClusterOptions
         {
-            NodeId = LakonaConfigurationReader.ReadString(section, "NodeId", defaults.NodeId),
+            NodeId = defaults.NodeId,
             AdvertisedEndpoints = LakonaConfigurationReader.ReadDictionary(
                 section.GetSection("AdvertisedEndpoints"), defaults.AdvertisedEndpoints),
             SendTimeoutMilliseconds = LakonaConfigurationReader.ReadInt(section, "SendTimeoutMilliseconds", defaults.SendTimeoutMilliseconds)
@@ -189,11 +190,6 @@ public sealed class LakonaGameRuntimeOptions
     private static IConfigurationSection GetRuntimeSection(IConfiguration configuration)
     {
         return configuration.GetSection("Lakona");
-    }
-
-    private static LakonaGameNodeOptions BindNode(IConfiguration section)
-    {
-        return LakonaGameNodeOptions.FromConfiguration(section);
     }
 
     private static IReadOnlyList<LakonaGameEndpointOptions> BindEndpoints(IConfigurationSection section, IConfiguration source)
@@ -351,13 +347,28 @@ public sealed class LakonaGameNodeOptions
     /// </summary>
     /// <param name="section">The node configuration section.</param>
     /// <returns>The bound node options.</returns>
-    public static LakonaGameNodeOptions FromConfiguration(IConfiguration section)
+    public static LakonaGameNodeOptions FromConfiguration(IConfiguration section) => Bind(section, null);
+
+    internal static LakonaGameNodeOptions Bind(IConfiguration node, IConfiguration? cluster)
     {
+        var id = node["Id"];
+        var legacy = cluster?["NodeId"];
+        EnsureMatchingId(id, legacy);
         return new LakonaGameNodeOptions
         {
-            Id = LakonaConfigurationReader.ReadString(section, "Id", "dev-1"),
-            Roles = BindRoles(section.GetSection("Roles"))
+            Id = id ?? legacy ?? "dev-1",
+            Roles = BindRoles(node.GetSection("Roles"))
         };
+    }
+
+    internal static void EnsureMatchingId(string? id, string? legacy)
+    {
+        if (id is not null && string.IsNullOrWhiteSpace(id))
+            throw new InvalidOperationException("Lakona:Node:Id must not be blank.");
+        if (legacy is not null && string.IsNullOrWhiteSpace(legacy))
+            throw new InvalidOperationException("Lakona:Cluster:NodeId must not be blank.");
+        if (id is not null && legacy is not null && !StringComparer.Ordinal.Equals(id, legacy))
+            throw new InvalidOperationException("Lakona:Node:Id and Lakona:Cluster:NodeId must identify the same node.");
     }
 
     private static IReadOnlyList<string> BindRoles(IConfigurationSection section)

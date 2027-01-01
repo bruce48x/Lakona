@@ -13,7 +13,8 @@ custom rule registration mechanism or track which configuration provider supplie
 a value.
 
 `LakonaGameRuntimeValidator` reads `LakonaGameRuntimeOptions` directly. Its
-optional `ClusterOptions` supplies the effective node identity, and its optional
+optional `ClusterOptions` must agree with the runtime node identity. An identity
+mismatch reports `LAKONA10002`; blank IDs report `LAKONA10001`. The optional
 Hotfix assembly path selects the artifact to check. Startup and readiness use
 the same built-in checks. Endpoint and service errors preserve the original
 indexed configuration keys, including sparse indices. JSON arrays and

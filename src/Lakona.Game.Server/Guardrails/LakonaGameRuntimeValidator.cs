@@ -24,7 +24,7 @@ public sealed class LakonaGameRuntimeValidator
         hotfixAssemblyPath ??= Path.Combine(AppContext.BaseDirectory, "hotfix", "Server.Hotfix.dll");
         return new LakonaGameValidationResult(
         [
-            .. NodeIdentityRule.Validate(clusterOptions?.NodeId ?? runtime.Node.Id),
+            .. NodeIdentityRule.Validate(runtime.Node.Id, clusterOptions?.NodeId),
             .. EndpointRule.Validate(runtime, _endpointRegistry),
             .. ClusterEndpointRule.Validate(runtime),
             .. HotfixSourceRule.Validate(hotfixAssemblyPath),

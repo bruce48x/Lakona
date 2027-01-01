@@ -303,6 +303,14 @@ override that enables the watcher. Use the installation and activation flow in
   default `3000`.
 - `Membership`: shared-membership provider and failure-detection settings.
 
+Use `Lakona:Node:Id` for membership, routing and diagnostics. The legacy
+`Lakona:Cluster:NodeId` key alone now sets the same process identity. If both
+are present they must match exactly, including case. Remove blank keys and
+migrate any conflicting deployment to the ID that owns its membership slot
+before upgrading. Omitting both preserves the development default `dev-1`.
+Advertised endpoint overrides affect the low-level projection only and do
+not change the cluster RPC listener.
+
 `Lakona:Node:Id` must identify one logical process slot and must be unique among
 simultaneously running nodes. A restarted process gets a new process
 incarnation and a higher generation allocated by the shared table. That
