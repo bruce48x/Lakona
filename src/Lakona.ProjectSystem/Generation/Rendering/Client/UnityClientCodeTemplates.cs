@@ -151,6 +151,10 @@ internal static class UnityClientCodeTemplates
                 private bool _loginPending;
                 private bool _exiting;
                 private bool _inputPending;
+                private bool _moving;
+                private bool _stopRequested;
+                private bool _paused;
+                private bool _unfocused;
                 private float _nextInputAt;
                 private readonly List<HitEffect> _hitEffects = new();
                 private const float HitEffectDuration = 0.22f;
@@ -164,6 +168,28 @@ internal static class UnityClientCodeTemplates
                 private void OnDisable()
                 {
                     _moveAction?.Disable();
+                    RequestInputStop();
+                }
+
+                private void OnApplicationPause(bool paused)
+                {
+                    _paused = paused;
+                    if (paused) RequestInputStop();
+                }
+
+                private void OnApplicationFocus(bool focused)
+                {
+                    _unfocused = !focused;
+                    if (!focused) RequestInputStop();
+                }
+
+                private void RequestInputStop()
+                {
+                    if (!_moving || _exiting) return;
+                    // A late movement must not overwrite the stop. A disabled
+                    // component gets no Update, so finish it in the sender.
+                    if (_inputPending) _stopRequested = true;
+                    else _ = SendInputAsync(0, 0);
                 }
 
                 private void Start()
@@ -204,7 +230,7 @@ internal static class UnityClientCodeTemplates
                         return;
                     }
 
-                    if (_localPlayerId == 0 || Time.unscaledTime < _nextInputAt || _inputPending || !_client.CanSendInput) return;
+                    if (_paused || _unfocused || _localPlayerId == 0 || Time.unscaledTime < _nextInputAt || _inputPending || !_client.CanSendInput) return;
                     _nextInputAt = Time.unscaledTime + 0.05f;
                     var direction = _moveAction.ReadValue<Vector2>();
                     var x = direction.x;
@@ -264,8 +290,10 @@ internal static class UnityClientCodeTemplates
                 private async Task SendInputAsync(float x, float y)
                 {
                     var client = _client;
-                    if (_exiting || client is null || _loginPending || !client.CanSendInput) return;
+                    if (_exiting || client is null || _loginPending || _inputPending || !client.CanSendInput) return;
                     _inputPending = true;
+                    _moving = x != 0 || y != 0;
+                    _stopRequested = false;
                     try { await client.SubmitInputAsync(x, y); }
                     catch (Exception ex)
                     {
@@ -273,7 +301,14 @@ internal static class UnityClientCodeTemplates
                         if (!_exiting && ReferenceEquals(_client, client) && client.CanSendInput)
                             Debug.LogException(ex);
                     }
-                    finally { if (!_exiting && ReferenceEquals(_client, client)) _inputPending = false; }
+                    finally
+                    {
+                        if (!_exiting && ReferenceEquals(_client, client))
+                        {
+                            _inputPending = false;
+                            if (_stopRequested) RequestInputStop();
+                        }
+                    }
                 }
 
                 private void GenerateArenaVisualContent(MeshGenerationContext context)
@@ -590,6 +625,7 @@ internal static class UnityClientCodeTemplates
                     var lifetime = _cts; _cts = null;
                     _loginPending = false;
                     _inputPending = false;
+                    _moving = _stopRequested = false;
                     try
                     {
                         try { lifetime?.Cancel(); }

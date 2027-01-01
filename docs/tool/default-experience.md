@@ -239,6 +239,11 @@ Those Unity-compatible clients install the new Input System and use it as their
 only active input backend. Their scene contains an `EventSystem` with
 `InputSystemUIInputModule` for UI Toolkit, while gameplay movement is defined in
 a generated Input Actions asset with WASD, arrow-key, and gamepad bindings.
+When the controller is disabled, loses focus or pauses, it sends a neutral
+direction after any in-flight movement on the current connection. The next
+update reads the controls again once the controller is active and focused.
+Disconnection clears movement on the server. No input is replayed into a
+replacement login.
 
 Unity generation accepts `--client-engine-version 2022|6.0|6.3` and defaults
 to `2022`. The selected value controls the complete default package baseline

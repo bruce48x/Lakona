@@ -11,6 +11,52 @@ namespace Lakona.ProjectSystem.Tests.Rendering;
 public sealed class ClientSceneLifetimeTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Unity_disable_orders_one_stop_after_movement_even_if_the_send_fails(bool fail)
+    {
+        using var scene = new SceneFixture(false);
+        var login = scene.Begin(); scene.Complete(false, false); await login;
+        var movement = scene.Send();
+        scene.Disable();
+        scene.Pause();
+        Assert.Equal(1, scene.InputCalls);
+        if (fail) scene.FailInput();
+        else scene.AdvanceInput();
+        await movement.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(2, scene.InputCalls);
+        Assert.True(scene.LastWasNeutral);
+        Assert.True(scene.InputPending);
+        await scene.Send();
+        Assert.Equal(2, scene.InputCalls);
+        scene.AdvanceInput();
+        var fresh = scene.Send();
+        Assert.Equal(3, scene.InputCalls);
+        Assert.False(scene.LastWasNeutral);
+        scene.CompleteInput();
+        await fresh;
+    }
+
+    [Fact]
+    public async Task Unity_disable_stops_completed_movement_without_repeating_or_replaying_it()
+    {
+        using var scene = new SceneFixture(false);
+        var login = scene.Begin(); scene.Complete(false, false); await login;
+        var movement = scene.Send(); scene.AdvanceInput(); await movement;
+        scene.Disable();
+        Assert.True(scene.LastWasNeutral);
+        scene.AdvanceInput();
+        scene.Disable();
+        Assert.Equal(2, scene.InputCalls);
+        var pending = scene.Send();
+        scene.Disable();
+        scene.Exit();
+        scene.CompleteInput();
+        await pending;
+        Assert.Equal(3, scene.InputCalls);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_failed_input_preserves_login_and_recovery_only_sends_fresh_input(bool godot)
@@ -161,7 +207,7 @@ public sealed class ClientSceneLifetimeTests
                 NuGetForUnitySource.OpenUpm, DeploymentProfile.None));
             var source = godot ? GodotClientCodeTemplates.RenderGameScene(spec) : UnityClientCodeTemplates.RenderGameController(spec);
             var members = CSharpSyntaxTree.ParseText(source).GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>()
-                .Where(method => new[] { "ConnectAsync", "SendInputAsync", "IsCurrentConnection", "DisposeClientAsync", "OnDestroy", "_ExitTree", "RunHeadlessSmokeAsync" }.Contains(method.Identifier.Text));
+                .Where(method => new[] { "ConnectAsync", "SendInputAsync", "IsCurrentConnection", "DisposeClientAsync", "OnDestroy", "_ExitTree", "RunHeadlessSmokeAsync", "OnDisable", "RequestInputStop", "OnApplicationPause", "OnApplicationFocus" }.Contains(method.Identifier.Text));
             // Execute generated lifecycle methods unchanged. Engine stand-ins count UI
             // writes, while controlled network tasks deliberately ignore cancellation
             // so a late completion cannot be mistaken for successful cancellation.
@@ -177,6 +223,8 @@ public sealed class ClientSceneLifetimeTests
                     WorldSnapshot? _world;
                     long _localPlayerId;
                     bool _loginPending, _inputPending, _exiting;
+                    bool _moving, _stopRequested, _paused, _unfocused;
+                    Control _moveAction = new();
                     List<int> _hitEffects = new();
                     Control _nameField = new(), _connectButton = new(), _statusLabel = new(), _loginPanel = new(), _hud = new();
                     Arena? _arenaView = null;
@@ -204,7 +252,7 @@ public sealed class ClientSceneLifetimeTests
                     public int QuitCalls => Tree.Quits;
                 """ + string.Join("\n", members.Select(method => method.ToFullString())) +
                 (godot ? "public Task Send() => SendInputAsync(new Vector2()); public void Exit() => _ExitTree(); public Task Smoke() => RunHeadlessSmokeAsync();"
-                    : "public Task Send() => SendInputAsync(1, 0); public void Exit() => OnDestroy(); public Task Smoke() => Task.CompletedTask;") + "}" + """
+                    : "public Task Send() => SendInputAsync(1, 0); public void Disable() => OnDisable(); public void Pause() { OnApplicationPause(true); OnApplicationFocus(false); } public void Exit() => OnDestroy(); public Task Smoke() => Task.CompletedTask;") + "}" + """
                 public class WorldSnapshot {}
                 public class Reply { public bool Success = true; public string Error = "rejected"; public long PlayerId = 7; public WorldSnapshot World = new(); }
                 public class GameClient {
@@ -220,8 +268,10 @@ public sealed class ClientSceneLifetimeTests
                     public TaskCompletionSource Input = new();
                     public Task ConnectAsync(CancellationToken token) => owner!.HoldConnect ? owner.Connected.Task : Task.CompletedTask;
                     public Task<Reply> LoginAsync(string name) { owner!.LoginCalls++; return owner.LoggedIn.Task; }
-                    public Task SubmitInputAsync(float x, float y) { owner!.InputCalls++; return owner.Input.Task; }
-                    public void FailInput() { Input.SetException(new Exception("send")); Input = new(); }
+                    public bool Neutral;
+                    public Task SubmitInputAsync(float x, float y) { owner!.InputCalls++; owner.Neutral = x == 0 && y == 0; return owner.Input.Task; }
+                    public void Advance() { var pending = Input; Input = new(); pending.SetResult(); }
+                    public void FailInput() { var pending = Input; Input = new(); pending.SetException(new Exception("send")); }
                     public ValueTask DisposeAsync() { owner!.Disposals++; return owner.FailDisposal ? new ValueTask(Task.FromException(new Exception("dispose"))) : default; }
                     public void Complete(bool connecting, bool failure) {
                         if(connecting) { if(failure) Connected.SetException(new Exception("connect")); else Connected.SetResult(); }
@@ -229,6 +279,7 @@ public sealed class ClientSceneLifetimeTests
                     }
                 }
                 public class Control {
+                    public void Disable() {}
                     public static int Writes;
                     public string value => "player";
                     public string Text { get => "player"; set => Writes++; }
@@ -274,6 +325,10 @@ public sealed class ClientSceneLifetimeTests
         public Task Send() => probe.Send();
         public Task Smoke() => probe.Smoke();
         public void Exit() => probe.Exit();
+        public void Disable() => probe.Disable();
+        public void Pause() => probe.Pause();
+        public bool LastWasNeutral => probe.Current.Neutral;
+        public void AdvanceInput() => probe.Current.Advance();
         public void ReplaceClient() => probe.ReplaceClient();
         public void Complete(bool connecting, bool failure, bool previous = false) => (previous ? probe.Previous : probe.Current).Complete(connecting, failure);
         public void FailPreviousInput() => probe.Previous.Input.SetException(new Exception("old send"));
