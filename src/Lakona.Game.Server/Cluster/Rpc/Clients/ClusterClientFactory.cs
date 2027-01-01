@@ -38,6 +38,11 @@ namespace Lakona.Game.Cluster.Rpc
             _payloadLogging = payloadLogging ?? new RpcPayloadLoggingOptions();
         }
 
+        internal int OwnedConnectionCount
+        {
+            get { lock (_lifecycleGate) return _ownedClients.Count; }
+        }
+
         public async ValueTask<IRpcClient> GetClientAsync(
             RouteLocation target,
             CancellationToken cancellationToken = default)
@@ -81,34 +86,22 @@ namespace Lakona.Game.Cluster.Rpc
                     _ownedClients.Add(selected);
                     runtimeTask = selected.RuntimeTask;
                 }
-                try
+                var runtime = await runtimeTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!_clients.TryGetValue(key, out var cached) || !ReferenceEquals(cached, selected))
                 {
-                    var runtime = await runtimeTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    if (!_clients.TryGetValue(key, out var cached) || !ReferenceEquals(cached, selected))
-                    {
-                        continue;
-                    }
-
-                    // State notifications are asynchronous; do not depend on delivery to stop reuse.
-                    if (runtime.ConnectionState != RpcClientConnectionState.Connected)
-                    {
-                        RemoveCached(key, selected);
-                        continue;
-                    }
-
-                    // Different incarnations can overlap during directory handoff. Only the
-                    // connection's own termination (or factory shutdown) ends its lifetime.
-                    return runtime;
+                    continue;
                 }
-                catch
+
+                // State notifications are asynchronous; do not depend on delivery to stop reuse.
+                if (runtime.ConnectionState != RpcClientConnectionState.Connected)
                 {
-                    if (runtimeTask.IsCompleted && !runtimeTask.IsCompletedSuccessfully)
-                    {
-                        RemoveCached(key, selected);
-                        ReleaseOwnership(selected);
-                    }
-                    throw;
+                    RemoveCached(key, selected);
+                    continue;
                 }
+
+                // Different incarnations can overlap during directory handoff. Only the
+                // connection's own termination (or factory shutdown) ends its lifetime.
+                return runtime;
             }
         }
 
@@ -158,6 +151,9 @@ namespace Lakona.Game.Cluster.Rpc
             {
                 if (owner is not null)
                     await ClusterConnectionCleanup.AfterFailureAsync(owner, error).ConfigureAwait(false);
+                // The attempt, not its waiters, owns terminal cache eviction.
+                // A disconnected runtime may already have a replacement.
+                RemoveCached(key, entry);
                 ReleaseOwnership(entry);
                 throw;
             }
@@ -306,7 +302,16 @@ namespace Lakona.Game.Cluster.Rpc
             public ClientEntry(Func<ClientEntry, Task<RpcClientRuntime>> connect)
             {
                 _runtime = new Lazy<Task<RpcClientRuntime>>(
-                    () => connect(this),
+                    () =>
+                    {
+                        var attempt = connect(this);
+                        // A caller can stop waiting before the shared attempt fails.
+                        // Observe the fault without changing its delivery to surviving waiters.
+                        _ = attempt.ContinueWith(static task => { _ = task.Exception; },
+                            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted |
+                            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                        return attempt;
+                    },
                     LazyThreadSafetyMode.ExecutionAndPublication);
             }
 

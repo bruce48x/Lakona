@@ -99,6 +99,48 @@ public sealed class ClusterClientFactoryTests
         await Assert.ThrowsAsync<ObjectDisposedException>(() => factory.GetClientAsync(target, ct).AsTask());
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Shared_attempt_owns_its_outcome_when_all_waiters_leave(bool contact, bool fail)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connections = new BlockingTransportFactory { FailFirstAttempt = fail };
+        await using var factory = new ClusterClientFactory(CreateChannel(connections));
+        var target = CreateTarget("tcp://127.0.0.1:20010", "bbbbbbbb-0000-0000-0000-000000000001");
+        ValueTask<IRpcClient> Get(CancellationToken token) => contact
+            ? factory.GetClientAsync(target.Endpoint, token)
+            : factory.GetClientAsync(target, token);
+
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var first = Get(waiting.Token).AsTask();
+        var second = Get(waiting.Token).AsTask();
+        await connections.Started.Task.WaitAsync(Deadline, ct);
+        waiting.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+        Assert.Equal(1, factory.OwnedConnectionCount);
+
+        connections.Release.TrySetResult();
+        using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        watchdog.CancelAfter(Deadline);
+        if (fail)
+        {
+            // Wait for the connection owner itself, without adding another waiter.
+            while (factory.OwnedConnectionCount != 0) await Task.Delay(1, watchdog.Token);
+        }
+
+        var next = await Get(watchdog.Token);
+        Assert.Same(next, await Get(watchdog.Token));
+        Assert.Equal(fail ? 2 : 1, connections.ConnectCount);
+        Assert.Equal(1, factory.OwnedConnectionCount);
+        await factory.DisposeAsync();
+        Assert.Equal(0, factory.OwnedConnectionCount);
+        Assert.Equal(1, connections.Transport!.DisposeCount);
+    }
+
     [Fact]
     public async Task Failed_shared_connection_is_removed_and_can_be_retried()
     {

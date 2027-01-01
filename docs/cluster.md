@@ -106,6 +106,12 @@ did not enter its mailbox. The receiver checks admission of this request.
 A downstream lookup failure cannot authorize replay of an accepted request,
 even when the downstream method targets the same Actor.
 
+Connections are shared for the same exact route or endpoint contact. A caller
+that stops waiting leaves the connection attempt running for other users. A
+successful attempt remains reusable even if all waiters left. A failed attempt
+evicts only its own cache entry after cleanup, so the next lookup can reconnect.
+This does not replay any failed application request.
+
 Long TTLs use successive one-shot timers against the same monotonic deadline.
 Each tick checks remaining time. A failure to schedule the deadline before
 dispatch returns `ExecutionFailed` and `DefinitelyNotExecuted`, never `Expired`.
