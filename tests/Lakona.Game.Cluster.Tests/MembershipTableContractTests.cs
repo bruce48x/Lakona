@@ -21,6 +21,56 @@ public abstract partial class MembershipTableContractTests
     });
 
     [Fact]
+    public Task Membership_names_preserve_ordinal_identity_across_restarts() => RunAsync(async (table, ct) =>
+    {
+        foreach (var name in new[] { "node", "Node", new string('a', 128), string.Concat(Enumerable.Repeat("🌳", 128)),
+                     new string('z', 129), "node " })
+        {
+            var before = await table.ReadOrCreateAsync(ct);
+            var joining = Joining(before.Cluster, name, Guid.NewGuid().ToString());
+            if (table is MySqlMembershipTable && (name.EndsWith(' ') || name.EnumerateRunes().Count() > 128))
+            {
+                var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                    table.TryInsertAsync(joining, before.Version, ct).AsTask());
+                Assert.Contains("node", error.Message, StringComparison.OrdinalIgnoreCase);
+                var unchanged = await table.ReadOrCreateAsync(ct);
+                Assert.Equal(before.Version, unchanged.Version);
+                Assert.Equal(before.Entries.Count, unchanged.Entries.Count);
+                continue;
+            }
+
+            Assert.True(await table.TryInsertAsync(joining, before.Version, ct));
+            var inserted = await table.ReadOrCreateAsync(ct);
+            var replacement = Joining(before.Cluster, name, Guid.NewGuid().ToString(), generation: 2);
+            Assert.True(await table.TryReplaceAsync(joining.Reference, joining.Version, replacement, inserted.Version, ct));
+            var after = await table.ReadOrCreateAsync(ct);
+            Assert.Equal(MembershipTableStatus.Dead,
+                Assert.Single(after.Entries, row => row.Reference == joining.Reference).Status);
+            AssertEntryEqual(replacement, Assert.Single(after.Entries, row => row.Reference == replacement.Reference));
+        }
+    });
+
+    [Fact]
+    public Task Heartbeat_updates_compare_at_storage_precision() => RunAsync(async (table, ct) =>
+    {
+        var (active, snapshot, _) = await CreateActiveEntryAsync(table, ct);
+        var start = active.IAmAliveTime;
+        Assert.False(await table.TryUpdateIAmAliveAsync(active.Reference, start, ct));
+        var subMicrosecond = start.AddTicks(1);
+        var microsecond = start.AddTicks(10);
+        Assert.Equal(table is not PostgresMembershipTable,
+            await table.TryUpdateIAmAliveAsync(active.Reference, subMicrosecond, ct));
+        var observed = await table.ReadOrCreateAsync(ct);
+        Assert.Equal(table is PostgresMembershipTable ? start : subMicrosecond,
+            Assert.Single(observed.Entries).IAmAliveTime);
+        Assert.True(await table.TryUpdateIAmAliveAsync(active.Reference, microsecond, ct));
+        Assert.False(await table.TryUpdateIAmAliveAsync(active.Reference, microsecond, ct));
+        var after = await table.ReadOrCreateAsync(ct);
+        Assert.Equal(snapshot.Version, after.Version);
+        Assert.Equal(microsecond, Assert.Single(after.Entries).IAmAliveTime);
+    });
+
+    [Fact]
     public Task CompleteEntrySurvivesInsertAndUpdate() => RunAsync(async (table, ct) =>
     {
         var initial = await table.ReadOrCreateAsync(ct);

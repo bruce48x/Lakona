@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Data;
+using System.Text;
 using System.Text.Json;
 using MySqlConnector;
 
@@ -181,12 +183,32 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
         return new MembershipTableSnapshot(cluster, buildTag, version, entries);
     }
 
+    // utf8mb4_bin distinguishes case but pads trailing spaces. Guard every
+    // identity lookup before SQL can truncate a name or match another slot.
+    private static void ValidateNodeName(NodeId node)
+    {
+        var text = node.Value.AsSpan();
+        var count = 0;
+        while (!text.IsEmpty && count < 128)
+        {
+            if (Rune.DecodeFromUtf16(text, out var rune, out var size) != OperationStatus.Done || rune.Value == 0)
+                break;
+            text = text[size..];
+            count++;
+        }
+        if (!text.IsEmpty || node.Value.EndsWith(' '))
+            throw new ArgumentException(
+                "MySQL membership node names require at most 128 Unicode scalar values, no NUL and no trailing ASCII space. Migrate incompatible names before joining.",
+                nameof(node));
+    }
+
     public async ValueTask<bool> TryInsertAsync(
         MembershipTableEntry entry,
         MembershipViewId expectedVersion,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        ValidateNodeName(entry.Reference.Node);
         if (entry.Version != 1 || entry.Status != MembershipTableStatus.Joining) return false;
 
         await ValidateSchemaAsync(cancellationToken).ConfigureAwait(false);
@@ -226,6 +248,7 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        ValidateNodeName(entry.Reference.Node);
         if (expectedEntryVersion == long.MaxValue || entry.Version != expectedEntryVersion + 1) return false;
 
         await ValidateSchemaAsync(cancellationToken).ConfigureAwait(false);
@@ -273,6 +296,8 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(previous);
         ArgumentNullException.ThrowIfNull(replacement);
+        ValidateNodeName(previous.Node);
+        ValidateNodeName(replacement.Reference.Node);
         if (previous.Cluster != replacement.Reference.Cluster
             || previous.Node != replacement.Reference.Node
             || previous == replacement.Reference
@@ -338,6 +363,7 @@ internal sealed class MySqlMembershipTable : IMembershipTable, IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(reference);
+        ValidateNodeName(reference.Node);
         await ValidateSchemaAsync(cancellationToken).ConfigureAwait(false);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new MySqlCommand(

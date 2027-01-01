@@ -5,6 +5,11 @@ internal sealed class InMemoryMembershipTable : IMembershipTable
     private readonly object gate = new();
     private ClusterRows? rows;
 
+    public InMemoryMembershipTable() { }
+
+    internal InMemoryMembershipTable(MembershipViewId initialVersion) =>
+        rows = new ClusterRows(ClusterIncarnationId.New()) { Version = initialVersion };
+
     public ValueTask<MembershipTableGeneration> AllocateGenerationAsync(
         string buildTag,
         CancellationToken cancellationToken = default)
@@ -101,10 +106,11 @@ internal sealed class InMemoryMembershipTable : IMembershipTable
                 return new ValueTask<bool>(false);
             }
 
+            var next = Next(currentRows.Version);
             currentRows.Entries[entry.Reference] = entry.IAmAliveTime == currentEntry.IAmAliveTime
                 ? entry
                 : entry.WithIAmAliveTime(currentEntry.IAmAliveTime);
-            currentRows.Version = Next(currentRows.Version);
+            currentRows.Version = next;
             return new ValueTask<bool>(true);
         }
     }

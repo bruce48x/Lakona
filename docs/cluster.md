@@ -277,6 +277,14 @@ MySQL has no partial unique index, so the schema exposes a generated
 This preserves the rule that one stable NodeId has at most one live process
 incarnation.
 
+For portable node names use 1–128 Unicode scalar values, with no NUL, no
+trailing ASCII space and at least one non-whitespace character. Case matters.
+A supplementary character counts once. MySQL rejects incompatible names before
+a write because its `utf8mb4_bin` index ignores trailing spaces. Other providers
+can still store longer names. Before moving to MySQL, retire incompatible slots
+and migrate their references explicitly. Never truncate or trim a live slot
+to force it to fit.
+
 As with PostgreSQL, game servers do not create or alter MySQL tables. Stop the
 cluster and apply the package's single, repeatable
 `database/mysql/membership.sql` file with a deployment account that can create
@@ -356,7 +364,16 @@ Each structural change advances the global version and the affected row version
 in one transaction. Callers supply the versions they read; stale writers lose
 the CAS and retry from a fresh snapshot. Heartbeat writes update only
 `IAmAliveTime`, so routine liveness does not create a constant stream of new
-membership views.
+membership views. A structural change must reserve the next view version before
+publishing a row. Exhaustion rejects the change without modifying that row.
+
+Heartbeats advance only at the provider's stored UTC precision. PostgreSQL stores
+microseconds (10 .NET ticks). In-memory, MySQL and Redis store individual ticks.
+An unchanged or older timestamp therefore returns false, including an advance
+lost during precision conversion. False can also indicate a missing or dead
+incarnation. Read the current row before making ownership decisions. Across
+providers use microsecond-aligned times and compare against the returned
+heartbeat for structural updates.
 
 Membership v1 admits at most 1,024 `Joining` and `Active` members. The shared
 join manager checks the projected count before inserting or replacing a row,
