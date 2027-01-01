@@ -47,6 +47,26 @@ function abortReason(signal) {
   return signal.reason ?? new DOMException("Aborted", "AbortError")
 }
 
+// Browser timer delays use a signed 32-bit millisecond count. A slice wakeup
+// can run late, so each slice measures against the same monotonic deadline.
+function schedule(action, delay) {
+  const due = performance.now() + delay
+  let timer
+  function arm(left) {
+    timer = setTimeout(() => {
+      const remaining = due - performance.now()
+      if (remaining > 0) arm(remaining)
+      else action()
+    }, Math.min(2147483647, Math.ceil(left)))
+  }
+  arm(delay)
+  return () => clearTimeout(timer)
+}
+
+function durationMs(ticks) {
+  return Number((ticks + 9999n) / 10000n)
+}
+
 function deadline(task, timeout, signal, error) {
   return new Promise((resolve, reject) => {
     const abort = () => finish(reject, abortReason(signal))
@@ -115,10 +135,11 @@ class Reader {
     const n = this.int()
     return n === -1 ? null : decoder.decode(this.block(n))
   }
-  duration() {
+  durationTicks() {
     const ticks = this.long()
-    check(ticks > 0n)
-    return Math.min(2147483647, Math.ceil(Number(ticks) / 10000))
+    const utcTicks = 621355968000000000n + BigInt(Date.now()) * 10000n
+    check(ticks > 0n && ticks <= 3155378975999999999n - utcTicks, "Invalid Game deadline")
+    return ticks
   }
   end() { check(this.at === this.bytes.length) }
 }
@@ -262,8 +283,8 @@ class Connection {
       do { this.next = (this.next + 1) >>> 0 } while (this.pending.has(this.next))
       const id = this.next
       const abort = () => this.finish(id, "Canceled")?.reject(abortReason(signal))
-      const timer = setTimeout(() => this.finish(id, "Timeout")?.reject(new ClientError("Timeout", "RPC timed out")), timeout)
-      this.pending.set(id, { resolve, reject, timer, signal, abort, decode, service, method, started: performance.now() })
+      const cancelTimer = schedule(() => this.finish(id, "Timeout")?.reject(new ClientError("Timeout", "RPC timed out")), timeout)
+      this.pending.set(id, { resolve, reject, cancelTimer, signal, abort, decode, service, method, started: performance.now() })
       try {
         signal?.addEventListener("abort", abort, { once: true })
         this.send(join(Uint8Array.of(1), int(id), int(service), int(method), block(payload)))
@@ -280,7 +301,7 @@ class Connection {
       this.pending.delete(id)
       this.trace?.({ Kind: "Call", ServiceId: call.service, MethodId: call.method, RequestId: id,
         Status: status, Outcome: outcome, DurationMs: performance.now() - call.started, Pending: this.pending.size })
-      clearTimeout(call.timer)
+      call.cancelTimer()
       call.signal?.removeEventListener("abort", call.abort)
     }
     return call
@@ -344,8 +365,8 @@ class Connection {
     this.error = error
     clearInterval(this.keepAliveTimer)
     clearTimeout(this.pongTimeout)
-    clearTimeout(this.heartbeat)
-    clearTimeout(this.deadline)
+    this.cancelHeartbeat?.()
+    this.cancelDeadline?.()
     this.queue.length = 0
     this.lifetime.abort(error)
     if (!this.installing) this.releaseSocket()

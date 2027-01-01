@@ -10,7 +10,7 @@ class BrowserClient {
   #phase = "SignedOut"
   #termination = null
   #failure = null
-  #retry
+  #cancelRetry
   #until
   #callbacks
   #options
@@ -104,7 +104,7 @@ class BrowserClient {
         throw new ClientError("Disposed")
     }
     signal?.addEventListener("abort", cancel, { once: true })
-    c.deadline = setTimeout(() => c.close(new ClientError("Timeout", "Connection timed out")), timeout)
+    c.cancelDeadline = schedule(() => c.close(new ClientError("Timeout", "Connection timed out")), timeout)
     try {
       if (signal?.aborted) cancel()
       else c.attach(this.#options)
@@ -114,7 +114,7 @@ class BrowserClient {
       c.keepAlive(this.#options.keepAlive)
       ensureCurrent()
       if (!this.#game) {
-        clearTimeout(c.deadline)
+        c.cancelDeadline()
         c.ready = true
         this.#setState("Connected", "Ready")
         return
@@ -126,9 +126,11 @@ class BrowserClient {
       check(r.int() === 2, "Expected game handshake v2")
       const reliable = r.byte()
       check(reliable <= 1)
-      const windowMs = r.duration()
-      c.interval = r.duration()
-      c.timeout = r.duration()
+      const windowMs = durationMs(r.durationTicks())
+      const interval = r.durationTicks(), heartbeatTimeout = r.durationTicks()
+      check(heartbeatTimeout >= interval, "Heartbeat timeout is shorter than its interval")
+      c.interval = durationMs(interval)
+      c.timeout = durationMs(heartbeatTimeout)
       const status = r.int(), reason = r.optional()
       r.end()
       validateStatus(recoveryStatuses, status, recovering ? 1 : 0, reason)
@@ -136,15 +138,15 @@ class BrowserClient {
       if (recovering) check(this.#reliable === !!reliable, "Resume policy changed")
       this.#reliable = !!reliable
       this.#window = windowMs
-      clearTimeout(c.deadline)
+      c.cancelDeadline()
       c.ready = true
       if (recovering) {
-        c.deadline = setTimeout(() => c.close(new SessionError("StateLost", "Resume window expired")),
+        c.cancelDeadline = schedule(() => c.close(new SessionError("StateLost", "Resume window expired")),
           Math.max(0, this.#until - performance.now()))
         await this.#heartbeat(c)
         ensureCurrent()
         if (performance.now() >= this.#until) throw new SessionError("StateLost", "Resume window expired")
-        clearTimeout(c.deadline)
+        c.cancelDeadline()
       }
       this.#setState("Connected", recovering ? "Active" : "Ready")
       this.#schedule(c)
@@ -157,7 +159,7 @@ class BrowserClient {
   }
 
   #schedule(c) {
-    c.heartbeat = setTimeout(async () => {
+    c.cancelHeartbeat = schedule(async () => {
       try {
         await this.#heartbeat(c)
         if (!c.closed) this.#schedule(c)
@@ -179,7 +181,7 @@ class BrowserClient {
 
   #disconnect(error, fallback = "Disconnected") {
     if (this.#state === "Disconnected" || this.#state === "Disposed") return
-    clearTimeout(this.#retry)
+    this.#cancelRetry?.()
     const kind = error instanceof ClientError ? error.Kind : error?.name === "AbortError" ? "Canceled" : fallback
     const phase = kind === "StateRefreshRequired" ? "RefreshRequired"
       : kind === "Terminated" || kind === "StateLost" ? kind : "ConnectionFailed"
@@ -221,7 +223,7 @@ class BrowserClient {
       delay = this.#options.recoveryDelayMs?.(attempt) ?? Math.min(3000, 250 * 2 ** attempt)
       if (!Number.isFinite(delay) || delay < 0) throw new RangeError("Invalid recovery delay")
     } catch (error) { return this.#disconnect(error, "RecoveryFailed") }
-    this.#retry = setTimeout(async () => {
+    this.#cancelRetry = schedule(async () => {
       if (this.#state !== "Reconnecting") return
       const remaining = this.#until - performance.now()
       if (remaining <= 0) return this.#disconnect(new SessionError("StateLost", "Resume window expired"))
@@ -299,7 +301,7 @@ class BrowserClient {
     if (this.#disposal) return this.#disposal
     // Publish the shared wait before abort listeners can re-enter disposal.
     this.#disposal = Promise.resolve().then(() => this.#cursors?.drain())
-    clearTimeout(this.#retry)
+    this.#cancelRetry?.()
     this.#setState("Disposed", "SignedOut")
     this.#connection?.close(new ClientError("Disposed"))
     this.#session?.retire(false)

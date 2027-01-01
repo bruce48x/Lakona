@@ -22,8 +22,10 @@ const tick = (n, reliable = false) => notify(1, 1, json({ Tick: String(n) }), re
   : int(0))
 const established = notify(0, 5, control(9, text("S"), text("T")))
 const terminated = notify(0, 4, control(7, int(2), text("Update"), long(621355968000000001n), Buffer.alloc(2)))
-const hello = (status, interval = 60000, window = 3000) => control(2, int(2), byte(1),
-  long(BigInt(window) * 10000n), long(BigInt(interval) * 10000n), long(50000000n), int(status), int(-1))
+const helloTicks = (status, interval, window, timeout) => control(2, int(2), byte(1),
+  long(window), long(interval), long(timeout), int(status), int(-1))
+const hello = (status, interval = 60000, window = 3000) =>
+  helloTicks(status, BigInt(interval) * 10000n, BigInt(window) * 10000n, BigInt(Math.max(5000, interval)) * 10000n)
 
 let clients = [], sockets = []
 const native = globalThis.WebSocket
@@ -325,6 +327,65 @@ test("local disposal, malformed messages and incomplete frames do not synthesize
       stop === "partial" ? "Disconnected" : "ProtocolError" })
     assert.equal(socket.closeCount, 1)
   }
+})
+
+test("heartbeat validation compares ticks before rounding and rejects impossible UTC deadlines", async () => {
+  const max = 9223372036854775807n
+  for (const [interval, window, timeout] of [[2n, 1n, 1n], [1n, max, 1n], [1n, 1n, max]]) {
+    const client = create()
+    const connecting = client.ConnectAsync()
+    const socket = sockets.at(-1)
+    await until(() => socket.requests.length)
+    socket.receive(response(1, helloTicks(0, interval, window, timeout)))
+    await assert.rejects(connecting, { Kind: "ProtocolError" })
+    assert.equal(client.ConnectionState, "Disconnected")
+    assert.equal(socket.closeCount, 1)
+  }
+})
+
+test("long heartbeat and recovery timers use bounded slices of one deadline", async t => {
+  const slice = 2147483647, budget = 60 * 86400000
+  let now = 0
+  const active = new Map()
+  t.mock.method(performance, "now", () => now)
+  t.mock.method(globalThis, "setTimeout", (callback, delay) => {
+    assert(delay >= 0 && delay <= slice)
+    active.set(callback, delay)
+    return callback
+  })
+  t.mock.method(globalThis, "clearTimeout", timer => active.delete(timer))
+  const advance = elapsed => {
+    assert.equal(active.size, 1)
+    const [[callback, delay]] = active
+    assert(delay <= elapsed)
+    now += elapsed
+    active.delete(callback)
+    callback()
+  }
+  const client = create({ recoveryDelayMs: () => budget })
+  try {
+    const socket = await connect(client, budget, budget)
+    assert.equal(client.SessionResumeWindow, budget)
+    socket.receive(established)
+    await until(() => socket.requests.length === 2)
+    socket.receive(response(2, Buffer.alloc(0)))
+    await new Promise(resolve => setImmediate(resolve))
+    advance(slice + 100)
+    advance(slice)
+    assert.equal(socket.requests.length, 2)
+    advance(budget - now)
+    assert.equal(socket.requests[2].method, 2)
+    advance(slice)
+    await new Promise(resolve => setImmediate(resolve))
+    assert(client.IsConnected)
+    socket.drop()
+    advance(slice)
+    advance(slice)
+    assert.equal(sockets.length, 1)
+    advance(budget - 2 * slice)
+    assert.equal(client.Snapshot.Phase, "StateLost")
+    assert.equal(active.size, 0)
+  } finally { await client.DisposeAsync() }
 })
 
 test("cursor load gates ACK, retries serialize and coalesce, recovery deduplicates and confirms", async () => {

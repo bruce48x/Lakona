@@ -150,6 +150,10 @@ During `Reconnecting`, the client sends its ticket and receive cursor and
 confirms recovery with a heartbeat. `SessionResumeWindow` is in milliseconds.
 Use `recoveryDelayMs(attempt)` to customize retry delays starting at attempt
 zero. The server's window still bounds retries.
+The hello must specify positive durations that fit a UTC deadline. The
+heartbeat timeout must be at least the interval, measured in wire ticks.
+The browser rounds each duration up to milliseconds and schedules long
+deadlines in slices without shortening the advertised recovery window.
 
 On terminal disconnect, inspect `onDisconnected` for the previous session ID,
 error and snapshot. `RefreshRequired` preserves the session ID and cursor for
