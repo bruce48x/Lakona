@@ -14,16 +14,20 @@ internal sealed class StartupActorInvoker(
     ILogger<StartupActorInvoker>? logger = null,
     IStartupActorAffinityDirectory? affinityDirectory = null,
     IActorDirectory? actorDirectory = null,
-    IClusterMembership? membership = null) : IStartupActorInvoker
+    IClusterMembership? membership = null,
+    TimeProvider? timeProvider = null) : IStartupActorInvoker
 {
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+
     public async ValueTask CallAsync<TActor, TKey, TRequest>(TKey key, string actorName, string methodName, ulong remoteMethodId, TRequest request, Func<ActorId, TRequest, CancellationToken, ValueTask> invokeLocal, CancellationToken cancellationToken = default) where TActor : class, IActor
     {
         ArgumentNullException.ThrowIfNull(invokeLocal);
         var excluded = new HashSet<NodeId>();
         int? remainingAttempts = null;
+        RemoteActorInvocation? previous = null;
         while (true)
         {
-            var selection = await SelectAsync<TActor, TKey>(key, actorName, excluded, cancellationToken).ConfigureAwait(false);
+            var selection = await SelectForAttemptAsync<TActor, TKey>(key, actorName, excluded, previous, cancellationToken).ConfigureAwait(false);
             var target = selection.Target;
             remainingAttempts ??= selection.CandidateCount;
             if (IsLocal(target))
@@ -32,7 +36,9 @@ internal sealed class StartupActorInvoker(
                 catch (ActorNotFoundException exception) when (exception.DefinitelyNotExecuted) { ExcludeOrThrow<TActor>(target, excluded, ref remainingAttempts); continue; }
             }
 
-            var result = await remote.AskAsync(CreateInvocation(target, actorName, methodName, remoteMethodId, request), cancellationToken).ConfigureAwait(false);
+            previous = CreateInvocation(target, actorName, methodName, remoteMethodId, request,
+                previous?.Deadline ?? clock.GetUtcNow().Add(remoteOptions.DefaultTimeout));
+            var result = await remote.AskAsync(previous, cancellationToken).ConfigureAwait(false);
             if (result.Status == RemoteActorStatus.Replied) return;
             if (result.RetrySafety == RemoteActorRetrySafety.DefinitelyNotExecuted) { LogExcluded<TActor>(target, result); ExcludeOrThrow<TActor>(target, excluded, ref remainingAttempts); continue; }
             RemoteActorCall.EnsureReplied(result, target.ActorId, actorName, methodName, target.Node);
@@ -44,9 +50,10 @@ internal sealed class StartupActorInvoker(
         ArgumentNullException.ThrowIfNull(invokeLocal);
         var excluded = new HashSet<NodeId>();
         int? remainingAttempts = null;
+        RemoteActorInvocation? previous = null;
         while (true)
         {
-            var selection = await SelectAsync<TActor, TKey>(key, actorName, excluded, cancellationToken).ConfigureAwait(false);
+            var selection = await SelectForAttemptAsync<TActor, TKey>(key, actorName, excluded, previous, cancellationToken).ConfigureAwait(false);
             var target = selection.Target;
             remainingAttempts ??= selection.CandidateCount;
             if (IsLocal(target))
@@ -55,7 +62,9 @@ internal sealed class StartupActorInvoker(
                 catch (ActorNotFoundException exception) when (exception.DefinitelyNotExecuted) { ExcludeOrThrow<TActor>(target, excluded, ref remainingAttempts); continue; }
             }
 
-            var result = await remote.AskAsync(CreateInvocation<TRequest, TResult>(target, actorName, methodName, remoteMethodId, request), cancellationToken).ConfigureAwait(false);
+            previous = CreateInvocation<TRequest, TResult>(target, actorName, methodName, remoteMethodId, request,
+                previous?.Deadline ?? clock.GetUtcNow().Add(remoteOptions.DefaultTimeout));
+            var result = await remote.AskAsync(previous, cancellationToken).ConfigureAwait(false);
             if (result.Status == RemoteActorStatus.Replied)
                 return RemoteActorCall.GetReply<TResult>(result, target.ActorId, actorName, methodName, target.Node);
             if (result.RetrySafety == RemoteActorRetrySafety.DefinitelyNotExecuted) { LogExcluded<TActor>(target, result); ExcludeOrThrow<TActor>(target, excluded, ref remainingAttempts); continue; }
@@ -68,9 +77,10 @@ internal sealed class StartupActorInvoker(
         ArgumentNullException.ThrowIfNull(invokeLocal);
         var excluded = new HashSet<NodeId>();
         int? remainingAttempts = null;
+        RemoteActorInvocation? previous = null;
         while (true)
         {
-            var selection = await SelectAsync<TActor, TKey>(key, actorName, excluded, cancellationToken).ConfigureAwait(false);
+            var selection = await SelectForAttemptAsync<TActor, TKey>(key, actorName, excluded, previous, cancellationToken).ConfigureAwait(false);
             var target = selection.Target;
             remainingAttempts ??= selection.CandidateCount;
             if (IsLocal(target))
@@ -81,11 +91,40 @@ internal sealed class StartupActorInvoker(
                 throw new InvalidOperationException($"Startup Actor post was not accepted: {result}.");
             }
 
-            var remoteResult = await remote.TellAsync(CreateInvocation(target, actorName, methodName, remoteMethodId, request), cancellationToken).ConfigureAwait(false);
+            previous = CreateInvocation(target, actorName, methodName, remoteMethodId, request,
+                previous?.Deadline ?? clock.GetUtcNow().Add(remoteOptions.DefaultTimeout));
+            var remoteResult = await remote.TellAsync(previous, cancellationToken).ConfigureAwait(false);
             if (remoteResult.Status == RemoteActorStatus.Accepted) return;
             if (remoteResult.RetrySafety == RemoteActorRetrySafety.DefinitelyNotExecuted) { LogExcluded<TActor>(target, remoteResult); ExcludeOrThrow<TActor>(target, excluded, ref remainingAttempts); continue; }
             RemoteActorCall.EnsureAccepted(remoteResult, target.ActorId, actorName, methodName, target.Node);
         }
+    }
+
+    private async ValueTask<(StartupActorTarget Target, int CandidateCount)> SelectForAttemptAsync<TActor, TKey>(
+        TKey key, string actorName, HashSet<NodeId> excluded, RemoteActorInvocation? previous,
+        CancellationToken cancellationToken) where TActor : class, IActor
+    {
+        // Initial selection may be entirely local. Only a remote attempt starts
+        // the remote budget. All later selections are part of that attempt.
+        if (previous is null)
+            return await SelectAsync<TActor, TKey>(key, actorName, excluded, cancellationToken).ConfigureAwait(false);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await using var lifetime = ClusterInvocationLifetime.FromDeadline(previous.Deadline, clock, cancellationToken, logger);
+        if (lifetime is null) throw Expired();
+        try
+        {
+            var selected = await SelectAsync<TActor, TKey>(key, actorName, excluded, lifetime.Token).ConfigureAwait(false);
+            lifetime.Deadline.ThrowIfExpired(lifetime.Token);
+            return selected;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && lifetime.IsExpired)
+        {
+            throw Expired();
+        }
+
+        ActorCallTimeoutException Expired() => new(previous.ActorId, actorName, previous.MethodName,
+            "Startup Actor invocation deadline expired during reselection.", previous.Node);
     }
 
     private bool IsLocal(StartupActorTarget target)
@@ -273,7 +312,7 @@ internal sealed class StartupActorInvoker(
             result.Message);
     }
 
-    private RemoteActorInvocation CreateInvocation<TRequest>(StartupActorTarget target, string actorName, string methodName, ulong remoteMethodId, TRequest request)
+    private static RemoteActorInvocation CreateInvocation<TRequest>(StartupActorTarget target, string actorName, string methodName, ulong remoteMethodId, TRequest request, DateTimeOffset deadline)
     {
         return RemoteActorInvocation.Create(
             target.Node,
@@ -282,17 +321,18 @@ internal sealed class StartupActorInvoker(
             methodName,
             remoteMethodId,
             request,
-            DateTimeOffset.UtcNow.Add(remoteOptions.DefaultTimeout),
+            deadline,
             target.Activation?.OwnerReference,
             target.Activation?.ActivationId);
     }
 
-    private RemoteActorInvocation CreateInvocation<TRequest, TResult>(
+    private static RemoteActorInvocation CreateInvocation<TRequest, TResult>(
         StartupActorTarget target,
         string actorName,
         string methodName,
         ulong remoteMethodId,
-        TRequest request)
+        TRequest request,
+        DateTimeOffset deadline)
     {
         return RemoteActorInvocation.Create<TRequest, TResult>(
             target.Node,
@@ -301,7 +341,7 @@ internal sealed class StartupActorInvoker(
             methodName,
             remoteMethodId,
             request,
-            DateTimeOffset.UtcNow.Add(remoteOptions.DefaultTimeout),
+            deadline,
             target.Activation?.OwnerReference,
             target.Activation?.ActivationId);
     }

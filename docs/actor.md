@@ -785,6 +785,18 @@ Behavior throws an unexpected exception during a call, the wire status is
 at the Actor boundary so application code does not catch private cluster-RPC
 exceptions.
 
+A remote invocation's absolute deadline includes activation lookup, stale route
+refresh, connection acquisition, encoding and the wait for a reply. Lookup and
+transport share one local monotonic budget. A timeout or caller cancellation
+during lookup is known to precede dispatch, even on a refresh that followed a
+definitive rejection. A late reply cannot extend the wait or cancel an already
+accepted turn.
+
+Initial placement and the first Startup Actor selection precede creation of the
+remote invocation. Bound those with the caller token. Once a Startup Actor has
+made a remote attempt, subsequent selection and remote attempts reuse the
+original deadline. An entirely local selection does not start a remote timer.
+
 Automatic retry is permitted only when local or remote evidence proves the
 Behavior did not enter its mailbox. A stale exact route may be invalidated,
 resolved again, and retried once under that proof. Timeout, disconnect,

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 
 namespace Lakona.Game.Server.Actors;
@@ -71,6 +72,38 @@ internal sealed class ClusterInvocationLifetime : IAsyncDisposable
 
     internal Exception? CleanupFailure { get; private set; }
 
+    internal static bool TryStart(
+        DateTimeOffset deadline, TimeProvider clock, CancellationToken caller, ILogger? logger,
+        [NotNullWhen(true)] out ClusterInvocationLifetime? lifetime,
+        [NotNullWhen(false)] out RemoteActorInvocationResult? failure)
+    {
+        lifetime = null;
+        if (caller.IsCancellationRequested)
+        {
+            failure = RemoteActorInvocationResult.Failed(RemoteActorStatus.Cancelled,
+                "Remote Actor invocation was cancelled by its caller.", RemoteActorRetrySafety.Indeterminate);
+            return false;
+        }
+
+        try
+        {
+            lifetime = FromDeadline(deadline, clock, caller, logger);
+        }
+        catch (Exception error)
+        {
+            LogSchedulingFailure(logger, error);
+            failure = RemoteActorInvocationResult.Failed(RemoteActorStatus.ExecutionFailed,
+                SchedulingFailureMessage, RemoteActorRetrySafety.DefinitelyNotExecuted);
+            return false;
+        }
+
+        failure = lifetime is null
+            ? RemoteActorInvocationResult.Failed(RemoteActorStatus.Expired,
+                "Remote Actor invocation deadline has expired.", RemoteActorRetrySafety.DefinitelyNotExecuted)
+            : null;
+        return lifetime is not null;
+    }
+
     public static ClusterInvocationLifetime? FromDeadline(
         DateTimeOffset deadline,
         TimeProvider timeProvider,
@@ -93,22 +126,23 @@ internal sealed class ClusterInvocationLifetime : IAsyncDisposable
 
     public RemoteActorInvocationResult ToCancellationResult(
         CancellationToken callerCancellationToken,
-        Exception exception)
+        Exception exception,
+        RemoteActorRetrySafety retrySafety = RemoteActorRetrySafety.Indeterminate)
     {
         ArgumentNullException.ThrowIfNull(exception);
         if (!callerCancellationToken.IsCancellationRequested && SchedulingFailed)
             return RemoteActorInvocationResult.Failed(RemoteActorStatus.ExecutionFailed,
-                SchedulingFailureMessage, RemoteActorRetrySafety.Indeterminate);
+                SchedulingFailureMessage, retrySafety);
 
         return callerCancellationToken.IsCancellationRequested
             ? RemoteActorInvocationResult.Failed(
                 RemoteActorStatus.Cancelled,
                 exception.Message,
-                RemoteActorRetrySafety.Indeterminate)
+                retrySafety)
             : RemoteActorInvocationResult.Failed(
                 RemoteActorStatus.Timeout,
                 exception.Message,
-                RemoteActorRetrySafety.Indeterminate);
+                retrySafety);
     }
 
     public async ValueTask DisposeAsync()

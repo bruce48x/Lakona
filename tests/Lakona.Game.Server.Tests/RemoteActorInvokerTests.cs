@@ -195,6 +195,47 @@ public sealed class RemoteActorInvokerTests
         Assert.NotNull(transport.LastTell.ActivationId);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Pending_directory_lookup_and_stale_refresh_share_the_invocation_deadline(
+        bool stale, bool cancelCaller)
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
+        var invocation = RemoteActorInvocation.Create<TestRequest, string>(
+            new NodeId("node-b"), ActorId.From("room/1001"), "room", "ping", 8, new TestRequest("hello"),
+            clock.GetUtcNow().AddSeconds(10));
+        var directory = new BlockingDirectory();
+        var cache = new InMemoryActorDirectoryCache();
+        if (stale)
+        {
+            var owner = new NodeReference(new ClusterIncarnationId(Guid.NewGuid()), invocation.Node, NodeIncarnationId.New());
+            cache.Set(new ActorDirectoryRecord(invocation.ActorId, owner, ActorActivationId.New(), clock.GetUtcNow()));
+        }
+        var transport = new RecordingTransport(RemoteActorInvocationResult.Failed(
+            RemoteActorStatus.RouteNotFound, "stale", RemoteActorRetrySafety.DefinitelyNotExecuted))
+        {
+            OnAsk = () => clock.Advance(TimeSpan.FromSeconds(6))
+        };
+        var invoker = new RemoteActorInvoker(transport, directory, cache, clock);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var pending = invoker.AskAsync(invocation, caller.Token).AsTask();
+        try
+        {
+            Assert.True(directory.Entered);
+            clock.Advance(TimeSpan.FromSeconds(stale ? 3 : 9));
+            Assert.False(pending.IsCompleted);
+            if (cancelCaller) caller.Cancel();
+            else clock.Advance(TimeSpan.FromSeconds(1));
+            var result = await pending.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+            Assert.Equal(cancelCaller ? RemoteActorStatus.Cancelled : RemoteActorStatus.Timeout, result.Status);
+            Assert.Equal(RemoteActorRetrySafety.DefinitelyNotExecuted, result.RetrySafety);
+            Assert.Equal(stale ? 1 : 0, transport.AskCalls.Count);
+        }
+        finally { caller.Cancel(); }
+    }
+
     [Fact]
     public void RemoteActorInvocation_keeps_the_typed_request_until_wire_encoding()
     {
@@ -267,6 +308,7 @@ public sealed class RemoteActorInvokerTests
     private sealed class RecordingTransport : IClusterActorTransport
     {
         private readonly Queue<RemoteActorInvocationResult> askResults;
+        public Action? OnAsk { get; init; }
 
         public RecordingTransport(params RemoteActorInvocationResult[] askResults)
         {
@@ -288,6 +330,7 @@ public sealed class RemoteActorInvokerTests
         {
             LastAsk = invocation;
             AskCalls.Add(invocation);
+            OnAsk?.Invoke();
             return ValueTask.FromResult(askResults.Count > 0 ? askResults.Dequeue() : AskResult);
         }
 
@@ -300,9 +343,22 @@ public sealed class RemoteActorInvokerTests
         }
     }
 
-    private sealed class ThrowingDirectory : IActorDirectory
+    private sealed class BlockingDirectory : ThrowingDirectory
     {
-        public ValueTask<ActorDirectoryRecord?> ResolveAsync(
+        public bool Entered { get; private set; }
+
+        public override async ValueTask<ActorDirectoryRecord?> ResolveAsync(
+            ActorId actorId, CancellationToken cancellationToken = default)
+        {
+            Entered = true;
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return null;
+        }
+    }
+
+    private class ThrowingDirectory : IActorDirectory
+    {
+        public virtual ValueTask<ActorDirectoryRecord?> ResolveAsync(
             ActorId actorId,
             CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Directory must not be queried.");

@@ -476,8 +476,34 @@ public sealed partial class StartupActorInvokerTests
             TestContext.Current.CancellationToken));
 
         Assert.Equal(2, remote.Invocations.Count);
+        Assert.Equal(remote.Invocations[0].Deadline, remote.Invocations[1].Deadline);
         Assert.Equal([["node-a", "node-b"], ["node-b"]], selections);
         Assert.Equal(1UL, remote.Invocations[0].MethodId);
+    }
+
+    [Fact]
+    public async Task Retry_selection_cannot_extend_the_first_remote_budget()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var selections = 0;
+        var declaration = ActorStartupDeclaration.Create<TestActor, string>(context =>
+        {
+            if (++selections == 2) clock.Advance(TimeSpan.FromSeconds(5));
+            return context.Candidates[0];
+        });
+        var remote = new RecordingRemoteInvoker(RemoteActorInvocationResult.Failed(
+            RemoteActorStatus.NodeUnavailable, "stale", RemoteActorRetrySafety.DefinitelyNotExecuted));
+        var invoker = CreateInvoker(declaration, [Member("node-a", 1), Member("node-b", 2)],
+            remote, "node-local", clock: clock);
+        var expected = clock.GetUtcNow().AddSeconds(5);
+
+        await Assert.ThrowsAsync<ActorCallTimeoutException>(async () => await invoker.PostAsync<TestActor, string, Request>(
+            "tenant", "test", "Ping", 1, new Request("hello"),
+            static (_, _, _) => throw new InvalidOperationException("Both candidates are remote."),
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(2, selections);
+        Assert.Equal(expected, Assert.Single(remote.Invocations).Deadline);
     }
 
     [Fact]
@@ -701,7 +727,8 @@ public sealed partial class StartupActorInvokerTests
         IReadOnlyList<ClusterMember> members,
         RecordingRemoteInvoker? remote = null,
         string localNode = "node-a",
-        string? sourceVersion = "build-1")
+        string? sourceVersion = "build-1",
+        TimeProvider? clock = null)
     {
         var snapshot = new HotfixRuntimeSnapshot(
             new NoopHotfixInvoker(),
@@ -719,8 +746,8 @@ public sealed partial class StartupActorInvokerTests
                 ? TestLocalIdentity.Observed(local.Reference)
                 : new LocalActorNodeIdentity(new NodeId(localNode)),
             remote ?? new RecordingRemoteInvoker(),
-            new RemoteActorOptions(),
-            membership: membership);
+            new RemoteActorOptions { DefaultTimeout = TimeSpan.FromSeconds(5) },
+            membership: membership, timeProvider: clock);
     }
 
     private static ClusterMember Member(string id, long incarnation, string zone = "zone", string hotfixVersion = "build-1") => new(

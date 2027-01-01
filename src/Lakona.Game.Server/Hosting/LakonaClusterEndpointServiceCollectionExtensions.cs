@@ -96,7 +96,9 @@ public static class LakonaClusterEndpointServiceCollectionExtensions
         services.TryAddSingleton<IRemoteActorInvoker>(provider => new RemoteActorInvoker(
             provider.GetRequiredService<IClusterActorTransport>(),
             provider.GetService<IActorDirectory>(),
-            provider.GetService<IActorDirectoryCache>()));
+            provider.GetService<IActorDirectoryCache>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetService<ILogger<RemoteActorInvoker>>()));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IRpcServerConfigurator>(
             new LakonaClusterRpcServerConfigurator(runtimeOptions)));
         return services;

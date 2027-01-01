@@ -44,39 +44,9 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
         int rpcMethodId,
         CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return RemoteActorInvocationResult.Failed(
-                RemoteActorStatus.Cancelled,
-                "Remote Actor invocation was cancelled by its caller.",
-                RemoteActorRetrySafety.Indeterminate);
-        }
-
-        ClusterInvocationLifetime? lifetime;
-        try
-        {
-            lifetime = ClusterInvocationLifetime.FromDeadline(
-                invocation.Deadline,
-                timeProvider,
-                cancellationToken,
-                logger);
-        }
-        catch (Exception error)
-        {
-            ClusterInvocationLifetime.LogSchedulingFailure(logger, error);
-            return RemoteActorInvocationResult.Failed(
-                RemoteActorStatus.ExecutionFailed,
-                ClusterInvocationLifetime.SchedulingFailureMessage,
-                RemoteActorRetrySafety.DefinitelyNotExecuted);
-        }
-
-        if (lifetime is null)
-        {
-            return RemoteActorInvocationResult.Failed(
-                RemoteActorStatus.Expired,
-                "Remote Actor invocation deadline has expired.",
-                RemoteActorRetrySafety.DefinitelyNotExecuted);
-        }
+        if (!ClusterInvocationLifetime.TryStart(invocation.Deadline, timeProvider, cancellationToken, logger,
+                out var lifetime, out var failure))
+            return failure;
 
         await using (lifetime.ConfigureAwait(false))
         {
@@ -88,6 +58,11 @@ internal sealed class RpcClusterActorTransport : IClusterActorTransport
                 .ConfigureAwait(false);
         }
     }
+
+    ValueTask<RemoteActorInvocationResult> IClusterActorTransport.InvokeWithinLifetimeAsync(
+        RemoteActorInvocation invocation, bool ask, ClusterInvocationLifetime lifetime, CancellationToken caller) =>
+        InvokeWithinLifetimeAsync(invocation, ask ? ClusterProtocol.Methods.ActorAsk : ClusterProtocol.Methods.ActorTell,
+            lifetime, caller);
 
     private async ValueTask<RemoteActorInvocationResult> InvokeWithinLifetimeAsync(
         RemoteActorInvocation invocation,

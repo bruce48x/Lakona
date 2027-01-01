@@ -1,17 +1,25 @@
+using Microsoft.Extensions.Logging;
+
 namespace Lakona.Game.Server.Actors;
 
 public sealed class RemoteActorInvoker : IRemoteActorInvoker
 {
     private readonly IClusterActorTransport transport;
+    private readonly TimeProvider clock;
+    private readonly ILogger<RemoteActorInvoker>? logger;
     private readonly IActorDirectory? directory;
     private readonly IActorDirectoryCache? directoryCache;
 
     internal RemoteActorInvoker(
         IClusterActorTransport transport,
         IActorDirectory? directory = null,
-        IActorDirectoryCache? directoryCache = null)
+        IActorDirectoryCache? directoryCache = null,
+        TimeProvider? timeProvider = null,
+        ILogger<RemoteActorInvoker>? logger = null)
     {
         this.transport = transport ?? throw new ArgumentNullException(nameof(transport));
+        this.clock = timeProvider ?? TimeProvider.System;
+        this.logger = logger;
         this.directory = directory;
         this.directoryCache = directoryCache;
     }
@@ -37,19 +45,43 @@ public sealed class RemoteActorInvoker : IRemoteActorInvoker
         bool ask,
         CancellationToken cancellationToken)
     {
-        var mayReresolve = invocation.OwnerReference is null || invocation.ActivationId is null;
-        var attached = await AttachActivationAsync(invocation, cancellationToken).ConfigureAwait(false);
-        var result = ask
-            ? await transport.AskAsync(attached, cancellationToken).ConfigureAwait(false)
-            : await transport.TellAsync(attached, cancellationToken).ConfigureAwait(false);
-        if (!mayReresolve || directory is null || !IsSafeStaleRoute(result)) return result;
+        if (directory is null || invocation.OwnerReference is not null && invocation.ActivationId is not null)
+            return ask
+                ? await transport.AskAsync(invocation, cancellationToken).ConfigureAwait(false)
+                : await transport.TellAsync(invocation, cancellationToken).ConfigureAwait(false);
 
-        directoryCache?.Remove(invocation.ActorId);
-        var refreshed = await AttachActivationAsync(invocation, cancellationToken).ConfigureAwait(false);
-        if (refreshed.OwnerReference is null || refreshed.ActivationId is null) return result;
-        return ask
-            ? await transport.AskAsync(refreshed, cancellationToken).ConfigureAwait(false)
-            : await transport.TellAsync(refreshed, cancellationToken).ConfigureAwait(false);
+        // Only one timer for both resolution attempts and the transport. A
+        // refreshed route changes the target, never the invocation's budget.
+        if (!ClusterInvocationLifetime.TryStart(invocation.Deadline, clock, cancellationToken,
+                logger, out var lifetime, out var failure))
+            return failure;
+
+        await using (lifetime.ConfigureAwait(false))
+        {
+            RemoteActorInvocationResult? stale = null;
+            while (true)
+            {
+                RemoteActorInvocation attached;
+                try
+                {
+                    lifetime.Token.ThrowIfCancellationRequested();
+                    attached = await AttachActivationAsync(directory, invocation, lifetime.Token).ConfigureAwait(false);
+                    lifetime.Deadline.ThrowIfExpired(lifetime.Token);
+                }
+                catch (OperationCanceledException error) when (lifetime.IsExpired || lifetime.Token.IsCancellationRequested)
+                {
+                    return lifetime.ToCancellationResult(cancellationToken, error, RemoteActorRetrySafety.DefinitelyNotExecuted);
+                }
+
+                if (stale is not null && (attached.OwnerReference is null || attached.ActivationId is null))
+                    return stale;
+                var result = await transport.InvokeWithinLifetimeAsync(attached, ask, lifetime, cancellationToken)
+                    .ConfigureAwait(false);
+                if (stale is not null || !IsSafeStaleRoute(result)) return result;
+                directoryCache?.Remove(invocation.ActorId);
+                stale = result;
+            }
+        }
     }
 
     private static bool IsSafeStaleRoute(RemoteActorInvocationResult result) =>
@@ -59,19 +91,10 @@ public sealed class RemoteActorInvoker : IRemoteActorInvoker
             or RemoteActorStatus.HandlerUnavailable;
 
     private async ValueTask<RemoteActorInvocation> AttachActivationAsync(
+        IActorDirectory directory,
         RemoteActorInvocation invocation,
         CancellationToken cancellationToken)
     {
-        if (invocation.OwnerReference is not null
-            && invocation.ActivationId is not null)
-        {
-            return invocation;
-        }
-
-        if (directory is null)
-        {
-            return invocation;
-        }
 
         ActorDirectoryRecord? record = null;
         if (directoryCache is null
