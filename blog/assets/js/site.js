@@ -35,9 +35,12 @@ async function copyText(text) {
   textarea.style.position = "fixed";
   textarea.style.left = "-9999px";
   document.body.appendChild(textarea);
-  textarea.select();
-  document.execCommand("copy");
-  document.body.removeChild(textarea);
+  try {
+    textarea.select();
+    if (!document.execCommand("copy")) throw new Error("The browser declined to copy the command.");
+  } finally {
+    document.body.removeChild(textarea);
+  }
 }
 
 for (const code of document.querySelectorAll(
@@ -49,19 +52,27 @@ for (const code of document.querySelectorAll(
   const button = document.createElement("button");
   button.type = "button";
   button.className = "copy-button";
-  button.textContent = "Copy";
+  const label = "Copy";
+  button.textContent = label;
   button.setAttribute("aria-label", "Copy command");
+  let attempt = 0;
+  let restore;
 
   button.addEventListener("click", async () => {
-    const original = button.textContent;
+    const current = ++attempt;
+    window.clearTimeout(restore);
+    button.textContent = label;
+    let message;
     try {
       await copyText(code.textContent.trim());
-      button.textContent = "Copied";
+      message = "Copied";
     } catch {
-      button.textContent = "Failed";
+      message = "Failed";
     }
-    window.setTimeout(() => {
-      button.textContent = original;
+    if (current !== attempt) return;
+    button.textContent = message;
+    restore = window.setTimeout(() => {
+      if (current === attempt) button.textContent = label;
     }, 1400);
   });
 

@@ -35,6 +35,8 @@ animation interruptions. The tests use Node 22 and control completion order.
 For browser verification, start a reload and enable reduced motion while it
 is running. Both reload buttons should become usable again. On a guide page,
 switch stages while its diagram loads and compare the text and diagram.
+The copy tests simulate both clipboard APIs, including declined requests
+and out-of-order responses. They do not modify the system clipboard.
 
 ## Build
 

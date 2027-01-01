@@ -156,3 +156,48 @@ for (const late of [false, true]) {
     assert.equal(page.advance.disabled, false);
   });
 }
+
+for (const result of [true, false, "throw"]) {
+  test(`fallback copy with result ${result} releases the temporary field`, async (t) => {
+    const page = await mount(t);
+    const [button] = page.block.children;
+    page.document.execCommand = () => {
+      if (result === "throw") throw Error("denied");
+      return result;
+    };
+    await button.fire("click");
+    assert.equal(page.document.body.children.length, 0);
+    assert.equal(button.textContent, result === true ? "Copied" : "Failed");
+    await button.fire("click");
+    page.finish();
+    assert.equal(button.textContent, "Copy");
+  });
+}
+
+test("only the latest clipboard request may set or clear feedback", async (t) => {
+  const page = await mount(t);
+  const [button] = page.block.children;
+  const first = Promise.withResolvers();
+  let pending = first.promise;
+  page.document.execCommand = assert.fail;
+  window.isSecureContext = true;
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: (value) => { assert.equal(value, "command"); return pending; } },
+  });
+  t.after(() => { delete navigator.clipboard; });
+  const old = button.fire("click");
+  pending = Promise.reject(Error("denied"));
+  await button.fire("click");
+  assert.equal(button.textContent, "Failed");
+  first.resolve();
+  await old;
+  assert.equal(button.textContent, "Failed");
+  const [staleTimer] = page.timers.values();
+  pending = Promise.resolve();
+  await button.fire("click");
+  staleTimer();
+  assert.equal(button.textContent, "Copied");
+  page.finish();
+  assert.equal(button.textContent, "Copy");
+});
