@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using StackExchange.Redis;
+using Microsoft.Extensions.Logging;
 
 namespace Lakona.Game.Cluster.Membership;
 
@@ -168,6 +169,9 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
     private readonly Func<Task<IConnectionMultiplexer>> connect;
     private readonly object connectionGate = new();
     private Task? disposal;
+    private readonly ILogger<RedisMembershipTable>? logger;
+    private int activeCommands;
+    private TaskCompletionSource? drained;
     private readonly RedisKey key;
 
     public RedisMembershipTable(IConnectionMultiplexer connection, string key)
@@ -178,10 +182,11 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         database = connection.GetDatabase();
     }
 
-    public RedisMembershipTable(string connectionString, string key)
+    public RedisMembershipTable(string connectionString, string key, ILogger<RedisMembershipTable>? logger = null)
         : this(async () => await ConnectionMultiplexer.ConnectAsync(connectionString).ConfigureAwait(false), key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        this.logger = logger;
     }
 
     internal RedisMembershipTable(Func<Task<IConnectionMultiplexer>> connect, string key)
@@ -225,8 +230,7 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
-        var database = await GetDatabaseAsync(cancellationToken).ConfigureAwait(false);
-        var entries = await database.HashGetAllAsync(key).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var entries = await ExecuteAsync(db => db.HashGetAllAsync(key), cancellationToken).ConfigureAwait(false);
         var values = entries.ToDictionary(
             static entry => entry.Name.ToString(),
             static entry => entry.Value.ToString(),
@@ -368,12 +372,67 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
         CancellationToken cancellationToken) =>
         ResultInt(await EvaluateAsync(script, arguments, cancellationToken).ConfigureAwait(false)) == 1;
 
-    private async ValueTask<RedisResult> EvaluateAsync(
+    private ValueTask<RedisResult> EvaluateAsync(
         string script,
         RedisValue[] arguments,
         CancellationToken cancellationToken) =>
-        await (await GetDatabaseAsync(cancellationToken).ConfigureAwait(false))
-            .ScriptEvaluateAsync(script, [key], arguments).WaitAsync(cancellationToken).ConfigureAwait(false);
+        ExecuteAsync(db => db.ScriptEvaluateAsync(script, [key], arguments), cancellationToken);
+
+    private async ValueTask<T> ExecuteAsync<T>(Func<IDatabase, Task<T>> submit, CancellationToken cancellationToken)
+    {
+        var db = await GetDatabaseAsync(cancellationToken).ConfigureAwait(false);
+        lock (connectionGate)
+        {
+            ObjectDisposedException.ThrowIf(disposal is not null, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            activeCommands++;
+        }
+
+        var detached = false;
+        try
+        {
+            var command = submit(db);
+            try
+            {
+                return await command.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // A submitted Redis command cannot be recalled. Transfer ownership
+                // of its terminal result without resubmitting a possible write.
+                detached = true;
+                _ = CompleteDetachedAsync(command);
+                throw;
+            }
+        }
+        finally
+        {
+            if (!detached) CompleteCommand();
+        }
+    }
+
+    private async Task CompleteDetachedAsync(Task command)
+    {
+        try { await command.ConfigureAwait(false); }
+        catch (Exception error)
+        {
+            try
+            {
+                logger?.LogWarning("Redis membership command failed after its caller stopped waiting ({ErrorType}).",
+                    error.GetType().Name);
+            }
+            catch (Exception) { /* Logging cannot prevent releasing the command. */ }
+        }
+        finally { CompleteCommand(); }
+    }
+
+    private void CompleteCommand()
+    {
+        lock (connectionGate)
+        {
+            if (--activeCommands == 0) drained?.TrySetResult();
+        }
+    }
 
     private async ValueTask<IDatabase> GetDatabaseAsync(CancellationToken cancellationToken)
     {
@@ -474,6 +533,7 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         TaskCompletionSource completion;
+        Task commands;
         Task<IConnectionMultiplexer>? connecting;
         lock (connectionGate)
         {
@@ -482,16 +542,20 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
             disposal = completion.Task;
             connecting = connection;
             database = null;
+            if (activeCommands != 0)
+                drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            commands = drained?.Task ?? Task.CompletedTask;
         }
 
         // Publish the closed state before running any external cleanup, and let
         // concurrent disposers join the same completion.
-        _ = DisposeConnectionAsync(connecting, completion);
+        _ = DisposeConnectionAsync(connecting, commands, completion);
         return new ValueTask(completion.Task);
     }
 
     private static async Task DisposeConnectionAsync(
         Task<IConnectionMultiplexer>? connecting,
+        Task commands,
         TaskCompletionSource completion)
     {
         try
@@ -506,6 +570,7 @@ internal sealed class RedisMembershipTable : IMembershipTable, IAsyncDisposable
                     completion.TrySetResult();
                     return;
                 }
+                await commands.ConfigureAwait(false);
                 await connected.DisposeAsync().ConfigureAwait(false);
             }
             completion.TrySetResult();

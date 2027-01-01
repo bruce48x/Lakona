@@ -316,7 +316,15 @@ of the connection attempt. Canceling an operation ends only that caller's wait;
 other operations reuse the same pending attempt. Disposal rejects new work,
 waits for an in-flight connection attempt and closes any connection it returns.
 The connection attempt's configured timeout can therefore affect disposal
-latency. Failed attempts may be retried while the table remains active.
+latency. Failed connection attempts may be retried while the table remains active.
+
+After submission the driver owns command execution. Canceling a wait cannot
+recall a command or prove whether Redis committed it. The table observes late
+results and logs the failure type if a detached command fails. It does not
+resubmit the command. In particular, reconcile an uncertain generation
+allocation before initiating a new operation. Disposal closes admission and
+joins submitted reads and scripts before disposing the connection. Configure
+finite driver command and connection timeouts to bound shutdown latency.
 
 Membership is control-plane data, not a disposable cache. A production Redis
 deployment must use persistence and high availability appropriate to the

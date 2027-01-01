@@ -36,6 +36,47 @@ public sealed class RedisMembershipTableTests : MembershipTableContractTests
     }
 
     [Fact]
+    public async Task Cancellation_after_redis_commit_neither_rolls_back_nor_resubmits_the_generation()
+    {
+        var real = await CreateTableAsync();
+        if (real is null) return;
+        var token = TestContext.Current.CancellationToken;
+        var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proxy = RedisMembershipConnectionTests.ConnectionStub.Create();
+        var stub = (RedisMembershipConnectionTests.ConnectionStub)proxy;
+        stub.Commands.Script = async (script, keys, arguments) =>
+        {
+            var result = await connection!.GetDatabase().ScriptEvaluateAsync(script, keys, arguments);
+            committed.SetResult();
+            await reply.Task;
+            return result;
+        };
+        var table = new RedisMembershipTable(proxy, key!);
+        try
+        {
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var allocating = table.AllocateGenerationAsync("Release1", caller.Token).AsTask();
+            var first = await Task.WhenAny(committed.Task, allocating).WaitAsync(TimeSpan.FromSeconds(10), token);
+            if (first == allocating) await allocating;
+            caller.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => allocating);
+            var shutdown = table.DisposeAsync().AsTask();
+            Assert.False(shutdown.IsCompleted);
+            Assert.Equal("Release1", (await real.ReadOrCreateAsync(token)).BuildTag);
+            reply.SetResult();
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(5), token);
+            Assert.Equal(2, (await real.AllocateGenerationAsync("Release1", token)).Value);
+        }
+        finally
+        {
+            reply.TrySetResult();
+            await table.DisposeAsync();
+            await DisposeTableAsync(real);
+        }
+    }
+
+    [Fact]
     public async Task MembershipKeyNeverExpires()
     {
         var table = await CreateTableAsync();

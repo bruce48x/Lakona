@@ -144,9 +144,45 @@ public sealed class RedisMembershipConnectionTests
         Assert.Equal(0, attempts);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cancelled_waiters_leave_pending_commands_owned_until_the_driver_finishes(bool read)
+    {
+        var connection = ConnectionStub.Create();
+        var stub = (ConnectionStub)connection;
+        var script = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entries = new TaskCompletionSource<HashEntry[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (read) stub.Commands.Read = entries.Task;
+        else stub.Commands.Script = (_, _, _) => script.Task;
+        var table = new RedisMembershipTable(connection, "lakona:{connection-test}:table");
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        Task request = read ? table.ReadOrCreateAsync(caller.Token).AsTask()
+            : table.AllocateGenerationAsync("test", caller.Token).AsTask();
+        caller.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        var shutdown = table.DisposeAsync().AsTask();
+        try
+        {
+            Assert.False(shutdown.IsCompleted);
+            Assert.Equal(0, stub.DisposalCount);
+            await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                table.AllocateGenerationAsync("test", TestContext.Current.CancellationToken).AsTask());
+        }
+        finally
+        {
+            if (read) entries.SetException(new IOException("late read failure"));
+            else script.SetException(new IOException("late script failure"));
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+        await table.DisposeAsync();
+        Assert.Equal(1, stub.DisposalCount);
+    }
+
     public class ConnectionStub : DispatchProxy
     {
         private readonly IDatabase database = DispatchProxy.Create<IDatabase, DatabaseStub>();
+        public DatabaseStub Commands => (DatabaseStub)database;
         public int DisposalCount;
         public int DatabaseAccessCount;
         public bool HoldDisposal;
@@ -178,8 +214,14 @@ public sealed class RedisMembershipConnectionTests
 
     public class DatabaseStub : DispatchProxy
     {
+        public Func<string, RedisKey[], RedisValue[], Task<RedisResult>>? Script { get; set; }
+        public Task<HashEntry[]>? Read { get; set; }
+
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method?.Name switch
         {
+            nameof(IDatabase.HashGetAllAsync) => Read!,
+            nameof(IDatabase.ScriptEvaluateAsync) when Script is not null =>
+                Script((string)args![0]!, (RedisKey[])args[1]!, (RedisValue[])args[2]!),
             nameof(IDatabase.ScriptEvaluateAsync) => Task.FromResult(RedisResult.Create([
                 RedisResult.Create((RedisValue)1),
                 RedisResult.Create((RedisValue)"10000000000000000000000000000000"),

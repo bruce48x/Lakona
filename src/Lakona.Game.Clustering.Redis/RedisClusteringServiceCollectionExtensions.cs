@@ -1,6 +1,7 @@
 using Lakona.Game.Cluster.Membership;
 using Lakona.Game.Server.Configuration;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -52,8 +53,8 @@ public static class RedisClusteringServiceCollectionExtensions
                 nameof(key));
         }
 
-        services.Replace(ServiceDescriptor.Singleton<IMembershipTable>(_ =>
-            new RedisMembershipTable(connectionString, key)));
+        services.Replace(ServiceDescriptor.Singleton<IMembershipTable>(provider =>
+            new RedisMembershipTable(connectionString, key, provider.GetService<ILogger<RedisMembershipTable>>())));
         return services;
     }
 }
