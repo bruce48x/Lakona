@@ -19,13 +19,35 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
 
 
+def source_inputs(names):
+    # Shared linked sources and build rules may differ between the two trees.
+    prefixes = tuple(f"src/Lakona.Rpc.{package}/" for package in PACKAGES)
+    for name in names:
+        path = Path(name)
+        if (name.startswith(prefixes) or name.startswith("build/") or
+                (path.parent in (Path("."), Path("src")) and
+                 (path.suffix.lower() in (".props", ".targets", ".cs") or
+                  path.name.lower() in ("global.json", "nuget.config")))):
+            yield name
+
+
+def git_names(*args):
+    return sorted(source_inputs(git(*args).decode("utf-8").rstrip("\0").split("\0")))
+
+
 def prepare(output, revision):
-    paths = ["Directory.Build.props"] + [f"src/Lakona.Rpc.{p}" for p in PACKAGES]
+    revision = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
+    baseline = git_names("ls-tree", "-r", "--name-only", "-z", revision)
+    files = git_names("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    if not baseline or not files:
+        raise ValueError("Missing benchmark build inputs")
     archive = output / "baseline.zip"
-    subprocess.run(["git", "archive", "--format=zip", f"--output={archive}", revision, *paths], cwd=ROOT, check=True)
+    subprocess.run(["git", "archive", "--format=zip", f"--output={archive}", revision, "--", *baseline], cwd=ROOT, check=True)
     with zipfile.ZipFile(archive) as source:
         source.extractall(output / "baseline")
-    files = git("ls-files", "--cached", "--others", "--exclude-standard", "--", *paths).decode().splitlines()
+    baseline_hashes = {name: hashlib.sha256((output / "baseline" / name).read_bytes()).hexdigest()
+                       for name in baseline}
+    (output / "baseline-sha256.json").write_text(json.dumps(baseline_hashes, indent=2))
     hashes = {}
     for name in sorted(set(files)):
         source = ROOT / name
@@ -34,9 +56,9 @@ def prepare(output, revision):
         destination = output / "current" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
-        hashes[name] = hashlib.sha256(source.read_bytes()).hexdigest()
+        hashes[name] = hashlib.sha256(destination.read_bytes()).hexdigest()
     (output / "current-sha256.json").write_text(json.dumps(hashes, indent=2))
-    (output / "changes.patch").write_bytes(git("diff", revision, "--", *paths))
+    (output / "changes.patch").write_bytes(git("diff", "--binary", revision, "--", *sorted(set(baseline) | set(files))))
     (output / "manifest.json").write_text(json.dumps({
         "baseline": git("rev-parse", revision).decode().strip(), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "command": subprocess.list2cmdline(["python", *os.sys.argv]), "sdk": subprocess.check_output(["dotnet", "--version"]).decode().strip(),
