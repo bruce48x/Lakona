@@ -18,6 +18,8 @@ public sealed record LoadRunOptions
         {
             throw new ArgumentOutOfRangeException(nameof(Duration), Duration, "Duration must be greater than zero.");
         }
+        if (Duration > TimeSpan.MaxValue - RampUp)
+            throw new ArgumentOutOfRangeException(nameof(Duration), Duration, "RampUp plus Duration must fit in a TimeSpan.");
 
         this.Users = Users;
         this.RampUp = RampUp;

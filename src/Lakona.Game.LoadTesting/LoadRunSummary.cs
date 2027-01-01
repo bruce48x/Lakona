@@ -12,7 +12,16 @@ public sealed record LoadRunSummary(
     int FailedUsers,
     TimeSpan Elapsed,
     IReadOnlyList<LoadOperationLatencySummary> Latencies,
-    IReadOnlyList<LoadErrorSummary> Errors);
+    IReadOnlyList<LoadErrorSummary> Errors)
+{
+    public IReadOnlyList<LoadErrorOmission> ErrorOmissions { get; init; } = [];
+}
+
+public sealed record LoadErrorOmission(
+    string OperationName,
+    string ExceptionType,
+    long UntrackedOccurrences,
+    long OmittedTrackedOccurrences);
 
 public sealed record LoadOperationLatencySummary(
     string OperationName,

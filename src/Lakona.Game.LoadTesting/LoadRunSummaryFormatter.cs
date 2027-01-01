@@ -34,6 +34,12 @@ public static class LoadRunSummaryFormatter
             }
         }
 
+        foreach (var omission in summary.ErrorOmissions)
+        {
+            builder.AppendLine(CultureInfo.InvariantCulture,
+                $"  {omission.OperationName} ({omission.ExceptionType}) sampled errors: {omission.UntrackedOccurrences} untracked, {omission.OmittedTrackedOccurrences} tracked but omitted");
+        }
+
         return builder.ToString();
     }
 

@@ -79,12 +79,13 @@ public sealed class LoadRunRecorder
             .Where(snapshot => snapshot.Succeeded > 0)
             .Select(CreateLatencySummary)
             .ToArray();
-        var errorSummaries = errors
-            .SelectMany(pair => pair.Value.CreateSummaries(pair.Key.OperationName, pair.Key.ExceptionType))
-            .OrderBy(error => error.OperationName, StringComparer.Ordinal)
-            .ThenBy(error => error.ExceptionType, StringComparer.Ordinal)
-            .ThenBy(error => error.Message, StringComparer.Ordinal)
-            .ToArray();
+        var errorSummaries = new List<LoadErrorSummary>();
+        var omissions = new List<LoadErrorOmission>();
+        foreach (var pair in errors.OrderBy(e => e.Key.OperationName, StringComparer.Ordinal)
+                     .ThenBy(e => e.Key.ExceptionType, StringComparer.Ordinal))
+        {
+            pair.Value.AppendSample(pair.Key, errorSummaries, omissions);
+        }
 
         return new LoadRunSummary(
             ScenarioName,
@@ -98,7 +99,7 @@ public sealed class LoadRunRecorder
             Volatile.Read(ref failedUsers),
             elapsed,
             latencies,
-            errorSummaries);
+            errorSummaries) { ErrorOmissions = omissions };
     }
 
     private OperationAggregate GetOperation(string operationName)
@@ -155,6 +156,7 @@ public sealed class LoadRunRecorder
     private sealed class ErrorBucket
     {
         private readonly Dictionary<string, long> messages = new(StringComparer.Ordinal);
+        private long untracked;
         private readonly object gate = new();
 
         public void Record(string message)
@@ -171,23 +173,31 @@ public sealed class LoadRunRecorder
                 {
                     messages.Add(message, 1);
                 }
+                else { untracked++; }
             }
         }
 
-        public IReadOnlyList<LoadErrorSummary> CreateSummaries(string operationName, string exceptionType)
+        public void AppendSample(ErrorBucketKey key, List<LoadErrorSummary> errors, List<LoadErrorOmission> omissions)
         {
             KeyValuePair<string, long>[] snapshot;
+            long skipped;
             lock (gate)
             {
                 snapshot = messages.ToArray();
+                skipped = untracked;
             }
 
-            return snapshot
+            var sample = snapshot
                 .OrderByDescending(pair => pair.Value)
                 .ThenBy(pair => pair.Key, StringComparer.Ordinal)
                 .Take(MaxErrorSummariesPerOperationAndType)
-                .Select(pair => new LoadErrorSummary(operationName, exceptionType, pair.Key, pair.Value))
+                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .ToArray();
+            foreach (var entry in sample)
+                errors.Add(new LoadErrorSummary(key.OperationName, key.ExceptionType, entry.Key, entry.Value));
+            var omitted = snapshot.Sum(entry => entry.Value) - sample.Sum(entry => entry.Value);
+            if (omitted != 0 || skipped != 0)
+                omissions.Add(new LoadErrorOmission(key.OperationName, key.ExceptionType, skipped, omitted));
         }
     }
 

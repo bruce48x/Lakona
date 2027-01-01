@@ -6,6 +6,7 @@ namespace Lakona.Game.LoadTesting;
 public sealed class LoadUserContext
 {
     private readonly LoadRunRecorder recorder;
+    private readonly CancellationToken? runToken;
     private Exception? recordedException;
 
     internal LoadUserContext(int userIndex, string userName)
@@ -13,11 +14,12 @@ public sealed class LoadUserContext
     {
     }
 
-    internal LoadUserContext(int userIndex, string userName, LoadRunRecorder recorder)
+    internal LoadUserContext(int userIndex, string userName, LoadRunRecorder recorder, CancellationToken? runToken = null)
     {
         UserIndex = userIndex;
         UserName = userName;
         this.recorder = recorder;
+        this.runToken = runToken;
     }
 
     public int UserIndex { get; }
@@ -38,7 +40,7 @@ public sealed class LoadUserContext
             await action(cancellationToken).ConfigureAwait(false);
             recorder.RecordSucceededOperation(operationName, Stopwatch.GetElapsedTime(startedAt));
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when ((runToken ?? cancellationToken).IsCancellationRequested)
         {
             recordedException = ex;
             recorder.RecordCanceledOperation(operationName, Stopwatch.GetElapsedTime(startedAt), ex);

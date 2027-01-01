@@ -1,10 +1,15 @@
-using System.Diagnostics;
 using Lakona.Game.LoadTesting.Internal;
 
 namespace Lakona.Game.LoadTesting;
 
 public sealed class LoadRunner
 {
+    private readonly TimeProvider clock;
+
+    public LoadRunner() : this(TimeProvider.System) { }
+
+    public LoadRunner(TimeProvider clock) => this.clock = clock ?? throw new ArgumentNullException(nameof(clock));
+
     public async ValueTask<LoadRunSummary> RunAsync(
         ILoadScenario scenario,
         LoadRunOptions options,
@@ -15,19 +20,27 @@ public sealed class LoadRunner
         cancellationToken.ThrowIfCancellationRequested();
 
         var recorder = new LoadRunRecorder(scenario.Name, options.Users);
-        var timestamp = Stopwatch.GetTimestamp();
+        var timestamp = clock.GetTimestamp();
+        var duration = options.RampUp + options.Duration;
 
         using var plannedRun = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        plannedRun.CancelAfter(options.RampUp + options.Duration);
-
-        var tasks = new List<Task>(options.Users);
+        using var finished = new CancellationTokenSource();
+        var tasks = new List<Task>();
+        var expiry = ExpireAsync(timestamp, duration, plannedRun, finished.Token);
         try
         {
             for (var userIndex = 0; userIndex < options.Users; userIndex++)
             {
                 plannedRun.Token.ThrowIfCancellationRequested();
-                await DelayForUserStartAsync(userIndex, options, plannedRun.Token).ConfigureAwait(false);
+                var offset = options.Users == 1 ? 0L :
+                    (long)((Int128)options.RampUp.Ticks * userIndex / (options.Users - 1));
+                await DelayUntilAsync(timestamp, TimeSpan.FromTicks(offset), plannedRun.Token).ConfigureAwait(false);
                 plannedRun.Token.ThrowIfCancellationRequested();
+                if (clock.GetElapsedTime(timestamp) >= duration)
+                {
+                    await plannedRun.CancelAsync().ConfigureAwait(false);
+                    break;
+                }
                 tasks.Add(RunUserAsync(userIndex, scenario, recorder, plannedRun.Token));
             }
         }
@@ -43,26 +56,38 @@ public sealed class LoadRunner
         finally
         {
             // Scenario tasks own their cleanup. Never abandon them with a canceled wait token.
-            await Task.WhenAll(tasks).ConfigureAwait(false);
+            try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+            finally
+            {
+                await finished.CancelAsync().ConfigureAwait(false);
+                await expiry.ConfigureAwait(false);
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return recorder.CreateSummary(Stopwatch.GetElapsedTime(timestamp));
+        return recorder.CreateSummary(clock.GetElapsedTime(timestamp));
     }
 
-    private static async Task DelayForUserStartAsync(int userIndex, LoadRunOptions options, CancellationToken cancellationToken)
+    private async Task ExpireAsync(long origin, TimeSpan duration, CancellationTokenSource run, CancellationToken finished)
     {
-        if (userIndex == 0 || options.RampUp == TimeSpan.Zero || options.Users == 1)
+        try
         {
-            return;
+            await DelayUntilAsync(origin, duration, finished).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (finished.IsCancellationRequested) { return; }
+        await run.CancelAsync().ConfigureAwait(false);
+    }
 
-        var delay = TimeSpan.FromTicks(options.RampUp.Ticks * userIndex / (options.Users - 1));
-        var previousDelay = TimeSpan.FromTicks(options.RampUp.Ticks * (userIndex - 1) / (options.Users - 1));
-        var incrementalDelay = delay - previousDelay;
-        if (incrementalDelay > TimeSpan.Zero)
+    private async ValueTask DelayUntilAsync(long origin, TimeSpan target, CancellationToken token)
+    {
+        // Start offsets and run expiry use one clock. Recheck after each bounded timer.
+        while (true)
         {
-            await Task.Delay(incrementalDelay, cancellationToken).ConfigureAwait(false);
+            var elapsed = clock.GetElapsedTime(origin);
+            if (elapsed >= target) return;
+            var remaining = target - elapsed;
+            var milliseconds = Math.Min(int.MaxValue, Math.Ceiling(remaining.TotalMilliseconds));
+            await Task.Delay(TimeSpan.FromMilliseconds(milliseconds), clock, token).ConfigureAwait(false);
         }
     }
 
@@ -72,7 +97,7 @@ public sealed class LoadRunner
         LoadRunRecorder recorder,
         CancellationToken cancellationToken)
     {
-        var context = new LoadUserContext(userIndex, $"user-{userIndex + 1}", recorder);
+        var context = new LoadUserContext(userIndex, $"user-{userIndex + 1}", recorder, cancellationToken);
         recorder.RecordStartedUser();
         try
         {
