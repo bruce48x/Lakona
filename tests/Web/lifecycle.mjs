@@ -21,6 +21,7 @@ const tick = (n, reliable = false) => notify(1, 1, json({ Tick: String(n) }), re
   ? joinBytes(int(1), text("lakona.game.reliable-push"), block(control(8, text("S"), long(BigInt(n)), text("live"))))
   : int(0))
 const established = notify(0, 5, control(9, text("S"), text("T")))
+const terminated = notify(0, 4, control(7, int(2), text("Update"), long(621355968000000001n), Buffer.alloc(2)))
 const hello = (status, interval = 60000, window = 3000) => control(2, int(2), byte(1),
   long(BigInt(window) * 10000n), long(BigInt(interval) * 10000n), long(50000000n), int(status), int(-1))
 
@@ -260,12 +261,84 @@ test("invalid cursor or a canceled load cannot admit the session or acknowledge 
   const pending = await connect(next)
   pending.receive(established)
   await until(() => signal)
-  await next.DisposeAsync()
-  assert(signal.aborted)
-  gate.resolve("9")
-  await delay(1)
+  const disposal = next.DisposeAsync()
+  try {
+    assert(signal.aborted)
+    await assertPending(disposal)
+    await assertPending(next.DisposeAsync())
+  } finally { gate.resolve("9") }
+  await disposal
   assert.equal(next.Snapshot.Phase, "SignedOut")
   assert.equal(pending.requests.length, 1)
+})
+
+async function assertPending(task) {
+  // Let every microtask already eligible run, without a wall-clock race.
+  assert.equal(await Promise.race([task.then(() => "settled"),
+    new Promise(resolve => setImmediate(() => resolve("pending")))]), "pending")
+}
+
+test("terminal clear and disposal wait for the real save even after cancellation", async () => {
+  const release = Promise.withResolvers(), cleanup = Promise.withResolvers()
+  const events = [], errors = []
+  const client = create({
+    onError: error => errors.push(error),
+    cursorStore: {
+      load() {},
+      async save(id, value, signal) {
+        events.push("save")
+        signal.addEventListener("abort", () => events.push("aborted"))
+        await release.promise
+        events.push("done")
+      },
+      async clear() {
+        events.push("clear")
+        await cleanup.promise
+        throw Error("clear failed")
+      }
+    }
+  }, { OnWorldUpdated() {} })
+  const socket = await start(client)
+  socket.receive(tick(1, true))
+  await until(() => events.length)
+  socket.receive(terminated)
+  await until(() => events.includes("aborted"))
+  const disposal = client.DisposeAsync()
+  try {
+    await assertPending(disposal)
+    assert.deepEqual(events, ["save", "aborted"])
+    release.resolve()
+    await until(() => events.includes("clear"))
+    assert.deepEqual(events, ["save", "aborted", "done", "clear"])
+    await assertPending(client.DisposeAsync())
+  } finally {
+    release.resolve()
+    cleanup.resolve()
+  }
+  await disposal
+  assert.deepEqual(errors.map(e => e.message), ["clear failed"])
+})
+
+test("a replacement waits for the previous write to the same ID", async () => {
+  const release = Promise.withResolvers()
+  const events = []
+  const client = create({
+    cursorStore: {
+      load() { events.push("read") },
+      async save() { events.push("write"); await release.promise; events.push("done") }
+    }
+  }, { OnWorldUpdated() {} })
+  const socket = await start(client)
+  socket.receive(tick(1, true))
+  await until(() => events.includes("write"))
+  socket.receive(established)
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(events, ["read", "write"])
+  } finally { release.resolve() }
+  await until(() => socket.requests.length === 3)
+  assert.deepEqual(events, ["read", "write", "done", "read"])
+  assert.equal(client.Snapshot.LastReliableSequence, "1")
 })
 
 test("failed cursor writes stop recovery and report a structured failure after three attempts", async () => {
@@ -293,7 +366,7 @@ test("terminal notice preserves reason and exact ticks and clears the right curs
     onDisconnected(event){info = event}
   })
   const socket = await start(client)
-  socket.receive(notify(0,4,control(7,int(2),text("Update"),long(621355968000000001n),Buffer.alloc(2))))
+  socket.receive(terminated)
   await until(() => info && cleared.length)
   assert.equal(info.Snapshot.Phase,"Terminated")
   assert.deepEqual(info.Snapshot.Termination, {

@@ -176,8 +176,15 @@ The store can return Promises. Honor the final `AbortSignal` argument on
 asynchronous loads and saves. Loading precedes session acknowledgement.
 Writes are serialized and can skip intermediate sequences. A load failure,
 a stalled read or write, or three consecutive save failures ends recovery.
-The client calls optional `clear` on state loss or termination. A page reload
-starts a new login because the session ticket stays in memory.
+The client calls optional `clear` on state loss or termination. Within one
+client, a new load or clear for the same ID waits for the actual previous
+store operation to finish, even after cancellation or a protocol timeout.
+Clear errors reach `onError`. Terminal state is visible immediately.
+Concurrent `DisposeAsync()` calls share the wait for all issued store operations,
+including unacknowledged loads and pending clears. Settle store Promises after
+cleanup even on cancellation. A store that never settles can delay disposal.
+The application owns the store and can close it once disposal completes.
+A page reload starts a new login because the session ticket stays in memory.
 
 ## Standalone RPC and extension points
 

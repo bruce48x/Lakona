@@ -46,6 +46,32 @@ function sequenceOf(metadata, session) {
   return sequence
 }
 
+// A deadline ends the protocol wait, not the store operation. Serialize actual
+// store calls by ID across journals, including unacknowledged session loads.
+class CursorStorage {
+  #tails = new Map()
+
+  constructor(store) { this.store = store }
+
+  run(id, operation, signal) {
+    const task = (this.#tails.get(id) ?? Promise.resolve()).then(() => {
+      if (signal?.aborted) throw abortReason(signal)
+      return operation(this.store)
+    })
+    const finish = () => {
+      if (this.#tails.get(id) === tail) this.#tails.delete(id)
+    }
+    // Failures belong to the individual caller. They cannot skip a later clear.
+    const tail = task.then(finish, finish)
+    this.#tails.set(id, tail)
+    return task
+  }
+
+  async drain() {
+    while (this.#tails.size) await Promise.all(this.#tails.values())
+  }
+}
+
 // One journal per Game session. Reconnecting keeps its live cursor, replacing
 // the session invalidates all old writes. No transport ticket leaves the client.
 class CursorJournal {
@@ -65,7 +91,8 @@ class CursorJournal {
     if (!this.store) return
     try {
       const timeout = new Error("Cursor load timed out")
-      const value = await deadline(this.store.load(this.id, signal), 8000, signal, timeout)
+      const read = this.store.run(this.id, store => store.load(this.id, signal), signal)
+      const value = await deadline(read, 8000, signal, timeout)
       if (value == null) return
       if (typeof value !== "string" || !/^[0-9]{1,19}$/.test(value) || BigInt(value) > 9223372036854775807n)
         throw new RangeError("Invalid receive cursor")
@@ -94,7 +121,8 @@ class CursorJournal {
       const sequence = this.cursor
       const timeout = new Error("Cursor save timed out")
       try {
-        await deadline(this.store.save(this.id, String(sequence), signal), 8000, signal, timeout)
+        const write = this.store.run(this.id, store => store.save(this.id, String(sequence), signal), signal)
+        await deadline(write, 8000, signal, timeout)
         this.saved = sequence
         failures = 0
       } catch (error) {
@@ -107,7 +135,6 @@ class CursorJournal {
 
   retire(clear) {
     this.lifetime.abort()
-    if (clear && this.store?.clear)
-      return Promise.resolve(this.writer).then(() => this.store.clear(this.id))
+    if (clear) return this.store?.run(this.id, store => store.clear?.(this.id))
   }
 }

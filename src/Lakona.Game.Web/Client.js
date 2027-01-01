@@ -3,6 +3,8 @@ class BrowserClient {
   #game
   #trace
   #session
+  #cursors
+  #disposal
   #connection
   #state = "Created"
   #phase = "SignedOut"
@@ -17,6 +19,7 @@ class BrowserClient {
 
   constructor(game, options, callbacks = {}) {
     this.#game = game
+    if (game && options.cursorStore) this.#cursors = new CursorStorage(options.cursorStore)
     if (options.onDiagnostic) this.#trace = event =>
       queueMicrotask(() => this.#observe(options.onDiagnostic, Object.freeze(event)))
     this.#options = {
@@ -223,7 +226,7 @@ class BrowserClient {
     r.end()
     check(id.trim() && ticket.trim())
     const previous = this.#session
-    const session = new CursorJournal(id, ticket, this.#reliable ? this.#options.cursorStore : null, error => {
+    const session = new CursorJournal(id, ticket, this.#reliable ? this.#cursors : null, error => {
       if (this.#session === session) this.#disconnect(error)
     })
     await session.load(c.lifetime.signal)
@@ -282,14 +285,17 @@ class BrowserClient {
     else this.#report(error)
   }
 
-  async DisposeAsync() {
-    if (this.#state === "Disposed") return
+  DisposeAsync() {
+    if (this.#disposal) return this.#disposal
+    // Publish the shared wait before abort listeners can re-enter disposal.
+    this.#disposal = Promise.resolve().then(() => this.#cursors?.drain())
     clearTimeout(this.#retry)
     this.#setState("Disposed", "SignedOut")
     this.#connection?.close(new ClientError("Disposed"))
     this.#session?.retire(false)
     this.#session = undefined
     this.#termination = this.#failure = null
+    return this.#disposal
   }
 }
 
