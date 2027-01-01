@@ -57,7 +57,7 @@ For the local game, prepare:
 - A checkout of the [Lakona repository](https://github.com/bruce48x/Lakona).
 - Docker Desktop with the Docker engine running.
 - PowerShell 7. <code>server-ctl.ps1</code> does not target Windows PowerShell 5.1.
-- Unity 2022 LTS if you want to run the client.
+- Unity 2022 LTS and the .NET 10 SDK to prepare and run the Unity client.
 
 The nine-node local cluster additionally uses Vagrant and VirtualBox. Reserve
 at least **24 GiB of physical memory**; the VMs use about 17 GiB before
@@ -126,7 +126,18 @@ trying to use the same ports.
 
 ## 2. Play Agar in Unity
 
-Leave the server running and open this folder in Unity 2022 LTS:
+Leave the server running. With the Unity project closed, open a second
+PowerShell 7 terminal at the **repository root** and restore the sample
+dependencies. The first restore needs access to NuGet.
+
+<div class="command-card">
+  <div class="command-label">Restore the Agar client from the repository root</div>
+  <pre><code>pwsh -NoProfile -File scripts/unity/restore-samples.ps1 -Sample Game.Unity.Agar</code></pre>
+</div>
+
+See the [Unity sample setup](https://github.com/bruce48x/Lakona/blob/main/samples/Common/README.md)
+for package registry requirements. Once restore succeeds, open this folder
+in Unity 2022 LTS:
 
 <code>samples/Game.Unity.Agar/Client</code>
 

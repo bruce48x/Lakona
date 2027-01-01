@@ -127,7 +127,7 @@ The fields mean:
 | Output location | The parent folder where Hub creates <code>MyGame/</code>. | Any empty folder you use for projects |
 | Client type | Which client project Hub creates. | <code>Unity</code> |
 | Client version | Which Unity editor the generated client expects. | <code>Unity 2022 LTS</code> |
-| Transport | How Unity and the server send messages. | <code>WebSocket</code>; leave the default |
+| Transport | How Unity and the server send messages. | Select <code>WebSocket</code> for this guide. New forms default to <code>KCP</code>. |
 | Serializer | How C# messages are encoded for the connection. | <code>MemoryPack</code>; leave the default |
 | NuGetForUnity source | Where Unity-side NuGet packages are obtained. | <code>OpenUPM</code>; leave the default |
 
@@ -183,7 +183,7 @@ After the build succeeds, start the server and leave this terminal open:
   <pre><code>dotnet run --project "Server/App/Server.App.csproj" --no-build</code></pre>
 </div>
 
-The default WebSocket connection is
+With the WebSocket option selected, the client connects to
 <code>ws://127.0.0.1:20000/ws</code>. The generated server also exposes a local
 readiness check at <code>http://127.0.0.1:20080/_lakona/health/ready</code>.
 From another terminal, you can check it with:
