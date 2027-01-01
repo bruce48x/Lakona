@@ -174,6 +174,8 @@ See [Game client lifecycle](../session.md#game-client-lifecycle).
   their frames before `Disconnected` or transport disposal. The first terminal
   I/O failure remains the disconnect reason. `Disconnected` has no ordering
   guarantee relative to asynchronous state-change callbacks.
+  Subscribers run in registration order. A throwing subscriber or logging
+  provider cannot suppress the next subscriber or change the disconnect reason.
 - **Caller cancellation.** Canceling one call ends that caller's wait. Work
   accepted by the peer may still complete. A transport may treat cancellation
   during an active write as terminal.

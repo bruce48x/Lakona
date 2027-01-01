@@ -1,6 +1,7 @@
 using Lakona.Game.Abstractions;
 using Lakona.Game.Abstractions.Sessions;
 using Lakona.Game.Client.Sessions;
+using Lakona.Rpc.Client;
 using Lakona.Tests;
 using Microsoft.Extensions.Logging;
 using System.Threading.Channels;
@@ -11,6 +12,71 @@ namespace Lakona.Game.Client.Tests;
 public sealed class GameClientConnectionFailureTests
 {
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(5);
+
+    [Theory]
+    [InlineData("transport")]
+    [InlineData("rejected")]
+    [InlineData("expired")]
+    public async Task Disconnect_and_state_observers_are_independent_even_when_logging_throws(string mode)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var first = new GameClientTestTransport();
+        var second = new GameClientTestTransport { RecoveryStatus = GameSessionRecoveryStatus.Terminated };
+        var peers = new Queue<GameClientTestTransport>([first, second]);
+        var scheduler = new ControlledRecoveryScheduler();
+        using var logs = new Evidence(true);
+        var rpcError = new InvalidOperationException("RPC disconnect");
+        var stateError = new InvalidOperationException("RPC state");
+        var gameError = new InvalidOperationException("Game disconnect");
+        var gameStateError = new InvalidOperationException("Game state");
+        var rpcStates = Channel.CreateUnbounded<RpcClientConnectionState>();
+        var gameStates = Channel.CreateUnbounded<LakonaGameConnectionState>();
+        var rpcEnded = Channel.CreateUnbounded<Exception?>();
+        var gameEnded = Channel.CreateUnbounded<Exception?>();
+        await using var game = new LakonaGameClientLifecycle(new LakonaGameClientOptions(
+            () => peers.Dequeue(), new IntegerSerializer()) { RecoveryScheduler = scheduler, LoggerFactory = logs }, rpc =>
+        {
+            var runtime = Assert.IsType<RpcClientRuntime>(rpc);
+            runtime.ConnectionStateChanged += _ => throw stateError;
+            runtime.ConnectionStateChanged += transition => rpcStates.Writer.TryWrite(transition.CurrentState);
+            runtime.Disconnected += _ => throw rpcError;
+            runtime.Disconnected += error => rpcEnded.Writer.TryWrite(error);
+        });
+        game.ConnectionStateChanged += _ => throw gameStateError;
+        game.ConnectionStateChanged += transition => gameStates.Writer.TryWrite(transition.CurrentState);
+        game.Disconnected += _ => throw gameError;
+        game.Disconnected += error => gameEnded.Writer.TryWrite(error);
+        await game.ConnectAsync(ct);
+        if (mode != "transport")
+        {
+            first.EstablishSession();
+            await first.EstablishedAcknowledged.Task.WaitAsync(Guard, ct);
+        }
+        first.Disconnect();
+        if (mode != "transport")
+        {
+            await scheduler.Waiting.Task.WaitAsync(Guard, ct);
+            if (mode == "rejected") scheduler.Step();
+            else scheduler.Now += first.ResumeWindow;
+        }
+        var terminal = await gameEnded.Reader.ReadAsync(ct).AsTask().WaitAsync(Guard, ct);
+        if (mode == "rejected") Assert.IsType<GameSessionRecoveryRejectedException>(terminal);
+        if (mode == "expired") Assert.IsType<TimeoutException>(terminal);
+        Assert.NotNull(await rpcEnded.Reader.ReadAsync(ct).AsTask().WaitAsync(Guard, ct));
+        await game.DisposeAsync().AsTask().WaitAsync(Guard, ct);
+        Assert.False(gameEnded.Reader.TryRead(out _));
+        var states = new List<LakonaGameConnectionState>();
+        do { states.Add(await gameStates.Reader.ReadAsync(ct).AsTask().WaitAsync(Guard, ct)); }
+        while (states[^1] != LakonaGameConnectionState.Disposed);
+        Assert.Contains(LakonaGameConnectionState.Connected, states);
+        Assert.Contains(LakonaGameConnectionState.Disconnected, states);
+        var connection = new List<RpcClientConnectionState>();
+        do { connection.Add(await rpcStates.Reader.ReadAsync(ct).AsTask().WaitAsync(Guard, ct)); }
+        while (connection[^1] != RpcClientConnectionState.Disposed);
+        Assert.Contains(RpcClientConnectionState.Stopped, connection);
+        Assert.Contains(RpcClientConnectionState.Connected, connection);
+        foreach (var error in new[] { rpcError, gameError, stateError, gameStateError }) Assert.Contains(error, logs.Errors);
+    }
 
     [Theory]
     [InlineData(false, false)]

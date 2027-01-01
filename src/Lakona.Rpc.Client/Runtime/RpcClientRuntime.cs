@@ -638,7 +638,15 @@ namespace Lakona.Rpc.Client
                 _pending.Close(Volatile.Read(ref _disposed) != 0
                     ? new ObjectDisposedException(nameof(RpcClientRuntime))
                     : _disconnectReason ?? new InvalidOperationException("Transport closed."));
-                Disconnected?.Invoke(_disconnectReason);
+                var observers = Disconnected;
+                if (observers is not null)
+                {
+                    foreach (Action<Exception?> observer in observers.GetInvocationList())
+                    {
+                        try { observer(_disconnectReason); }
+                        catch (Exception ex) { _requestLogger.LogError(ex, "RPC disconnect subscriber failed."); }
+                    }
+                }
             }
         }
 

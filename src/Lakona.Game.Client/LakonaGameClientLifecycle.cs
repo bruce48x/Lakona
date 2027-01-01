@@ -406,7 +406,7 @@ namespace Lakona.Game.Client
                 });
                 _recoveryTask = _recoveryTask is null ? cleanup : Task.WhenAll(_recoveryTask, cleanup);
             }
-            Disconnected?.Invoke(failedLoad is null ? error.InnerException ?? error : error);
+            NotifyDisconnected(failedLoad is null ? error.InnerException ?? error : error);
         }
 
         // Called under _stateGate; only the current, admitted generation may initiate recovery.
@@ -458,7 +458,7 @@ namespace Lakona.Game.Client
         {
             // Signal the final outcome without waiting for a slow transport.
             // DisposeAsync joins this worker even when no retry is possible.
-            try { Disconnected?.Invoke(reason); }
+            try { NotifyDisconnected(reason); }
             finally
             {
                 await JoinPreviousRecoveryAsync(previous).ConfigureAwait(_scheduler.IsSingleThreaded);
@@ -605,7 +605,18 @@ namespace Lakona.Game.Client
             }
             Cleanup(recovery.StopDeadline);
             Cleanup(recovery.Cancel);
-            Disconnected?.Invoke(reason);
+            NotifyDisconnected(reason);
+        }
+
+        private void NotifyDisconnected(Exception? reason)
+        {
+            var observers = Disconnected;
+            if (observers is null) return;
+            foreach (Action<Exception?> observer in observers.GetInvocationList())
+            {
+                try { observer(reason); }
+                catch (Exception error) { _connectionLogger.LogError(error, "Game disconnect subscriber failed."); }
+            }
         }
 
         private async Task DisposeRecoverySourceAsync(RpcClientRuntime source)

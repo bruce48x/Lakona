@@ -589,6 +589,8 @@ Connection, recovery, and disposal do not await state subscribers. `Disposed`
 can be notified before cleanup completes; await `DisposeAsync` for completion.
 The existing `Disconnected` event continues to report terminal recovery failure,
 with no ordering guarantee relative to asynchronous state notification delivery.
+It invokes subscribers in registration order. An exception from a subscriber
+or its logger cannot suppress the remaining subscribers or change disposal.
 
 Connection state is queried on the current RPC generation, so a locally stopped
 runtime is visible as `Reconnecting` even while its terminal event is waiting for
