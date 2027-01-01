@@ -388,6 +388,8 @@ public sealed class LakonaGameServerTests
                         ["Lakona:Endpoints:0:Path"] = "/ws",
                         ["Lakona:Hotfix:DebugWatcher"] = "On"
                     }));
+                server.RegisterEndpointTransport("websocket", static _ =>
+                    throw new InvalidOperationException("Build must not open a listener."));
                 server.RegisterEndpointSerializer("messages-v2", static () => new JsonRpcSerializer());
             },
             typeof(BootstrapSnapshotActor).Assembly);
