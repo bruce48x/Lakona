@@ -1,9 +1,11 @@
 using Game.Unity.MMO.Server.App.World;
+using Lakona.Game.Abstractions;
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Abstractions;
 using Server.App.Generated;
 using Shared.Interfaces;
+using Microsoft.Extensions.Logging;
 
 namespace Game.Unity.MMO.Server.Hotfix.World;
 
@@ -12,7 +14,13 @@ internal sealed class WorldService
 {
     private readonly ActorAccess _actors;
 
-    public WorldService(ActorAccess actors) => _actors = actors;
+    private readonly ILogger<WorldService> _logger;
+
+    public WorldService(ActorAccess actors, ILogger<WorldService> logger)
+    {
+        _actors = actors;
+        _logger = logger;
+    }
 
     public async ValueTask<EnterWorldReply> EnterWorldAsync(WorldServiceCall<EnterWorldRequest> call)
     {
@@ -23,10 +31,29 @@ internal sealed class WorldService
         }
 
         var characterId = NormalizeCharacterId(name);
-        var session = await call.GameServer.StartSessionAsync<WorldSessionLifecycle>(characterId, call.ConnectionId).ConfigureAwait(false);
         var result = await _actors.Startup<ZoneActor>(new ZoneId(WorldProtocol.DefaultZoneId)).CallAsync(
             static behavior => behavior.EnterAsync,
-            new ZoneEnterRequest { CharacterId = characterId, CharacterName = name, Session = session }).ConfigureAwait(false);
+            new ZoneEnterRequest
+            {
+                CharacterId = characterId,
+                CharacterName = name,
+                ConnectionId = call.ConnectionId,
+                CurrentSession = call.CurrentSession
+            }).ConfigureAwait(false);
+        if (result.ReplacedSession is { } previous)
+        {
+            // Expiry may call the zone again. Retire the old session outside
+            // the actor turn and never report committed admission as failed.
+            try
+            {
+                await call.GameServer.TerminateSessionAsync(previous, SessionTerminationReason.ReplacedByNewLogin)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Could not close the replaced world session.");
+            }
+        }
         return new EnterWorldReply
         {
             Code = result.Accepted ? 0 : 2,

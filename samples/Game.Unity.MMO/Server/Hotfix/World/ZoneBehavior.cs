@@ -1,9 +1,12 @@
 using Game.Unity.MMO.Server.App.World;
 using Lakona.Game.Server.Hotfix.Abstractions;
 using Lakona.Game.Server.Hotfix.Timers;
+using Lakona.Game.Server.Sessions;
 using Shared.Interfaces;
 
 namespace Game.Unity.MMO.Server.Hotfix.World;
+
+public delegate ValueTask<GameSessionKey> StartWorldSession(string characterId, string connectionId);
 
 [HotfixBehaviorOf(typeof(ZoneActor))]
 public sealed partial class ZoneBehavior
@@ -14,8 +17,13 @@ public sealed partial class ZoneBehavior
 
     private const int RespawnTickCount = 30;
     private readonly ZoneNotifier _notifier;
+    private readonly StartWorldSession _startSession;
 
-    public ZoneBehavior(ZoneNotifier notifier) => _notifier = notifier;
+    public ZoneBehavior(ZoneNotifier notifier, StartWorldSession startSession)
+    {
+        _notifier = notifier;
+        _startSession = startSession;
+    }
 
     [ActorStart]
     public ValueTask StartAsync(ZoneActor self, ActorStartCall call)
@@ -43,22 +51,26 @@ public sealed partial class ZoneBehavior
         return default;
     }
 
-    public ValueTask<ZoneEnterResult> EnterAsync(
+    public async ValueTask<ZoneEnterResult> EnterAsync(
         ZoneActor self,
         ZoneEnterRequest request)
     {
-        // The slot belongs to the admitted character until leave or expiry.
-        var characterCount = self.Entities.Values.Count(static entity => !entity.IsMonster);
-        if (!self.Entities.ContainsKey(request.CharacterId) && characterCount >= WorldProtocol.MaxCharacters)
+        self.Entities.TryGetValue(request.CharacterId, out var character);
+        if (request.CurrentSession is { } current &&
+            (character is not { HasSession: true } || character.Session != current))
         {
-            return new ValueTask<ZoneEnterResult>(new ZoneEnterResult
-            {
-                Accepted = false,
-                Message = "The zone has reached its character capacity."
-            });
+            return new ZoneEnterResult { Message = "This connection cannot take over another character." };
         }
 
-        if (!self.Entities.TryGetValue(request.CharacterId, out var character))
+        // The slot belongs to the admitted character until leave or expiry.
+        var characterCount = self.Entities.Values.Count(static entity => !entity.IsMonster);
+        if (character is null && characterCount >= WorldProtocol.MaxCharacters)
+        {
+            return new ZoneEnterResult { Message = "The zone has reached its character capacity." };
+        }
+
+        var isNew = character is null;
+        if (character is null)
         {
             var spawnIndex = characterCount;
             character = new ZoneEntity
@@ -70,27 +82,34 @@ public sealed partial class ZoneBehavior
                 Health = WorldProtocol.CharacterMaxHealth,
                 MaxHealth = WorldProtocol.CharacterMaxHealth
             };
-            self.Entities.Add(character.EntityId, character);
         }
 
-        if (character.Session != request.Session)
+        // This sample hosts the WebSocket endpoint and the zone on one node.
+        // Prepare the reply before binding, within the same serialized turn.
+        var result = new ZoneEnterResult
         {
+            Accepted = true,
+            Message = "Entered the authoritative world.",
+            Snapshot = BuildInterestSnapshot(self, character, isNew)
+        };
+        var view = result.Snapshot.Entities.Single(e => e.EntityId == character.EntityId);
+        view.Name = request.CharacterName;
+        var session = request.CurrentSession ??
+            await _startSession(request.CharacterId, request.ConnectionId).ConfigureAwait(false);
+        if (character.Session != session)
+        {
+            if (character.HasSession) result.ReplacedSession = character.Session;
             // Commands belong to one controller. Health, attack cooldown and
             // respawn progress belong to the character across takeovers.
             character.MoveX = character.MoveY = 0;
             character.PendingAttackTargetId = "";
-            character.LastCommandSequence = 0;
+            view.LastProcessedCommandSequence = character.LastCommandSequence = 0;
         }
         character.Name = request.CharacterName;
-        character.Session = request.Session;
+        character.Session = session;
         character.HasSession = true;
-
-        return new ValueTask<ZoneEnterResult>(new ZoneEnterResult
-        {
-            Accepted = true,
-            Message = "Entered the authoritative world.",
-            Snapshot = BuildInterestSnapshot(self, character)
-        });
+        if (isNew) self.Entities.Add(character.EntityId, character);
+        return result;
     }
 
     public ValueTask SubmitCommandAsync(
@@ -264,16 +283,18 @@ public sealed partial class ZoneBehavior
         }
     }
 
-    private static WorldSnapshot BuildInterestSnapshot(ZoneActor self, ZoneEntity observer)
+    private static WorldSnapshot BuildInterestSnapshot(ZoneActor self, ZoneEntity observer, bool includeNewObserver = false)
     {
         var radiusSquared = WorldProtocol.InterestRadius * WorldProtocol.InterestRadius;
+        IEnumerable<ZoneEntity> candidates = self.Entities.Values;
+        if (includeNewObserver) candidates = candidates.Append(observer);
         return new WorldSnapshot
         {
             ZoneId = self.Context.Key,
             ServerTick = self.ServerTick,
             TickIntervalSeconds = WorldProtocol.TickIntervalSeconds,
             WorldHalfExtent = WorldProtocol.WorldHalfExtent,
-            Entities = self.Entities.Values
+            Entities = candidates
                 .Where(entity => ReferenceEquals(entity, observer) || DistanceSquared(observer, entity) <= radiusSquared)
                 .OrderBy(static entity => entity.EntityId, StringComparer.Ordinal)
                 .Select(static entity => new EntityState

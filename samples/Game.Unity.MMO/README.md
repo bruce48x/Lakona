@@ -21,6 +21,15 @@ cooldown and respawn countdown. The same session retains its sequence across
 recovery. Names identify characters for this demo only. Authenticate the owner
 before permitting a takeover in a production game.
 
+The sample hosts the WebSocket endpoint and zone on **one node**. The zone
+checks capacity and prepares the first snapshot before starting a session on
+that connection. A full zone returns code 2 without issuing a resume ticket.
+Retry on the same connection once a slot opens. A repeat entry on a bound
+connection can only refresh its own character. On takeover the zone ignores
+the old session immediately and the service requests its termination after
+the actor turn. Rebuild the host and Hotfix together for the internal zone
+messages. The public world RPC methods and payloads are unchanged.
+
 If the enter-world handler throws, the client receives an `EnterWorldReply` with `Code` set to `WorldResultCodes.ServerInternalError` (`1000`). The exception handler is registered in [HotfixStartup.cs](Server/Hotfix/HotfixStartup.cs).
 
 ## Run

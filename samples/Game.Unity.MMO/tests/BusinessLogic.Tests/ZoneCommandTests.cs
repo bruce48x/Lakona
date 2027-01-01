@@ -19,15 +19,20 @@ public sealed class ZoneCommandTests
             new CharacterCommand { Sequence = 85, MoveX = 1, AttackTargetId = target.EntityId }));
         var old = character.Session;
         var delayed = Request(character, new CharacterCommand { Sequence = 86, MoveX = -1 });
-        var enter = Enter(character.EntityId, old.SessionId);
+        var enter = Enter(character.EntityId);
+        enter.CurrentSession = old;
         await behavior.EnterAsync(zone, enter);
         Assert.Equal(85, character.LastCommandSequence);
         Assert.Equal(target.EntityId, character.PendingAttackTargetId);
         Assert.Equal(1f, character.MoveX);
 
-        enter.Session = new GameSessionKey(character.EntityId, "second");
+        enter.CurrentSession = null;
+        enter.ConnectionId = "second";
         var result = await behavior.EnterAsync(zone, enter);
         Assert.True(result.Accepted);
+        Assert.Equal(old, result.ReplacedSession);
+        enter.CurrentSession = old;
+        Assert.False((await behavior.EnterAsync(zone, enter)).Accepted);
         var view = Assert.Single(result.Snapshot.Entities, e => e.EntityId == character.EntityId);
         Assert.Equal(0, view.LastProcessedCommandSequence);
         Assert.Equal("", character.PendingAttackTargetId);
@@ -53,7 +58,9 @@ public sealed class ZoneCommandTests
         character.Alive = false;
         character.Health = 0;
         character.RespawnTicks = 1;
-        var entry = await behavior.EnterAsync(zone, Enter(character.EntityId, sameController ? "session" : "second"));
+        var enter = Enter(character.EntityId, "second");
+        if (sameController) enter.CurrentSession = character.Session;
+        var entry = await behavior.EnterAsync(zone, enter);
         Assert.True(entry.Accepted);
         Assert.False(character.Alive);
         Assert.Equal(0, character.Health);
@@ -70,9 +77,46 @@ public sealed class ZoneCommandTests
         Assert.True((await behavior.EnterAsync(zone, Enter("waiting"))).Accepted);
     }
 
-    private static ZoneEnterRequest Enter(string id, string session = "session") => new()
+    [Fact]
+    public async Task A_full_zone_does_not_bind_the_connection_and_the_same_connection_can_retry()
     {
-        CharacterId = id, CharacterName = id, Session = new GameSessionKey(id, session)
+        var bindings = new HashSet<string>();
+        var (zone, behavior, character, target) = CreateZone((id, connection) =>
+        {
+            Assert.True(bindings.Add(connection));
+            return ValueTask.FromResult(new GameSessionKey(id, connection));
+        });
+        target.IsMonster = true;
+        for (var i = 1; i < WorldProtocol.MaxCharacters; i++)
+            Assert.True((await behavior.EnterAsync(zone, Enter($"player-{i}"))).Accepted);
+        var request = Enter("waiting", "connection-101");
+        Assert.False((await behavior.EnterAsync(zone, request)).Accepted);
+        Assert.DoesNotContain(request.ConnectionId, bindings);
+        await behavior.LeaveAsync(zone, new ZoneLeaveRequest { CharacterId = character.EntityId, Session = character.Session });
+        var admitted = await behavior.EnterAsync(zone, request);
+        Assert.True(admitted.Accepted);
+        Assert.Contains(request.ConnectionId, bindings);
+        Assert.Contains(admitted.Snapshot.Entities, e => e.EntityId == request.CharacterId);
+        request.CurrentSession = Entities(zone)[request.CharacterId].Session;
+        Assert.True((await behavior.EnterAsync(zone, request)).Accepted);
+        request.CharacterId = "another";
+        Assert.False((await behavior.EnterAsync(zone, request)).Accepted);
+    }
+
+    [Fact]
+    public async Task Failed_session_binding_cannot_consume_capacity_or_displace_the_active_owner()
+    {
+        var (zone, behavior, character, _) = CreateZone((_, _) => throw new InvalidOperationException("binding failed"));
+        var before = Snapshot(character);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => behavior.EnterAsync(zone, Enter("new")).AsTask());
+        Assert.DoesNotContain("new", Entities(zone).Keys);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => behavior.EnterAsync(zone, Enter(character.EntityId)).AsTask());
+        Assert.Equal(before, Snapshot(character));
+    }
+
+    private static ZoneEnterRequest Enter(string id, string? connection = null) => new()
+    {
+        CharacterId = id, CharacterName = id, ConnectionId = connection ?? id
     };
 
     private static Dictionary<string, ZoneEntity> Entities(ZoneActor zone) =>
@@ -197,7 +241,7 @@ public sealed class ZoneCommandTests
         entity.Health, entity.Alive, entity.HasSession, entity.Session
     };
 
-    private static (ZoneActor, ZoneBehavior, ZoneEntity, ZoneEntity) CreateZone()
+    private static (ZoneActor, ZoneBehavior, ZoneEntity, ZoneEntity) CreateZone(StartWorldSession? start = null)
     {
         var zone = new ZoneActor();
         // Seed business state only; execute public production behavior methods directly.
@@ -211,7 +255,8 @@ public sealed class ZoneCommandTests
         var target = new ZoneEntity { EntityId = "target", X = 50, Health = 100, MaxHealth = 100 };
         entities.Add(character.EntityId, character);
         entities.Add(target.EntityId, target);
-        return (zone, new ZoneBehavior(new ZoneNotifier(new NoNotifications())), character, target);
+        start ??= static (id, connection) => ValueTask.FromResult(new GameSessionKey(id, connection));
+        return (zone, new ZoneBehavior(new ZoneNotifier(new NoNotifications()), start), character, target);
     }
 
     private sealed class NoNotifications : IClientNotifications
