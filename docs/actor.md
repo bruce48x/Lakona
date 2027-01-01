@@ -583,6 +583,20 @@ public static class GameHotfixStartup
 }
 ```
 
+Startup affinity v1 accepts the scalar keys described in [Identity and
+Keys](#identity-and-keys) and wrappers whose only serialized property is their
+public scalar `Value`. Ignore non-identity metadata with `[JsonIgnore]` when
+designing a new wrapper. The initial selector may use other hints, but they
+cannot create another affinity for an existing key.
+
+The v1 identity retains the existing scalar or single-property JSON bytes.
+A hidden or renamed `Value`, extra serialized fields, polymorphic shape or
+custom representation can collapse distinct keys or split one key across
+owners. Such a declaration fails before advertising a replica. For existing
+deployments, stop and drain the old group, reconcile any split or merged
+business state and retire the old affinities before changing the key shape.
+Do not deploy that change as an in-place Hotfix or mix the two representations.
+
 The parameterless registration uses rendezvous hashing for the first owner.
 Pass a selector to `RegisterStartup<TActor, TKey>(selector)` when the product
 needs another initial placement policy. Policy changes affect only keys without
