@@ -717,20 +717,56 @@ public sealed class LakonaTimerIntegrationTests
         Assert.All(periodic, descriptor => Assert.Equal(2, failures.Count(failure => failure.Observation.TimerId == descriptor.TimerId)));
     }
 
-    [Theory]
-    [MemberData(nameof(UnsupportedTimerArgsCases))]
-    public async Task CreateOnceTimerAsync_rejects_unsupported_declared_timer_args_shapes(
-        Type callbackType,
-        Type argsType,
-        object args,
+    // Keep non-serializable payloads out of discovery so each case has its own test ID.
+    [Fact]
+    public Task CreateOnceTimerAsync_rejects_object_root() =>
+        AssertUnsupportedTimerArgsAsync<ObjectRootCallback, object>(new object(), "object");
+
+    [Fact]
+    public Task CreateOnceTimerAsync_rejects_object_member() =>
+        AssertUnsupportedTimerArgsAsync<ObjectMemberCallback, ObjectMemberArgs>(
+            new ObjectMemberArgs(new ComplexNestedArgs("value", ComplexTimerMode.Fast)), "object");
+
+    [Fact]
+    public Task CreateOnceTimerAsync_rejects_object_array() =>
+        AssertUnsupportedTimerArgsAsync<ObjectArrayCallback, ObjectArrayArgs>(
+            new ObjectArrayArgs([new ComplexNestedArgs("value", ComplexTimerMode.Fast)]), "object");
+
+    [Fact]
+    public Task CreateOnceTimerAsync_rejects_object_list() =>
+        AssertUnsupportedTimerArgsAsync<ObjectListCallback, ObjectListArgs>(
+            new ObjectListArgs([new ComplexNestedArgs("value", ComplexTimerMode.Fast)]), "object");
+
+    [Fact]
+    public Task CreateOnceTimerAsync_rejects_delegate_in_object_member() =>
+        AssertUnsupportedTimerArgsAsync<ObjectDelegateCallback, ObjectMemberArgs>(
+            new ObjectMemberArgs((Func<int>)(() => 1)), "object");
+
+    [Fact]
+    public Task CreateOnceTimerAsync_rejects_interface_member() =>
+        AssertUnsupportedTimerArgsAsync<InterfaceMemberCallback, InterfaceMemberArgs>(
+            new InterfaceMemberArgs(new InterfaceImplementation("value")), "interface");
+
+    [Fact]
+    public Task CreateOnceTimerAsync_rejects_abstract_member() =>
+        AssertUnsupportedTimerArgsAsync<AbstractMemberCallback, AbstractMemberArgs>(
+            new AbstractMemberArgs(new ConcreteAbstractValue("value")), "abstract");
+
+    [Fact]
+    public Task CreateOnceTimerAsync_rejects_field_bearing_args() =>
+        AssertUnsupportedTimerArgsAsync<FieldBearingCallback, FieldBearingArgs>(new FieldBearingArgs { Count = 7 }, "field");
+
+    private static async Task AssertUnsupportedTimerArgsAsync<TCallback, TArgs>(
+        TArgs args,
         string expectedMessage)
+        where TArgs : notnull
     {
-        await using var fixture = TimerFixture.Create(callbackType);
+        await using var fixture = TimerFixture.Create(typeof(TCallback));
         var backend = fixture.Backend;
         using var scope = LakonaTimerExecutionScope.Enter(backend, fixture.Lease);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await InvokeCreateOnceTimerAsync(callbackType, argsType, args));
+            await InvokeCreateOnceTimerAsync(typeof(TCallback), typeof(TArgs), args));
 
         Assert.Contains(expectedMessage, exception.ToString(), StringComparison.OrdinalIgnoreCase);
         Assert.Empty(backend.Descriptors);
@@ -1202,21 +1238,6 @@ public sealed class LakonaTimerIntegrationTests
             _ = tick;
             return default;
         }
-    }
-
-    public static TheoryData<Type, Type, object, string> UnsupportedTimerArgsCases()
-    {
-        return new TheoryData<Type, Type, object, string>
-        {
-            { typeof(ObjectRootCallback), typeof(object), new object(), "object" },
-            { typeof(ObjectMemberCallback), typeof(ObjectMemberArgs), new ObjectMemberArgs(new ComplexNestedArgs("value", ComplexTimerMode.Fast)), "object" },
-            { typeof(ObjectArrayCallback), typeof(ObjectArrayArgs), new ObjectArrayArgs([new ComplexNestedArgs("value", ComplexTimerMode.Fast)]), "object" },
-            { typeof(ObjectListCallback), typeof(ObjectListArgs), new ObjectListArgs([new ComplexNestedArgs("value", ComplexTimerMode.Fast)]), "object" },
-            { typeof(ObjectDelegateCallback), typeof(ObjectMemberArgs), new ObjectMemberArgs((Func<int>)(() => 1)), "object" },
-            { typeof(InterfaceMemberCallback), typeof(InterfaceMemberArgs), new InterfaceMemberArgs(new InterfaceImplementation("value")), "interface" },
-            { typeof(AbstractMemberCallback), typeof(AbstractMemberArgs), new AbstractMemberArgs(new ConcreteAbstractValue("value")), "abstract" },
-            { typeof(FieldBearingCallback), typeof(FieldBearingArgs), new FieldBearingArgs { Count = 7 }, "field" }
-        };
     }
 
     public sealed class ObjectRootCallback
