@@ -167,9 +167,10 @@ actor that completes its own business lifetime calls
 starts destruction only after that turn succeeds, avoiding a self-mailbox
 deadlock.
 
-`ActorHosting` is the framework's internal current-node activation transaction
-owner. Business code must not inject it, expose raw current-node destruction,
-or manually publish or clear actor routes.
+The framework owns activation and routing. Use the generated accessors even
+when the actor happens to live on the same node. Business code must not
+inject internal activation services, expose node-local destruction or
+manually publish or clear actor routes.
 
 Use Startup Actors when each capable node needs one stateful replica, such as
 a matchmaking queue, and each business key must keep using its assigned

@@ -82,9 +82,9 @@ and timers; a Startup Actor is not a general resource-initialization mechanism.
 - Use `Place<TActor>(key)` for cluster-aware creation, ensure, and logical
   destruction. External coordinators use `DestroyAsync`; an actor deciding its
   own lifetime uses `self.Context.RequestDeactivation()` during its active turn.
-  Do not inject the internal `ActorHosting` service, expose current-node
-  destruction, or mutate the actor directory or cache. Normal calls and timer
-  callbacks must not implicitly create missing actors.
+  Leave local activation, teardown and routing to the framework. Do not expose
+  node-local destruction or mutate the actor directory or cache. Normal calls
+  and timer callbacks must not implicitly create missing actors.
 - Use `CallAsync` when the caller needs completion or a reply. Use `PostAsync`
   only when mailbox acceptance is sufficient.
 - Do not block on actor work, discard required completion, or hand-write string
