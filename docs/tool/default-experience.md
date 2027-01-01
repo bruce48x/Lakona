@@ -288,6 +288,13 @@ accesses services through `gameClient.Api.Shared.*`. Starter code does not
 construct `GameClientHello`, register callback bindings by hand, or expose the
 lower-level generated `RpcClient`.
 
+New Unity, Tuanjie and Godot arenas capture the selected endpoint at login.
+After session establishment the client creates a fresh transport for each
+recovery attempt. It pauses input during recovery and samples the current
+direction on return. An individual failed input is never replayed and does
+not sign the player out. A terminal connection or session state returns the
+player to login. Existing user-owned scenes are unchanged.
+
 ## Health Endpoints
 
 Generated projects should bind the management HTTP listener on loopback and

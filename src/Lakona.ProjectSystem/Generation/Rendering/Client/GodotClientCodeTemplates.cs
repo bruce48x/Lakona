@@ -12,6 +12,7 @@ internal static class GodotClientCodeTemplates
         using System.Threading.Tasks;
         using Client.Generated;
         using Lakona.Game.Client;
+        using Lakona.Game.Client.Sessions;
         using Shared.Contracts.Game;
 
         namespace Client.Game;
@@ -21,12 +22,10 @@ internal static class GodotClientCodeTemplates
             private readonly LakonaGameClient _client;
             // Full snapshots are replaceable; retain only the newest one awaiting the scene thread.
             private WorldSnapshot? _latestSnapshot;
-            private int _disconnected;
 
             public GameClient(LakonaGameClientOptions options)
             {
                 _client = new LakonaGameClient(options, this);
-                _client.Disconnected += _ => Interlocked.Exchange(ref _disconnected, 1);
             }
 
             public async Task ConnectAsync(CancellationToken cancellationToken) => await _client.ConnectAsync(cancellationToken);
@@ -49,7 +48,12 @@ internal static class GodotClientCodeTemplates
                 snapshot = latest;
                 return true;
             }
-            public bool ConsumeDisconnected() => Interlocked.Exchange(ref _disconnected, 0) != 0;
+            public bool CanSendInput => _client.IsConnected && _client.Snapshot.Phase == ClientSessionPhase.Active;
+
+            public bool RequiresLogin =>
+                _client.ConnectionState is LakonaGameConnectionState.Disconnected or LakonaGameConnectionState.Disposed ||
+                _client.Snapshot.Phase is ClientSessionPhase.Terminated or ClientSessionPhase.StateLost
+                    or ClientSessionPhase.RefreshRequired or ClientSessionPhase.ConnectionFailed;
             public ValueTask DisposeAsync() => _client.DisposeAsync();
 
             void IGameCallback.OnWorldUpdated(WorldSnapshot snapshot) => Interlocked.Exchange(ref _latestSnapshot, snapshot);
@@ -61,7 +65,7 @@ internal static class GodotClientCodeTemplates
     {
         var transportUsing = RenderTransportUsing(spec.Transport);
         var serializerUsing = RenderSerializerUsing(spec.Serializer);
-        var transportExpression = RenderTransportExpression(spec.Transport);
+        var (captureEndpoint, transportFactory) = ClientTransportTemplates.ArenaTransport(spec.Transport);
         var serializerExpression = RenderSerializerExpression(spec.Serializer);
         var pathField = spec.Transport == TransportKind.WebSocket
             ? """[Export] private string _serverPath = "/ws";"""
@@ -153,7 +157,7 @@ internal static class GodotClientCodeTemplates
                 if (_exiting) return;
                 if (_client is null || _loginPending) return;
                 if (_client.TryConsumeLatestSnapshot(out var snapshot)) ApplyWorldSnapshot(snapshot);
-                if (_client.ConsumeDisconnected())
+                if (_client.RequiresLogin)
                 {
                     ShowLogin("Disconnected. Re-enter your name to reconnect.");
                     _ = DisposeClientAsync();
@@ -165,7 +169,7 @@ internal static class GodotClientCodeTemplates
                 _hitEffects.RemoveAll(effect => effect.ExpiresAt <= now);
                 if (hadHitEffects) QueueRedraw();
                 _inputAccumulator += delta;
-                if (_localPlayerId == 0 || _inputAccumulator < 0.05 || _inputPending) return;
+                if (_localPlayerId == 0 || _inputAccumulator < 0.05 || _inputPending || !_client.CanSendInput) return;
                 _inputAccumulator = 0;
                 var direction = Vector2.Zero;
                 if (Input.IsKeyPressed(Key.A)) direction.X -= 1f;
@@ -428,16 +432,14 @@ internal static class GodotClientCodeTemplates
             private async Task SendInputAsync(Vector2 direction)
             {
                 var client = _client;
-                if (_exiting || client is null || _loginPending) return;
+                if (_exiting || client is null || _loginPending || !client.CanSendInput) return;
                 _inputPending = true;
                 try { await client.SubmitInputAsync(direction.X, direction.Y); }
-                catch (Exception)
+                catch (Exception ex)
                 {
-                    if (!_exiting && ReferenceEquals(_client, client))
-                    {
-                        ShowLogin("Connection lost. Re-enter your name to reconnect.");
-                        await DisposeClientAsync();
-                    }
+                    // Input is replaceable. Only the session or connection can end this login.
+                    if (!_exiting && ReferenceEquals(_client, client) && client.CanSendInput)
+                        GD.PrintErr($"Input failed: {ex.Message}");
                 }
                 finally { if (!_exiting && ReferenceEquals(_client, client)) _inputPending = false; }
             }
@@ -509,7 +511,8 @@ internal static class GodotClientCodeTemplates
 
             private LakonaGameClientOptions CreateLakonaGameClientOptions()
             {
-                var options = new LakonaGameClientOptions({{transportExpression}}, {{serializerExpression}})
+                {{captureEndpoint}}
+                var options = new LakonaGameClientOptions({{transportFactory}}, {{serializerExpression}})
                 {
                     LoggerFactory = ClientLoggerFactory
                 };
@@ -558,14 +561,6 @@ internal static class GodotClientCodeTemplates
         SerializerKind.Json => "using Lakona.Rpc.Serializer.Json;",
         SerializerKind.MemoryPack => "using Lakona.Rpc.Serializer.MemoryPack;",
         _ => throw new ArgumentOutOfRangeException(nameof(serializer), serializer, null)
-    };
-
-    private static string RenderTransportExpression(TransportKind transport) => transport switch
-    {
-        TransportKind.Tcp => "new TcpTransport(_serverHost, _serverPort)",
-        TransportKind.WebSocket => "new WsTransport($\"ws://{_serverHost}:{_serverPort}{NormalizePath(_serverPath)}\")",
-        TransportKind.Kcp => "new KcpTransport(_serverHost, _serverPort)",
-        _ => throw new ArgumentOutOfRangeException(nameof(transport), transport, null)
     };
 
     private static string RenderSerializerExpression(SerializerKind serializer) => serializer switch

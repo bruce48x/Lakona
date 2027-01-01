@@ -11,6 +11,39 @@ namespace Lakona.ProjectSystem.Tests.Rendering;
 public sealed class ClientSceneLifetimeTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_input_preserves_login_and_recovery_only_sends_fresh_input(bool godot)
+    {
+        using var scene = new SceneFixture(godot);
+        var login = scene.Begin(); scene.Complete(false, false); await login;
+        var first = scene.Send();
+        scene.FailInput();
+        await first;
+        Assert.Equal(7, scene.PlayerId);
+        Assert.Equal(0, scene.Disposals);
+        Assert.False(scene.InputPending);
+        Assert.Equal(1, scene.InputCalls);
+
+        var second = scene.Send();
+        scene.CanSendInput = false;
+        scene.FailInput();
+        await second;
+        await scene.Send().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(2, scene.InputCalls);
+        Assert.Equal(7, scene.PlayerId);
+        Assert.Equal(0, scene.Disposals);
+
+        scene.CanSendInput = true;
+        var fresh = scene.Send();
+        scene.CompleteInput();
+        await fresh;
+        Assert.Equal(3, scene.InputCalls);
+        Assert.Equal(1, scene.LoginCalls);
+        Assert.False(scene.InputPending);
+    }
+
+    [Theory]
     [InlineData(false, false, false)]
     [InlineData(false, false, true)]
     [InlineData(false, true, false)]
@@ -179,13 +212,16 @@ public sealed class ClientSceneLifetimeTests
                     public GameClient() {}
                     public GameClient(object options) { owner = (GameClient)options; }
                     public bool HoldConnect, FailDisposal;
-                    public int Disposals, LoginCalls;
+                    public int Disposals, LoginCalls, InputCalls;
+                    public bool Active = true;
+                    public bool CanSendInput => owner!.Active;
                     public TaskCompletionSource Connected = new();
                     public TaskCompletionSource<Reply> LoggedIn = new();
                     public TaskCompletionSource Input = new();
                     public Task ConnectAsync(CancellationToken token) => owner!.HoldConnect ? owner.Connected.Task : Task.CompletedTask;
                     public Task<Reply> LoginAsync(string name) { owner!.LoginCalls++; return owner.LoggedIn.Task; }
-                    public Task SubmitInputAsync(float x, float y) => owner!.Input.Task;
+                    public Task SubmitInputAsync(float x, float y) { owner!.InputCalls++; return owner.Input.Task; }
+                    public void FailInput() { Input.SetException(new Exception("send")); Input = new(); }
                     public ValueTask DisposeAsync() { owner!.Disposals++; return owner.FailDisposal ? new ValueTask(Task.FromException(new Exception("dispose"))) : default; }
                     public void Complete(bool connecting, bool failure) {
                         if(connecting) { if(failure) Connected.SetException(new Exception("connect")); else Connected.SetResult(); }
@@ -230,6 +266,9 @@ public sealed class ClientSceneLifetimeTests
         public int QuitCalls => probe.QuitCalls;
         public int Disposals => probe.Current.Disposals;
         public int LoginCalls => probe.Current.LoginCalls;
+        public int InputCalls => probe.Current.InputCalls;
+        public bool CanSendInput { set => probe.Current.Active = value; }
+        public void FailInput() => probe.Current.FailInput();
         public Task Begin() => probe.Begin();
         public Task Reset() => probe.Reset();
         public Task Send() => probe.Send();

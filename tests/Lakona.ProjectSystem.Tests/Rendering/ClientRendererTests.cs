@@ -140,15 +140,20 @@ public sealed class ClientRendererTests
     }
 
     [Theory]
-    [InlineData("Tcp", "Json", "new TcpTransport(_serverHost, _serverPort)", "new JsonRpcSerializer()")]
-    [InlineData("WebSocket", "MemoryPack", "new WsTransport", "new MemoryPackRpcSerializer()")]
-    [InlineData("Kcp", "MemoryPack", "new KcpTransport(_serverHost, _serverPort)", "new MemoryPackRpcSerializer()")]
-    public void UnityClientRenderer_UsesSelectedTransportAndSerializer(string transportName, string serializerName, string transportText, string serializerText)
+    [InlineData("Tcp", "Json", "() => new TcpTransport(host, port)", "new JsonRpcSerializer()")]
+    [InlineData("WebSocket", "MemoryPack", "() => new WsTransport(url)", "new MemoryPackRpcSerializer()")]
+    [InlineData("Kcp", "MemoryPack", "() => new KcpTransport(host, port)", "new MemoryPackRpcSerializer()")]
+    public void Arena_clients_use_fresh_transport_factories_bound_to_the_selected_endpoint(string transportName, string serializerName, string transportText, string serializerText)
     {
-        var plan = Render(new UnityClientRenderer(), Spec(ClientEngine.Unity, Enum.Parse<TransportKind>(transportName), Enum.Parse<SerializerKind>(serializerName)));
-        var controller = AssertPath(plan, "Client/Assets/Scripts/Game/GameController.cs").Content;
-        Assert.Contains(transportText, controller, StringComparison.Ordinal);
-        Assert.Contains(serializerText, controller, StringComparison.Ordinal);
+        foreach (var engine in new[] { ClientEngine.Unity, ClientEngine.Godot })
+        {
+            var spec = Spec(engine, Enum.Parse<TransportKind>(transportName), Enum.Parse<SerializerKind>(serializerName));
+            var controller = engine == ClientEngine.Unity ? UnityClientCodeTemplates.RenderGameController(spec)
+                : GodotClientCodeTemplates.RenderGameScene(spec);
+            AssertValidCSharp(controller, engine == ClientEngine.Unity ? LanguageVersion.CSharp9 : LanguageVersion.Latest);
+            Assert.Contains(transportText, controller, StringComparison.Ordinal);
+            Assert.Contains(serializerText, controller, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
