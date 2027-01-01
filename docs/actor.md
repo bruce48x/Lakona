@@ -874,6 +874,15 @@ all converge on it; business code never mutates Catalog or Directory state.
 Every Directory acquire or release uses an exact `NodeReference` and
 `ActorActivationId`; there is no node-only ownership fallback.
 
+When the Membership Table shows this exact incarnation as Dead and a newer
+generation of the same node in the same cluster, the superseded process
+retires its local cell and clears that activation's recovery evidence.
+It cannot publish, release, resolve or refresh a claim on behalf of the
+new process. A replacement discovered during cleanup has the same effect.
+A missing row, loss of contact, a closed admission gate or an unconfirmed
+directory failure alone supplies no such proof. Normal graceful shutdown
+still releases the exact claim.
+
 Failed-create compensation has a framework-owned 30-second lifetime independent
 of caller cancellation, covering retirement and exact claim release. If drain
 or release cannot be confirmed within the applicable timeout, the operation

@@ -6,6 +6,7 @@ public sealed class LocalActorNodeIdentity
 {
     private NodeReference? reference;
     private NodeReference? stoppingReference;
+    private NodeReference? supersededReference;
 
     public LocalActorNodeIdentity(NodeId nodeId)
     {
@@ -21,7 +22,7 @@ public sealed class LocalActorNodeIdentity
     internal NodeReference RequireMember(ClusterMembershipSnapshot snapshot)
     {
         var local = Reference;
-        if (local is null || !snapshot.TryGetMember(local, out _))
+        if (local is null || SupersededReference is not null || !snapshot.TryGetMember(local, out _))
             throw new ActorDirectoryUnavailableException(
                 $"Membership has no confirmed local incarnation for '{NodeId.Value}'.");
         return local;
@@ -30,10 +31,19 @@ public sealed class LocalActorNodeIdentity
     internal bool IsLocalTarget(NodeReference target)
     {
         if (target.Node != NodeId) return false;
-        if (target != Reference)
+        if (target != Reference || SupersededReference is not null)
             throw new ActorDirectoryUnavailableException(
                 $"Target '{NodeId.Value}' does not match the observed local incarnation.");
         return true;
+    }
+
+    internal NodeReference? SupersededReference => Volatile.Read(ref supersededReference);
+
+    internal void ConfirmSuperseded(NodeReference value)
+    {
+        if (value != Reference)
+            throw new InvalidOperationException("Replacement must refer to the exact local incarnation.");
+        Volatile.Write(ref supersededReference, value);
     }
 
     // Set only after the Membership Table has committed Stopping. The routing

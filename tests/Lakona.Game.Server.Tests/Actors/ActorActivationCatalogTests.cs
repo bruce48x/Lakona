@@ -1,6 +1,7 @@
 using Lakona.Game.Server.TestingSupport;
 using Lakona.Game.Cluster;
 using Lakona.Game.Cluster.Actors;
+using Lakona.Game.Cluster.Membership;
 using Lakona.Game.Server.Actors;
 using Lakona.Game.Server.Hotfix;
 using Lakona.Game.Server.Hotfix.Timers;
@@ -549,6 +550,73 @@ public sealed partial class ActorActivationCatalogTests
             record => record.ActorId == actorId);
         Assert.Equal(actorId, record.ActorId);
         Assert.Equal(directory.Record!.ActivationId, record.ActivationId);
+    }
+
+    [Fact]
+    public async Task Superseded_incarnation_only_retires_its_own_cell_even_if_stop_hook_fails()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = new FailingReleaseActivationDirectory();
+        await using var provider = CreateProvider(directory: directory,
+            lifecycleDispatcher: new ThrowingActorLifecycleDispatcher(throwOnStop: true));
+        var catalog = provider.GetRequiredService<ActorActivationCatalog>();
+        var actor = ActorId.From("shutdown/superseded");
+        await catalog.CreateAsync<HostedTestActor>(actor, token);
+        var identity = provider.GetRequiredService<LocalActorNodeIdentity>();
+        Assert.Throws<InvalidOperationException>(() => identity.ConfirmSuperseded(RemoteReference));
+        var reads = directory.ReadCount;
+        var claim = directory.Record;
+        identity.ConfirmSuperseded(LocalReference);
+        await provider.GetRequiredService<IActorActivationLifecycle>().DrainAsync(token);
+        Assert.Equal(reads, directory.ReadCount);
+        Assert.Equal(0, directory.ReleaseCount);
+        Assert.Same(claim, directory.Record);
+        Assert.Empty(provider.GetRequiredService<IActorActivationSnapshotSource>().CaptureRecoveryClaims());
+        Assert.Equal(ActorState.Dead, provider.GetRequiredService<IActorRuntime>().GetState(actor));
+    }
+
+    [Theory]
+    [InlineData("replaced")]
+    [InlineData("false")]
+    [InlineData("unconfirmed")]
+    [InlineData("storage")]
+    public async Task Replacement_during_release_never_masks_ambiguous_fencing_or_storage_failure(string outcome)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = new FailingReleaseActivationDirectory();
+        await using var provider = CreateProvider(directory: directory);
+        var catalog = provider.GetRequiredService<ActorActivationCatalog>();
+        var actor = ActorId.From("shutdown/race");
+        await catalog.CreateAsync<HostedTestActor>(actor, token);
+        var identity = provider.GetRequiredService<LocalActorNodeIdentity>();
+        var reads = directory.ReadCount;
+        directory.OnRelease = () =>
+        {
+            if (outcome != "unconfirmed") identity.ConfirmSuperseded(LocalReference);
+            if (outcome == "false") return false;
+            if (outcome == "storage") throw new IOException("Storage failed");
+            throw new ClusterMembershipFencedException("Lost membership")
+            {
+                SupersededReference = outcome == "replaced" ? LocalReference : null
+            };
+        };
+        var lifecycle = provider.GetRequiredService<IActorActivationLifecycle>();
+        var snapshots = provider.GetRequiredService<IActorActivationSnapshotSource>();
+        if (outcome is "storage" or "unconfirmed")
+        {
+            var failure = await Assert.ThrowsAsync<AggregateException>(async () => await lifecycle.DrainAsync(token));
+            var cause = Assert.Single(failure.InnerExceptions);
+            if (outcome == "storage") Assert.IsType<IOException>(cause);
+            else Assert.IsType<ClusterMembershipFencedException>(cause);
+            Assert.Single(snapshots.CaptureRecoveryClaims());
+        }
+        else
+        {
+            await lifecycle.DrainAsync(token);
+            Assert.Empty(snapshots.CaptureRecoveryClaims());
+        }
+        Assert.Equal(reads, directory.ReadCount);
+        Assert.Equal(1, directory.ReleaseCount);
     }
 
     [Fact]
@@ -1490,10 +1558,17 @@ public sealed partial class ActorActivationCatalogTests
     {
         public ActorDirectoryRecord? Record { get; private set; }
         public bool FailRelease { get; set; } = true;
+        public Func<bool>? OnRelease { get; set; }
+        public int ReadCount { get; private set; }
+        public int ReleaseCount { get; private set; }
 
         public ValueTask<ActorDirectoryRecord?> ResolveAsync(
             ActorId actorId,
-            CancellationToken cancellationToken = default) => new(Record);
+            CancellationToken cancellationToken = default)
+        {
+            ReadCount++;
+            return new(Record);
+        }
 
         public ValueTask<ActorActivationAcquireResult> AcquireAsync(
             ActorId actorId,
@@ -1514,6 +1589,8 @@ public sealed partial class ActorActivationCatalogTests
             ActorActivationId expectedActivation,
             CancellationToken cancellationToken = default)
         {
+            ReleaseCount++;
+            if (OnRelease is not null) return new(OnRelease());
             if (FailRelease)
                 throw new ActorDirectoryUnavailableException("Injected release failure.");
             if (Record?.ActorId != actorId || Record.OwnerReference != expectedOwner || Record.ActivationId != expectedActivation)

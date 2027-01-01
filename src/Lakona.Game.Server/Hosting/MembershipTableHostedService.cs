@@ -31,6 +31,7 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
     private readonly Dictionary<NodeReference, int> failedProbes = [];
     private uint probeRound;
     private volatile bool executionStarted;
+    private LocalActorNodeIdentity? localActorIdentity;
     private readonly MembershipTableSafetyWindow safetyWindow;
     private readonly CancellationTokenSource safetyCancellation = new();
     private readonly CancellationTokenSource peerCancellation = new();
@@ -83,7 +84,8 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
             cancellationToken).ConfigureAwait(false);
         try
         {
-            services.GetService<LocalActorNodeIdentity>()?.Observe(local);
+            localActorIdentity = services.GetService<LocalActorNodeIdentity>();
+            localActorIdentity?.Observe(local);
             ClusterDiagnostics.RecordMembershipLifecycle("joining");
             await PrepareActivationAsync(local, cancellationToken).ConfigureAwait(false);
             var descriptor = CreateDescriptor(includeCapabilities: false);
@@ -190,6 +192,8 @@ internal sealed partial class MembershipTableHostedService : BackgroundService
 
     private void OnIdentityLost(ClusterMembershipFencedException exception)
     {
+        if (exception.SupersededReference is { } previous)
+            localActorIdentity?.ConfirmSuperseded(previous);
         // Every caller observes the closed gate before receiving its error.
         // Only the background owner runs cancellation and host callbacks.
         CloseAdmission(ClusterShutdownReason.IdentityLost);

@@ -200,11 +200,16 @@ public sealed partial class MembershipTableHostedServiceTests
                         await Assert.ThrowsAsync<ClusterMembershipFencedException>(RefreshAsync);
                     Assert.False(gate.IsOpen);
                     Assert.NotEmpty(readiness.Diagnostics);
-                    await Assert.ThrowsAsync<ClusterMembershipFencedException>(() => refresher.RefreshAsync(token).AsTask());
+                    var repeated = await Assert.ThrowsAsync<ClusterMembershipFencedException>(
+                        () => refresher.RefreshAsync(token).AsTask());
+                    Assert.Equal(previous.Local, repeated.SupersededReference);
                 }, token));
                 await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(5), token);
             }
             Assert.False(gate.TryEnter(out _));
+            Assert.Equal(previous.Local, services.GetRequiredService<LocalActorNodeIdentity>().SupersededReference);
+            await Assert.ThrowsAsync<ClusterMembershipFencedException>(() =>
+                directory.ResolveAsync(ActorId.From("superseded/old"), token).AsTask());
             Assert.NotEmpty(readiness.Diagnostics);
             Assert.Throws<InvalidOperationException>(gate.Open);
             await stopping.Task.WaitAsync(TimeSpan.FromSeconds(5), token);

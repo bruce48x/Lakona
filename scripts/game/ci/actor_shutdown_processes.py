@@ -539,8 +539,11 @@ class Run:
                             and reply["RequestId"] == "old-held", f"Old request was replayed: {reply}")
                     self.expect("old-held", initial)
                     self.result["superseded"] = old.fenced("IdentityLost")
-                    release, = old.events("release-exit")
-                    require(release["Value"]["Released"] is False, "Old shutdown removed the new claim")
+                    require(not old.events("release-enter") and not old.events("release-exit"),
+                            "Superseded process attempted directory cleanup")
+                    stop, = old.events("stop-exit")
+                    require(stop["Value"]["Activation"] == initial["Activation"],
+                            "Superseded process failed to retire its own cell")
             finally:
                 old.release("call")
         require(gateway.request("release", claim=initial)["Released"] is False,

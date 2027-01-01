@@ -129,12 +129,25 @@ internal sealed class DistributedActorDirectory :
         return result.Status == ActorDirectoryOperationStatus.Applied;
     }
 
+    private void RequireCurrentIncarnation()
+    {
+        if (localNode.SupersededReference is { } previous)
+            throw new ClusterMembershipFencedException("The local Actor Directory was superseded.")
+            {
+                SupersededReference = previous
+            };
+    }
+
+    private bool IsLocalReplacement(ClusterMembershipFencedException error) =>
+        error.SupersededReference is { } previous && previous == localNode.SupersededReference;
+
     internal async ValueTask EnsureViewAsync(
         MembershipViewId requiredView,
         CancellationToken cancellationToken)
     {
         if (stoppingToken.IsCancellationRequested)
             throw new ActorDirectoryUnavailableException("Actor Directory is stopping.");
+        RequireCurrentIncarnation();
         if (membership.Current.View.CompareTo(requiredView) < 0)
             await WaitForRequiredViewAsync(requiredView, cancellationToken).ConfigureAwait(false);
 
@@ -143,6 +156,7 @@ internal sealed class DistributedActorDirectory :
         {
             if (stoppingToken.IsCancellationRequested)
                 throw new ActorDirectoryUnavailableException("Actor Directory is stopping.");
+            RequireCurrentIncarnation();
             var target = membership.Current;
             ActorDirectoryRing? previous;
             lock (viewGate)
@@ -182,6 +196,7 @@ internal sealed class DistributedActorDirectory :
         {
             while (true)
             {
+                RequireCurrentIncarnation();
                 if (membershipRefresher is not null)
                     await membershipRefresher.RefreshAsync(pending.Token).ConfigureAwait(false);
 
@@ -318,7 +333,16 @@ internal sealed class DistributedActorDirectory :
         ActorDirectoryRequest request,
         CancellationToken cancellationToken)
     {
-        await EnsureViewAsync(new MembershipViewId(request.View), cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await EnsureViewAsync(new MembershipViewId(request.View), cancellationToken).ConfigureAwait(false);
+        }
+        catch (ClusterMembershipFencedException error) when (IsLocalReplacement(error))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Reply(new ActorDirectoryOperationResult(
+                ActorDirectoryOperationStatus.RefreshRequired, CurrentView, null));
+        }
         var actorId = ActorId.From(request.ActorId);
         ActorDirectoryRing ring;
         lock (viewGate) ring = currentRing!;
@@ -387,6 +411,11 @@ internal sealed class DistributedActorDirectory :
             await EnsureViewAsync(new MembershipViewId(view), request.Token).ConfigureAwait(false);
             request.Token.ThrowIfCancellationRequested();
             return await serve(request.Token).ConfigureAwait(false);
+        }
+        catch (ClusterMembershipFencedException error) when (IsLocalReplacement(error))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return unavailable(CurrentView.Value);
         }
         catch (Exception error) when (stoppingToken.IsCancellationRequested
             && error is OperationCanceledException or ActorDirectoryUnavailableException)
@@ -527,6 +556,10 @@ internal sealed class DistributedActorDirectory :
             {
                 return;
             }
+            catch (ClusterMembershipFencedException error) when (IsLocalReplacement(error))
+            {
+                return;
+            }
             catch (Exception exception)
             {
                 logger?.LogWarning(exception, "Actor Directory could not process the latest Membership view.");
@@ -631,6 +664,7 @@ internal sealed class DistributedActorDirectory :
             var result = ActorDirectoryWire.DecodeReply(
                 method.MethodId, reply, ring.Membership, actorId, claimOwner, activation);
             if (result.Status != ActorDirectoryOperationStatus.RefreshRequired) return result;
+            RequireCurrentIncarnation();
             if (membershipRefresher is not null)
                 await membershipRefresher.RefreshAsync(cancellationToken).ConfigureAwait(false);
             if (result.View.CompareTo(ring.View) > 0)

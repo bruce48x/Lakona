@@ -16,6 +16,7 @@ internal sealed partial class MembershipTableManager : IClusterMembershipRefresh
     private ClusterMembershipFencedException? joinFailure;
     private JoinedIdentity? local;
     private volatile bool fenced;
+    private NodeReference? supersededReference;
 
     // The observer only closes local admission and signals the host. It must
     // never drain or run application callbacks on a membership caller's stack.
@@ -401,7 +402,7 @@ internal sealed partial class MembershipTableManager : IClusterMembershipRefresh
     {
         try
         {
-            if (fenced) throw new ClusterMembershipFencedException("This node incarnation has already been fenced.");
+            if (fenced) throw AlreadyFenced();
             var snapshot = await ReadExactAsync(cancellationToken).ConfigureAwait(false);
             return (snapshot, RequireLocal(snapshot, confirm));
         }
@@ -414,16 +415,27 @@ internal sealed partial class MembershipTableManager : IClusterMembershipRefresh
 
     private ClusterMembershipFencedException Fence(ClusterMembershipFencedException exception)
     {
+        // Publish the immutable identity proof before the sticky fence. Later
+        // readers need that proof, never an exception captured on another stack.
+        if (exception.SupersededReference is { } previous)
+            Interlocked.CompareExchange(ref supersededReference, previous, null);
         fenced = true;
         Fenced?.Invoke(exception);
         return exception;
     }
 
+    private ClusterMembershipFencedException AlreadyFenced() =>
+        new("This node incarnation has already been fenced.")
+        {
+            SupersededReference = Volatile.Read(ref supersededReference)
+        };
+
     private MembershipTableEntry RequireLocal(MembershipTableSnapshot snapshot, MembershipTableEntry? confirm)
     {
         var identity = Identity;
         var entry = snapshot.Entries.SingleOrDefault(row => row.Reference == identity.Reference);
-        if (fenced || snapshot.Cluster != identity.Reference.Cluster || entry is null || entry.Generation != identity.Generation)
+        if (fenced) throw AlreadyFenced();
+        if (snapshot.Cluster != identity.Reference.Cluster || entry is null || entry.Generation != identity.Generation)
         {
             throw new ClusterMembershipFencedException("The membership table no longer contains this exact node incarnation.");
         }
@@ -434,8 +446,17 @@ internal sealed partial class MembershipTableManager : IClusterMembershipRefresh
             ? entry.Status is not (MembershipTableStatus.Joining or MembershipTableStatus.Active or MembershipTableStatus.Stopping)
             : entry.Status != confirm.Status || entry.Version < confirm.Version)
         {
+            // Neither a missing row nor a mismatched cluster proves who took
+            // over this exact incarnation. Only a committed replacement does.
+            var replaced = entry.Status == MembershipTableStatus.Dead &&
+                snapshot.Entries.Any(other => other.Reference.Cluster == entry.Reference.Cluster &&
+                    other.Reference.Node == entry.Reference.Node && other.Reference != entry.Reference &&
+                    other.Generation > entry.Generation);
             throw new ClusterMembershipFencedException(
-                $"Unexpected membership row for this node: {entry.Status} at version {entry.Version}.");
+                $"Unexpected membership row for this node: {entry.Status} at version {entry.Version}.")
+            {
+                SupersededReference = replaced ? entry.Reference : null
+            };
         }
 
         return entry;
@@ -464,4 +485,7 @@ internal sealed partial class MembershipTableManager : IClusterMembershipRefresh
     }
 }
 
-public sealed class ClusterMembershipFencedException(string message) : Exception(message);
+public sealed class ClusterMembershipFencedException(string message) : Exception(message)
+{
+    internal NodeReference? SupersededReference { get; init; }
+}

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using Lakona.Game.Cluster;
+using Lakona.Game.Cluster.Membership;
 using Lakona.Game.Server.Actors.Internal;
 
 namespace Lakona.Game.Server.Actors;
@@ -816,25 +817,29 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
         ActorDirectoryRecord retiringRecord,
         CancellationToken cancellationToken)
     {
-        var released = await Directory!
-            .ReleaseClaimAsync(
-                retiringRecord.ActorId,
-                retiringRecord.OwnerReference,
-                retiringRecord.ActivationId,
-                cancellationToken)
-            .ConfigureAwait(false);
-
-        if (!released)
+        try
         {
-            await RemoveStaleRecoveryEvidenceAsync(retiringRecord, cancellationToken).ConfigureAwait(false);
-            return;
+            if (_localNode.SupersededReference != retiringRecord.OwnerReference)
+            {
+                var released = await Directory!.ReleaseClaimAsync(
+                    retiringRecord.ActorId, retiringRecord.OwnerReference, retiringRecord.ActivationId,
+                    cancellationToken).ConfigureAwait(false);
+                if (!released && _localNode.SupersededReference != retiringRecord.OwnerReference)
+                    await VerifyClaimRemovedAsync(retiringRecord, cancellationToken).ConfigureAwait(false);
+            }
         }
-
+        catch (ClusterMembershipFencedException error) when (
+            error.SupersededReference == retiringRecord.OwnerReference &&
+            _localNode.SupersededReference == retiringRecord.OwnerReference)
+        {
+            // This very operation discovered a committed replacement. The old
+            // process can only retire its own exact local recovery evidence.
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         ClearRecoveryClaim(retiringRecord);
-
     }
 
-    private async ValueTask RemoveStaleRecoveryEvidenceAsync(
+    private async ValueTask VerifyClaimRemovedAsync(
         ActorDirectoryRecord retiringRecord,
         CancellationToken cancellationToken)
     {
@@ -845,9 +850,6 @@ internal sealed partial class ActorActivationCatalog : IActorPlacementService, I
         if (sameClaim)
             throw new ActorDirectoryUnavailableException(
                 $"Actor directory did not release the local claim for '{retiringRecord.ActorId.Value}'.");
-
-        ClearRecoveryClaim(retiringRecord);
-
     }
 
     private static bool IsLocalOnly(Type actorType)
