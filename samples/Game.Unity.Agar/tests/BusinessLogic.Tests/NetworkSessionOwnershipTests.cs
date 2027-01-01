@@ -74,6 +74,44 @@ namespace Game.Agar.Tests
         }
 
         [Fact]
+        public async Task Attach_failure_is_reported_after_the_failed_client_has_been_released()
+        {
+            var peer = new Peer { Response = new(), HoldDisposal = new() };
+            var attempt = Attach("A", peer);
+            var failure = new IOException("attach");
+            peer.Response.SetException(failure);
+            try
+            {
+                await peer.Disposing.Task.WaitAsync(Guard, ct);
+                Assert.False(attempt.IsCompleted);
+            }
+            finally { peer.HoldDisposal.SetResult(); }
+            Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => attempt.WaitAsync(Guard, ct)));
+            Assert.False(session.IsRealtimeConnected);
+            Assert.Equal(1, peer.Disposals);
+            Assert.NotNull(await Attach("A", new Peer()).WaitAsync(Guard, ct));
+        }
+
+        [Fact]
+        public async Task Disconnect_releases_each_active_client_once_and_does_not_log_out_on_realtime_loss()
+        {
+            var control = new Peer();
+            var realtime = new Peer();
+            await Login(control);
+            await Attach("A", realtime);
+            var lost = realtime.Client!.CaptureDisconnect()!;
+            lost(null);
+            lost(null);
+            Assert.Equal(1, realtime.Disposals);
+            Assert.True(session.HasAuthenticatedSession);
+            Assert.False(session.IsRealtimeConnected);
+            Assert.Equal(0, disconnected);
+            control.Client!.CaptureDisconnect()!(null);
+            Assert.Equal(1, control.Disposals);
+            Assert.Equal(1, disconnected);
+        }
+
+        [Fact]
         public async Task Concurrent_same_room_attach_shares_one_attempt()
         {
             var current = new Peer { Response = new() };
@@ -159,6 +197,7 @@ namespace Client.Generated
         public async ValueTask DisposeAsync()
         {
             Api.Disposals++;
+            Api.Disposing.TrySetResult();
             ConnectionState = LakonaGameConnectionState.Disposed;
             if (Api.HoldDisposal is { } hold) await hold.Task;
         }
@@ -174,6 +213,7 @@ namespace Client.Generated
         public IBattleService Battle => this;
         public LakonaGameClient? Client;
         public int Attachments, Disposals, Inputs;
+        public readonly TaskCompletionSource Disposing = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<RealtimeAttachReply>? Response;
         public TaskCompletionSource? HoldDisposal;
 

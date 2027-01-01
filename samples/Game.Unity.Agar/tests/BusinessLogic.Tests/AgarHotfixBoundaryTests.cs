@@ -856,32 +856,16 @@ public sealed class AgarHotfixBoundaryTests
             "Scripts",
             "Gameplay",
             "DotArenaNetworkSession.cs"));
-        var controlDisconnectHandler = ExtractMethodBody(session, "HandleControlDisconnected");
-        var realtimeDisconnectHandler = ExtractMethodBody(session, "HandleRealtimeDisconnected");
-        var ensureRealtimeConnected = ExtractMethodBody(session, "EnsureRealtimeConnectedAsync");
-
+        // NetworkSessionOwnershipTests exercises login, attach, failure and disconnect
+        // with the linked Unity source. Keep this guard focused on the handshake boundary.
         Assert.False(File.Exists(handshakeShim), "Unity client must use generated LakonaGameClient handshake orchestration.");
-        Assert.Contains("LakonaGameClient? _controlConnection", session, StringComparison.Ordinal);
-        Assert.Contains("LakonaGameClient? _realtimeConnection", session, StringComparison.Ordinal);
+        Assert.Contains("using Client.Generated;", session, StringComparison.Ordinal);
         Assert.Contains("new LakonaGameClient(", session, StringComparison.Ordinal);
-        Assert.Contains("await _controlConnection.ConnectAsync", session, StringComparison.Ordinal);
-        Assert.Contains("await _realtimeConnection.ConnectAsync", session, StringComparison.Ordinal);
-        Assert.Contains("_controlConnection.Api.Shared.Login", session, StringComparison.Ordinal);
-        Assert.Contains("_realtimeConnection.Api.Shared.Battle", session, StringComparison.Ordinal);
         Assert.DoesNotContain("RpcNotificationBindings", session, StringComparison.Ordinal);
         Assert.DoesNotContain("callbacks.Add", session, StringComparison.Ordinal);
         Assert.DoesNotContain("HandshakeAsync", session, StringComparison.Ordinal);
         Assert.DoesNotContain("GameClientHello", session, StringComparison.Ordinal);
         Assert.DoesNotContain("new RpcMethod<GameClientHello, GameServerHello>(0, 1)", session, StringComparison.Ordinal);
-        Assert.Contains("private async Task DisposeControlAfterDisconnectAsync()", session, StringComparison.Ordinal);
-        Assert.Contains("private async Task DisposeRealtimeAfterDisconnectAsync()", session, StringComparison.Ordinal);
-        Assert.Contains("_ = DisposeControlAfterDisconnectAsync();", controlDisconnectHandler, StringComparison.Ordinal);
-        Assert.Contains("_ = DisposeRealtimeAfterDisconnectAsync();", realtimeDisconnectHandler, StringComparison.Ordinal);
-        Assert.DoesNotContain("_controlConnection = null;", controlDisconnectHandler, StringComparison.Ordinal);
-        Assert.DoesNotContain("_realtimeConnection = null;", realtimeDisconnectHandler, StringComparison.Ordinal);
-        Assert.Contains("catch", ensureRealtimeConnected, StringComparison.Ordinal);
-        Assert.Contains("await DisposeRealtimeAsync().ConfigureAwait(false);", ensureRealtimeConnected, StringComparison.Ordinal);
-        Assert.Contains("throw;", ensureRealtimeConnected, StringComparison.Ordinal);
     }
 
     private static FileInfo FindRepositoryFile(string relativePath)
@@ -954,34 +938,5 @@ public sealed class AgarHotfixBoundaryTests
     {
         var extension = Path.GetExtension(path);
         return extension is ".cs" or ".csproj" or ".json" or ".slnx" or ".props" or ".xml" or ".txt";
-    }
-
-    private static string ExtractMethodBody(string text, string methodName)
-    {
-        var marker = methodName + "(";
-        var markerIndex = text.IndexOf(marker, StringComparison.Ordinal);
-        Assert.True(markerIndex >= 0, $"Expected to find method '{methodName}'.");
-
-        var openBrace = text.IndexOf('{', markerIndex);
-        Assert.True(openBrace >= 0, $"Expected method '{methodName}' to have a body.");
-
-        var depth = 0;
-        for (var index = openBrace; index < text.Length; index++)
-        {
-            if (text[index] == '{')
-            {
-                depth++;
-            }
-            else if (text[index] == '}')
-            {
-                depth--;
-                if (depth == 0)
-                {
-                    return text.Substring(openBrace, index - openBrace + 1);
-                }
-            }
-        }
-
-        throw new InvalidOperationException($"Could not extract method '{methodName}'.");
     }
 }
