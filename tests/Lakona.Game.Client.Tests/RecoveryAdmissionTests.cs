@@ -13,6 +13,44 @@ public sealed class RecoveryAdmissionTests
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(5);
 
     [Fact]
+    public async Task FactoryOptionsTransferOneTransportPerLifecycleBeforeConnection()
+    {
+        var never = new GameClientTestTransport();
+        var canceled = new GameClientTestTransport();
+        var failed = new GameClientTestTransport { ConnectError = new IOException("failed") };
+        var peers = new Queue<GameClientTestTransport>([never, canceled, failed]);
+        var options = new LakonaGameClientOptions(() => peers.Dequeue(), new IntegerSerializer());
+        await using var first = new LakonaGameClientLifecycle(options);
+        await using var second = new LakonaGameClientLifecycle(options);
+        await using var third = new LakonaGameClientLifecycle(options);
+        await second.DisposeAsync();
+        Assert.Equal(1, canceled.DisposeCount);
+        Assert.Equal(0, never.DisposeCount);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.ConnectAsync(new CancellationToken(true)).AsTask());
+        await first.DisposeAsync();
+        await Assert.ThrowsAsync<IOException>(() => third.ConnectAsync(TestContext.Current.CancellationToken).AsTask());
+        await third.DisposeAsync();
+        Assert.False(canceled.ConnectEntered.Task.IsCompleted);
+        Assert.False(never.ConnectEntered.Task.IsCompleted);
+        Assert.True(failed.ConnectEntered.Task.IsCompleted);
+        Assert.Equal(1, never.DisposeCount);
+        Assert.Equal(1, canceled.DisposeCount);
+        Assert.Equal(1, failed.DisposeCount);
+    }
+
+    [Fact]
+    public async Task UnclaimedDirectTransportRemainsAvailableToItsOwner()
+    {
+        var peer = new GameClientTestTransport();
+        var options = new LakonaGameClientOptions(peer, new IntegerSerializer());
+        await new LakonaGameClientLifecycle(options).DisposeAsync();
+        Assert.Equal(0, peer.DisposeCount);
+        await using (var client = new LakonaGameClientLifecycle(options))
+            await client.ConnectAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(1, peer.DisposeCount);
+    }
+
+    [Fact]
     public async Task A_new_session_after_a_terminal_notice_is_the_only_recovery_authority()
     {
         var ct = TestContext.Current.CancellationToken;

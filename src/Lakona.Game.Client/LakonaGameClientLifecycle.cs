@@ -28,6 +28,7 @@ namespace Lakona.Game.Client
         private readonly ClientAsyncGate _connectionGate;
         private readonly object _stateGate = new object();
         private RpcClientRuntime? _rpcClient;
+        private ITransport? _reservedTransport;
         private SynchronizationContext? _dispatchContext;
         private Task? _recoveryTask;
         private RecoveryOperation? _recovery;
@@ -45,7 +46,8 @@ namespace Lakona.Game.Client
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
             _bindCallbacks = bindCallbacks;
-            _scheduler = RpcClientScheduler.For(options.Transport);
+            _reservedTransport = options.HasTransportFactory ? options.ClaimTransport() : null;
+            _scheduler = RpcClientScheduler.For(_reservedTransport ?? options.Transport);
             _connectionGate = new ClientAsyncGate(_scheduler);
             _core = new LakonaGameClientCore(options.ReliablePushCursorStore, _scheduler);
             _core.HeartbeatCompleted += HandleHeartbeatCompleted;
@@ -175,7 +177,17 @@ namespace Lakona.Game.Client
             try
             {
                 token.ThrowIfCancellationRequested();
-                var client = _options.CreateConnectionGeneration().CreateRpcClient();
+                var transport = _reservedTransport ?? _options.ClaimTransport();
+                _reservedTransport = null;
+                RpcClientRuntime client;
+                try { client = _options.CreateConnectionGeneration(transport).CreateRpcClient(); }
+                catch
+                {
+                    // The runtime never accepted ownership, including failures
+                    // while configuring transport wrappers.
+                    await CleanupAsync(transport.DisposeAsync).ConfigureAwait(_scheduler.IsSingleThreaded);
+                    throw;
+                }
                 RpcClientRuntime? previous = null;
                 // A candidate can disconnect before it is published as the current generation.
                 bool disconnected = false;
@@ -205,6 +217,7 @@ namespace Lakona.Game.Client
                 {
                     client.SetDispatchSynchronizationContext(_dispatchContext);
                     _bindCallbacks?.Invoke(client);
+                    _dispatcher.Prepare(client);
                     GameServerHello hello;
                     // One budget across the socket and Game hello, bounded by the recovery window.
                     using (_scheduler.CancelAfter(linked, _options.ConnectTimeout))
@@ -266,6 +279,7 @@ namespace Lakona.Game.Client
                 }
                 catch (Exception failure)
                 {
+                    _dispatcher.ClearCurrent(client);
                     lock (_stateGate)
                     {
                         candidate = false;
@@ -696,6 +710,11 @@ namespace Lakona.Game.Client
             try { await _connectionGate.WaitAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
             catch (Exception error) { RecordCleanupError(error); }
             await CleanupAsync(_core.DisposeAsync).ConfigureAwait(_scheduler.IsSingleThreaded);
+            if (_reservedTransport is { } reserved)
+            {
+                _reservedTransport = null;
+                await CleanupAsync(reserved.DisposeAsync).ConfigureAwait(_scheduler.IsSingleThreaded);
+            }
             if (_rpcClient is not null)
                 await CleanupAsync(_rpcClient.DisposeAsync).ConfigureAwait(_scheduler.IsSingleThreaded);
             Cleanup(_connectionGate.Dispose);

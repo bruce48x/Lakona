@@ -15,6 +15,51 @@ public sealed class ReliablePushCursorRecoveryTests
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
     private static readonly RpcNotificationMethod<int> Notification = new(42, 2);
 
+    [Fact]
+    public async Task DispatcherRegistrationsPrecedeReplayAndFailedDuplicatesDoNotPoisonRecovery()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var first = new GameClientTestTransport();
+        var release = GameClientTestTransport.Signal();
+        var second = new GameClientTestTransport { HeartbeatRelease = release };
+        var peers = new Queue<GameClientTestTransport>([first, second]);
+        var scheduler = new ControlledRecoveryScheduler();
+        await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(
+            () => peers.Dequeue(), new IntegerSerializer()) { RecoveryScheduler = scheduler });
+        var recovered = GameClientTestTransport.Signal();
+        client.ConnectionStateChanged += change =>
+        {
+            if (change.PreviousState == LakonaGameConnectionState.Reconnecting && change.CurrentState == LakonaGameConnectionState.Connected)
+                recovered.TrySetResult();
+        };
+        var deliveries = Channel.CreateUnbounded<int>();
+        ValueTask Receive(int value) { deliveries.Writer.TryWrite(value); return default; }
+        client.Dispatcher.RegisterNotificationHandler(Notification, Receive);
+        await EstablishAsync(client, first, ct);
+        Assert.Throws<InvalidOperationException>(() => client.Dispatcher.RegisterNotificationHandler(Notification, Receive));
+        first.Disconnect();
+        await scheduler.Waiting.Task.WaitAsync(Deadline, ct);
+        scheduler.Step();
+        try
+        {
+            await second.HeartbeatEntered.Task.WaitAsync(Deadline, ct);
+            var during = new RpcNotificationMethod<int>(42, 3);
+            client.Dispatcher.RegisterNotificationHandler(during, Receive);
+            PushReliable(second, 1);
+            second.Push(42, 3, BitConverter.GetBytes(3));
+            Assert.Equal(1, await ReadAsync(deliveries, ct));
+            Assert.Equal(3, await ReadAsync(deliveries, ct));
+            Assert.Throws<InvalidOperationException>(() => { _ = client.Dispatcher.CallAsync(new RpcMethod<int, int>(42, 7), 1); });
+        }
+        finally { release.TrySetResult(); }
+        await recovered.Task.WaitAsync(Deadline, ct);
+        client.Dispatcher.RegisterNotificationHandler(new RpcNotificationMethod<int>(42, 4), Receive);
+        PushReliable(second, 1);
+        PushReliable(second, 2);
+        second.Push(42, 4, BitConverter.GetBytes(4));
+        Assert.Equal([2, 4], await DrainDeliveriesAsync(second, deliveries, ct));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(4)]

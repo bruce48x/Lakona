@@ -661,6 +661,14 @@ prerequisite in `Snapshot.Failure`. The client reports `Disconnected` without
 a new handshake, retry delay or recovery deadline. Pass a transport factory
 to enable recovery. Disposal still waits for the failed connection to stop.
 
+The C# factory overload creates its first transport immediately for scheduling.
+Each lifecycle reserves one factory transport at construction and disposes it
+even if connection never starts. Reusing factory options requires a fresh
+transport per invocation. If no lifecycle or generation ever claims the first
+transport, the creator of the options owns it. A directly supplied transport
+also stays with its caller until a connection attempt claims it. Once claimed,
+the client disposes the transport even if connection or setup fails.
+
 For eligible sessions, network errors, heartbeat RPC failures and heartbeat
 timeouts start framework-managed recovery. The generated client keeps
 the same `LakonaGameClient`, `Api`, service proxies, and callback receivers while
@@ -668,6 +676,13 @@ it replaces the internal RPC connection. A framework-only opaque ticket is sent
 in the handshake; business RPC contracts do not carry resume identity. Calls
 already assigned to the failed connection fail and are never replayed
 automatically.
+
+The C# lifecycle dispatcher binds registered notifications before starting each
+replacement connection. A handler added during recovery is eligible for future
+dispatches on the candidate. It cannot replay frames already dispatched.
+Duplicate registrations fail without changing the next generation. Register
+before connecting to cover the full replay window. Business calls through
+the dispatcher remain unavailable until the replacement passes confirmation.
 
 An eligible heartbeat timeout or RPC failure marks the connection as
 `Reconnecting` and stops new business calls from using it. The recovery owner

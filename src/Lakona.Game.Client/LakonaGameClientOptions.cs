@@ -56,21 +56,36 @@ namespace Lakona.Game.Client
             };
         }
 
+        /// <summary>
+        /// Creates the first transport immediately to select the scheduler. Each client
+        /// constructed from these options claims and owns one fresh factory transport.
+        /// </summary>
         public LakonaGameClientOptions(Func<ITransport> transportFactory, IRpcSerializer serializer)
-            : this((transportFactory ?? throw new ArgumentNullException(nameof(transportFactory)))(), serializer)
+            : this(CreateFirstTransport(transportFactory, serializer), serializer)
         {
             _transportFactory = transportFactory;
             _transportCreated = 0;
         }
 
-        [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-        public LakonaGameClientOptions CreateConnectionGeneration()
+        private static ITransport CreateFirstTransport(Func<ITransport> transportFactory, IRpcSerializer serializer)
         {
-            var transport = Interlocked.Exchange(ref _transportCreated, 1) == 0
+            if (transportFactory is null) throw new ArgumentNullException(nameof(transportFactory));
+            if (serializer is null) throw new ArgumentNullException(nameof(serializer));
+            return transportFactory();
+        }
+
+        internal ITransport ClaimTransport() =>
+            Interlocked.Exchange(ref _transportCreated, 1) == 0
                 ? Transport
                 : _transportFactory?.Invoke()
                     ?? throw new InvalidOperationException(
                         "Automatic recovery requires LakonaGameClientOptions to be constructed with a transport factory.");
+
+        [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+        public LakonaGameClientOptions CreateConnectionGeneration() => CreateConnectionGeneration(ClaimTransport());
+
+        internal LakonaGameClientOptions CreateConnectionGeneration(ITransport transport)
+        {
             var generation = new LakonaGameClientOptions(transport, Serializer)
             {
                 LoggerFactory = LoggerFactory,
