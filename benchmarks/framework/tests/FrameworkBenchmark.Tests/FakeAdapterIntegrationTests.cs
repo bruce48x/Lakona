@@ -132,6 +132,27 @@ public sealed class FakeAdapterIntegrationTests
     }
 
     [Fact]
+    public async Task CancellationDuringFinalCleanupCannotPublishCompletion()
+    {
+        using var fixture = new TemporaryFixture();
+        using var stop = new CancellationTokenSource();
+        var timing = SuiteExpanderTests.CreateSuite().Timing with { ShutdownTimeoutMilliseconds = 10000 };
+        var run = new BenchmarkCoordinator().RunAsync(
+            new CoordinatorOptions(fixture.WriteSuite(timing),
+                [fixture.WriteManifest("normal", "normal", "shutdown-gate")], fixture.OutputRoot), stop.Token);
+        var deadline = TestContext.Current.CancellationToken;
+        var directory = Assert.Single(Directory.GetDirectories(fixture.OutputRoot));
+        var marker = Path.Combine(directory, "fake-shutdown.pid");
+        while (!File.Exists(marker) && !run.IsCompleted) await Task.Delay(20, deadline);
+        stop.Cancel();
+        File.WriteAllText(marker + ".release", "");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.True(File.Exists(marker + ".done"));
+        Assert.Equal("incomplete", BenchmarkJson.Read<RunManifest>(Path.Combine(directory, "run-manifest.json")).Status);
+        Assert.False(File.Exists(Path.Combine(directory, "summary.json")));
+    }
+
+    [Fact]
     public async Task RunAsync_CancellationStopsServerAndDriver()
     {
         using var fixture = new TemporaryFixture();

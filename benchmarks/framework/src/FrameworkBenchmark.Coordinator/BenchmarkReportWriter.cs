@@ -4,7 +4,7 @@ using FrameworkBenchmark.Contracts;
 
 namespace FrameworkBenchmark.Coordinator;
 
-internal static class BenchmarkReportWriter
+public static class BenchmarkReportWriter
 {
     public static void Write(string path, RunSummary summary)
     {
@@ -22,7 +22,7 @@ internal static class BenchmarkReportWriter
         }
 
         builder.AppendLine();
-        builder.AppendLine("Ratios compare each cluster path with the matching framework, payload, and concurrency `frontdoor.echo` baseline; latencies are not subtracted.");
+        builder.AppendLine("Ratios require valid cases with matching framework, payload, concurrency, timing, histogram settings and adapter metadata.");
         builder.AppendLine("No aggregate score or cross-workload ranking is calculated.");
         builder.AppendLine();
         builder.AppendLine("| Workload | Payload | Concurrency | Framework | Valid | RPS | RPS / echo | p50 us | p50 / echo | p95 us | p99 us | Max us | Errors |");
@@ -41,6 +41,8 @@ internal static class BenchmarkReportWriter
             baselines.TryGetValue(
                 (item.Case.Framework, item.Case.PayloadSize, item.Case.Concurrency),
                 out var baseline);
+            var comparison = ComparisonError(item, baseline);
+            if (comparison is not null) baseline = null;
             var p50 = Percentile(item.Result.Histogram, 0.50);
             var baselineP50 = baseline is null ? 0 : Percentile(baseline.Result.Histogram, 0.50);
             builder.Append("| ").Append(item.Case.Workload)
@@ -55,19 +57,30 @@ internal static class BenchmarkReportWriter
                 .Append(" | ").Append(Percentile(item.Result.Histogram, 0.95).ToString(CultureInfo.InvariantCulture))
                 .Append(" | ").Append(Percentile(item.Result.Histogram, 0.99).ToString(CultureInfo.InvariantCulture))
                 .Append(" | ").Append(item.Result.Histogram.Maximum.ToString(CultureInfo.InvariantCulture))
-                .Append(" | ").Append(item.Errors.Count == 0 ? "-" : string.Join("; ", item.Errors))
+                .Append(" | ").Append(string.Join(", ", item.Errors.Append(comparison).Where(s => s is not null).DefaultIfEmpty("-")))
                 .AppendLine(" |");
         }
 
         builder.AppendLine();
+        builder.AppendLine("## Per-case outcomes");
+        builder.AppendLine();
+        builder.AppendLine("| Case | Started | Completed | Succeeded | Rejected | Corrupt | Misrouted | Timed out | Disconnected | Canceled at drain | Duplicates | Overflow |");
+        builder.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+        foreach (var item in summary.Cases)
+        {
+            var o = item.Result.Outcomes;
+            var duplicates = o.DuplicateResponses?.ToString(CultureInfo.InvariantCulture) ?? "unobservable";
+            builder.AppendLine($"| {item.Case.Id} | {o.Started} | {o.Completed} | {o.Succeeded} | {o.Rejected} | {o.Corrupt} | {o.Misrouted} | {o.TimedOut} | {o.Disconnected} | {o.CanceledAtDrain} | {duplicates} | {item.Result.Histogram.OverflowCount} |");
+        }
+        builder.AppendLine();
         builder.AppendLine("## Adapter metadata");
-        foreach (var group in summary.Cases.GroupBy(static item => item.Case.Framework))
+        foreach (var item in summary.Cases)
         {
             builder.AppendLine();
-            builder.Append("### ").AppendLine(group.Key);
+            builder.Append("### ").AppendLine(item.Case.Id);
             builder.AppendLine();
-            foreach (var pair in group.First().Result.Metadata.OrderBy(static item => item.Key, StringComparer.Ordinal))
-                builder.Append("- ").Append(pair.Key).Append(": `").Append(pair.Value.Replace("`", "'", StringComparison.Ordinal)).AppendLine("`");
+            foreach (var pair in item.Result.Metadata.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+                builder.Append("- ").Append(pair.Key).Append(" `").Append(pair.Value?.Replace("`", "'", StringComparison.Ordinal)).AppendLine("`");
         }
         builder.AppendLine();
         builder.AppendLine("## Rerun");
@@ -94,6 +107,18 @@ internal static class BenchmarkReportWriter
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, builder.ToString());
+    }
+
+    private static string? ComparisonError(ValidatedCaseResult item, ValidatedCaseResult? baseline)
+    {
+        if (!item.IsValid) return "invalid case";
+        if (baseline is null) return "missing echo baseline";
+        if (!baseline.IsValid) return "invalid echo baseline";
+        if (item.Case.Timing != baseline.Case.Timing || item.Case.Histogram != baseline.Case.Histogram ||
+            item.Result.Metadata.Count != baseline.Result.Metadata.Count ||
+            item.Result.Metadata.Any(pair => !baseline.Result.Metadata.TryGetValue(pair.Key, out var value) || pair.Value != value))
+            return "conditions differ from echo baseline";
+        return null;
     }
 
     private static string Ratio(double value, double baseline) => baseline <= 0

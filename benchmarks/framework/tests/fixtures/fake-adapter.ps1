@@ -21,6 +21,10 @@ if ($Mode -in @("prepare", "shutdown")) {
     New-Item -ItemType Directory -Force -Path $pidDirectory | Out-Null
     Set-Content -LiteralPath $PidFile -Value $PID -NoNewline
     if ($Mode -eq "shutdown" -and $behavior -eq "shutdown-failure") { exit 31 }
+    if ($Mode -eq "shutdown" -and $behavior -eq "shutdown-gate") {
+        while (-not (Test-Path -LiteralPath "$PidFile.release")) { Start-Sleep -Milliseconds 20 }
+        Set-Content -LiteralPath "$PidFile.done" -Value $PID
+    }
     if ($Mode -eq "shutdown" -and $behavior -eq "shutdown-hang") {
         while ($true) { Start-Sleep -Milliseconds 100 }
     }

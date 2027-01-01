@@ -76,6 +76,7 @@ public sealed class BenchmarkCoordinator
                     cancellationToken).ConfigureAwait(false));
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             var finishedAt = DateTimeOffset.UtcNow;
             var summary = new RunSummary(
                 BenchmarkSchemaVersions.V1,
@@ -92,6 +93,8 @@ public sealed class BenchmarkCoordinator
                 Path.Combine(runDirectory, "validation.json"),
                 validatedResults.Select(static item => new { item.Case.Id, item.IsValid, item.Errors }).ToArray());
             BenchmarkReportWriter.Write(Path.Combine(runDirectory, "report.md"), summary);
+            // Cleanup is independent of cancellation. The final manifest commits the run.
+            cancellationToken.ThrowIfCancellationRequested();
             WriteRunManifest(manifestPath, runId, suite.Id, "complete", startedAt, finishedAt, null);
             return summary;
         }
@@ -295,6 +298,8 @@ public sealed class BenchmarkCoordinator
             if (cleanupErrors.Count > 0)
             {
                 if (caseError is not null) cleanupErrors.Insert(0, caseError);
+                if (cancellationToken.IsCancellationRequested && caseError is not OperationCanceledException)
+                    cleanupErrors.Add(new OperationCanceledException(cancellationToken));
                 throw new AggregateException("Benchmark case resource cleanup failed.", cleanupErrors);
             }
         }

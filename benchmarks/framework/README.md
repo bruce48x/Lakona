@@ -48,8 +48,11 @@ combine workloads into an aggregate score, or rank the frameworks overall.
 These are same-workstation native-mode development results, not publishable
 network-cluster evidence.
 
-Ctrl+C cancels through the coordinator, marks the run incomplete, and stops
-owned driver/server process trees and removes the case's Redis container.
+Ctrl+C cancels through the coordinator. Cleanup finishes on its own budget.
+Cancellation observed before the final manifest commit leaves an incomplete
+run, even if raw results exist. Later cancellation cannot revise that commit.
+Only valid pairs with matching conditions have ratios. The report lists
+outcomes and metadata for each case.
 Startup and driver failures follow the same
 cleanup path; inspect `run-manifest.json` and the run's `logs/` directory for
 the actionable failure details.
