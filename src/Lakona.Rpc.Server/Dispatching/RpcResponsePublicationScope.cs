@@ -10,7 +10,7 @@ public sealed class RpcResponsePublicationScope : IDisposable
     private readonly RpcResponsePublicationScope? _previous;
     private readonly string _connectionId;
     private readonly object _gate = new();
-    private readonly List<Func<string, CancellationToken, ValueTask>> _publications = new();
+    private Queue<Func<string, CancellationToken, ValueTask>>? _publications;
     private bool _closed;
 
     /// <summary>The identity shared with this request's admission gates, if any.</summary>
@@ -44,25 +44,38 @@ public sealed class RpcResponsePublicationScope : IDisposable
         lock (scope._gate)
         {
             // Detached work outliving its request cannot extend that request's response boundary.
-            if (!scope._closed) scope._publications.Add(publication);
+            if (!scope._closed) (scope._publications ??= new()).Enqueue(publication);
         }
     }
 
     internal async ValueTask WaitAsync(CancellationToken cancellationToken)
     {
-        Func<string, CancellationToken, ValueTask>[] publications;
+        var pending = Close();
+        if (pending is null) return;
+        try
+        {
+            while (pending.TryDequeue(out var publication))
+                await publication(_connectionId, cancellationToken).ConfigureAwait(false);
+        }
+        finally { pending.Clear(); }
+    }
+
+    // The caller takes sole ownership of the callbacks. Neither an escaped
+    // scope nor its disposal can hold or disrupt an in-progress wait.
+    private Queue<Func<string, CancellationToken, ValueTask>>? Close()
+    {
         lock (_gate)
         {
             _closed = true;
-            publications = _publications.ToArray();
+            var pending = _publications;
+            _publications = null;
+            return pending;
         }
-        foreach (var publication in publications)
-            await publication(_connectionId, cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispose()
     {
-        lock (_gate) _closed = true;
+        Close();
         Ambient.Value = _previous;
     }
 

@@ -1287,6 +1287,11 @@ An unbound request that never establishes a session and an internal RPC both
 wait for all their own publications. Actor work items propagate the scope
 explicitly. Detached work after scope closure is outside this guarantee.
 
+The queue owns an in-flight command until its write finishes. A response
+wait retains the target and completion result independently of the payload.
+Reliable replay history has its own retention budget. Completed callbacks
+are released as the response wait advances, including on failure and cancellation.
+
 Each notification queue work item reports delivery completion, including remote
 owner replies, failure, and shutdown. The response barrier waits these captured
 items, not for the entire session queue to become idle, and never waits for client
