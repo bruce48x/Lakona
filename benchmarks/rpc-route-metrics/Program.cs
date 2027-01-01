@@ -7,6 +7,14 @@ using Lakona.Rpc.Server.Observability;
 using Lakona.Rpc.Serializer.Json;
 using Lakona.Rpc.Transport.Loopback;
 
+#if OPS_BASELINE
+const string variant = "baseline";
+#else
+const string variant = "candidate";
+#endif
+if (args.Length != 3 || args[2] != variant || args[1] is not ("verify" or "measure"))
+    throw new ArgumentException("Expected output path, mode and matching build variant. Use run.ps1.");
+var verify = args[1] == "verify";
 var results = new List<Result>();
 var registry = new RpcServiceRegistry();
 registry.Register(17, 23, (_, request, _) => new ValueTask<RpcServerResponse>(
@@ -25,10 +33,10 @@ foreach (var enabled in new[] { false, true })
         listener.SetMeasurementEventCallback<double>((_, _, _, _) => { });
         listener.Start();
     }
-    Record(100_000);
-    for (var round = 0; round < 5; round++)
+    Record(verify ? 100 : 100_000);
+    for (var round = 0; round < (verify ? 1 : 5); round++)
     {
-        const int count = 500_000;
+        var count = verify ? 500 : 500_000;
         GC.Collect();
         var allocated = GC.GetAllocatedBytesForCurrentThread();
         var start = Stopwatch.GetTimestamp();
@@ -39,10 +47,10 @@ foreach (var enabled in new[] { false, true })
     }
     foreach (var window in new[] { 1, 8 })
     {
-        await RoundTrips(4_000, window); // Warm pools and dispatch paths.
-        for (var round = 0; round < 3; round++)
+        await RoundTrips(verify ? 8 : 4_000, window); // Warm pools and dispatch paths.
+        for (var round = 0; round < (verify ? 1 : 3); round++)
         {
-            var result = await RoundTrips(32_000, window);
+            var result = await RoundTrips(verify ? 32 : 32_000, window);
             results.Add(result with { Enabled = enabled, Round = round });
         }
     }
@@ -84,10 +92,13 @@ async Task<Result> RoundTrips(int count, int window)
     for (var batch = 0; batch < count; batch += window)
     {
         for (var offset = 0; offset < window; offset++)
-            await client.SendFrameAsync(RpcEnvelopeCodec.EncodeRequest(new RpcRequestEnvelope
+        {
+            using var request = RpcEnvelopeCodec.EncodeRequest(new RpcRequestEnvelope
             {
                 RequestId = (uint)(batch + offset + 1), ServiceId = 17, MethodId = 23, Payload = payload
-            }), deadline.Token);
+            });
+            await client.SendFrameAsync(request.Memory, deadline.Token);
+        }
         for (var offset = 0; offset < window; offset++)
         {
             using var frame = await client.ReceiveFrameAsync(deadline.Token);

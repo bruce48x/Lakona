@@ -7,15 +7,25 @@ descriptor lookup), then as real 32-byte request/response exchanges through
 no production visibility or benchmark-only runtime API is added.
 
 ```powershell
+pwsh -NoProfile -File benchmarks/rpc-route-metrics/run.ps1 -VerifyOnly
 pwsh -NoProfile -File benchmarks/rpc-route-metrics/run.ps1
 ```
 
-The runner extracts the original `RpcSession.cs` and `RpcServerTelemetry.cs`,
-substitutes them only in an isolated baseline build, and builds the working-tree
-candidate separately. Other dependencies and the workload are identical. It
-records the resolved baseline commit, source snapshots/hashes and raw results
-under `artifacts/ops-002/benchmark`. Run against a compatible baseline; this is
-not a general revision-to-revision benchmark driver.
+Use a checkout containing both the pre-fix commit `ec121102` and its child
+`4bb0fc00`, the OPS-002 fix. The runner verifies that pair, then extracts the
+RPC server, Core, analyzer, serializer and Loopback projects from each commit
+into private build directories. Both variants use the SDK selected by the
+snapshots' `global.json` and the same copy of this directory's `Program.cs`
+and project file. The compile-time flag selects the matching telemetry API.
+Changes to today's runtime are outside this historical comparison.
+
+`-VerifyOnly` builds both variants and executes one short pair covering both
+listener settings and Loopback windows. Use it to verify compatibility only.
+The default command runs the full measurement below. Each invocation prints
+its own directory under `artifacts/ops-002/benchmark`. Its `manifest.json`
+records full commit IDs, SDK, snapshot and workload hashes, pair order and
+raw-result hashes. Only a complete run with `verifyOnly` false is a measurement.
+Keep the archives and workload with the manifest to reproduce that comparison.
 
 Three process pairs alternate execution order with tiered compilation disabled.
 Each process warms both paths, then runs five 500,000-operation recording rounds
@@ -28,7 +38,9 @@ process-wide. Keep other build/test activity idle while measuring.
 
 ## Recorded Comparison
 
-Windows x64, .NET 10, Release, 2026-11-09. Medians across all rounds (15 recording
+Historical run on Windows x64, .NET 10, Release, 2026-11-09. The current probe
+returns each encoded request frame after sending. Compare allocation numbers
+only within a matching workload revision. Medians across all rounds (15 recording
 samples or 9 Loopback samples per cell). Loopback times are amortized per request;
 the window-eight values are not individual response latency percentiles.
 
