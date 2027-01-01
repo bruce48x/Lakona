@@ -210,16 +210,22 @@ internal static class LakonaHttpHosting
                         endpointSlot,
                         call,
                         deadline.Token);
+                // A cooperative handler may return normally after observing cancellation.
+                deadline.Token.ThrowIfCancellationRequested();
                 await WriteAsync(context, response, deadline.Token);
             }
             catch (OperationCanceledException)
                 when (!context.RequestAborted.IsCancellationRequested
                     && deadline.IsCancellationRequested)
             {
-                if (!context.Response.HasStarted)
+                if (context.Response.HasStarted)
                 {
-                    context.Response.StatusCode = StatusCodes.Status504GatewayTimeout;
+                    // A partial application response can no longer be replaced by a 504.
+                    context.Abort();
+                    return;
                 }
+                context.Response.Clear();
+                context.Response.StatusCode = StatusCodes.Status504GatewayTimeout;
             }
         }
         finally

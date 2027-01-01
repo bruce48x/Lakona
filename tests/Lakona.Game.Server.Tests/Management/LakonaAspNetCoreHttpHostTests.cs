@@ -9,6 +9,8 @@ using Lakona.Game.Server.Http;
 using Lakona.Game.Server.Management;
 using Lakona.Game.Server.Observability;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -330,8 +332,31 @@ public sealed class LakonaAspNetCoreHttpHostTests
         }
     }
 
-    [Fact]
-    public async Task Cooperative_request_deadline_returns_gateway_timeout()
+    [Theory]
+    [InlineData(4_294_967, true)]
+    [InlineData(4_294_968, false)]
+    [InlineData(int.MaxValue, false)]
+    public void Http_deadline_must_be_schedulable(int seconds, bool valid)
+    {
+        var listener = new LakonaHttpListenerOptions
+        {
+            Id = "test", Port = 80, Services = ["test"], RequestTimeoutSeconds = seconds
+        };
+        if (valid)
+        {
+            LakonaHttpOptions.Validate([listener]);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+            return;
+        }
+        var error = Assert.Throws<InvalidOperationException>(() => LakonaHttpOptions.Validate([listener]));
+        Assert.Contains("Lakona:Http:Listeners:0:RequestTimeoutSeconds", error.Message);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("late result")]
+    public async Task Cooperative_request_deadline_returns_gateway_timeout(string? lateBody)
     {
         var port = GetFreePort();
         var runtime = new LakonaGameRuntimeOptions
@@ -352,7 +377,7 @@ public sealed class LakonaAspNetCoreHttpHostTests
             }
         };
         var accessor = new RecordingHotfixRuntimeAccessor(
-            new CancellationAwareHotfixServiceInvoker());
+            new CancellationAwareHotfixServiceInvoker(lateBody));
         var gate = new DistributedWorkAdmissionGate();
         gate.Open();
         await using var app = BuildApplication(runtime, services =>
@@ -376,6 +401,8 @@ public sealed class LakonaAspNetCoreHttpHostTests
                 TestContext.Current.CancellationToken);
 
             Assert.Equal(HttpStatusCode.GatewayTimeout, response.StatusCode);
+            Assert.False(response.Headers.Contains("X-Business"));
+            Assert.Empty(await response.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken));
             Assert.Equal(1, accessor.AcquireCount);
         }
         finally
@@ -746,14 +773,22 @@ public sealed class LakonaAspNetCoreHttpHostTests
 
     }
 
-    private sealed class CancellationAwareHotfixServiceInvoker : IHotfixServiceInvoker
+    private sealed class CancellationAwareHotfixServiceInvoker(string? lateBody = null) : IHotfixServiceInvoker
     {
         public async ValueTask<TResult> InvokeHttpAsync<TArg, TResult>(
             int endpointSlot,
             TArg arg,
             CancellationToken cancellationToken = default)
         {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
+            catch (OperationCanceledException) when (lateBody is not null && cancellationToken.IsCancellationRequested)
+            {
+                var response = LakonaHttpResponse.Text(lateBody, 202) with
+                {
+                    Headers = new Dictionary<string, string[]> { ["X-Business"] = ["late"] }
+                };
+                return (TResult)(object)response;
+            }
             throw new InvalidOperationException("The request deadline was not observed.");
         }
 
@@ -772,6 +807,72 @@ public sealed class LakonaAspNetCoreHttpHostTests
             throw new InvalidOperationException("The request deadline was not observed.");
         }
 
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Expiration_during_body_write_respects_the_response_boundary(bool started, bool disconnected)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gate = new DistributedWorkAdmissionGate();
+        gate.Open();
+        using var client = new CancellationTokenSource();
+        var lifetime = new RequestLifetime { RequestAborted = client.Token };
+        await using var services = new ServiceCollection()
+            .AddSingleton<IDistributedWorkAdmissionGate>(gate)
+            .AddSingleton<IHotfixRuntimeAccessor>(new RecordingHotfixRuntimeAccessor(new RecordingHotfixServiceInvoker()))
+            .BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = services };
+        var response = new ResponseState();
+        context.Features.Set<IHttpResponseFeature>(response);
+        context.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
+        await using var body = new BlockedWrite(() =>
+        {
+            response.Started = started;
+            if (disconnected) client.Cancel();
+        });
+        context.Response.Body = body;
+        var call = LakonaHttpHosting.DispatchApplicationAsync(context,
+            new LakonaHttpListenerOptions { RequestTimeoutSeconds = 1 }, 0);
+        if (disconnected)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call.WaitAsync(TimeSpan.FromSeconds(5), ct));
+        else
+            await call.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.True(body.Entered);
+        Assert.Equal(started, lifetime.Aborted);
+        if (started || disconnected) Assert.NotEqual(504, response.StatusCode);
+        else
+        {
+            Assert.Equal(504, response.StatusCode);
+            Assert.Null(context.Response.ContentLength);
+            Assert.Null(context.Response.ContentType);
+        }
+    }
+
+    private sealed class BlockedWrite(Action onWrite) : MemoryStream
+    {
+        public bool Entered { get; private set; }
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Entered = true;
+            onWrite();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+    }
+
+    private sealed class RequestLifetime : IHttpRequestLifetimeFeature
+    {
+        public bool Aborted { get; private set; }
+        public CancellationToken RequestAborted { get; set; }
+        public void Abort() => Aborted = true;
+    }
+
+    private sealed class ResponseState : HttpResponseFeature
+    {
+        public bool Started { get; set; }
+        public override bool HasStarted => Started;
     }
 
     private sealed class BodyContent(string body, bool unknownLength)

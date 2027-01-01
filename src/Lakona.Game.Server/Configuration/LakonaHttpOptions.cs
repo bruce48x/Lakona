@@ -47,10 +47,10 @@ public sealed class LakonaHttpOptions
                     $"{path}:MaximumBodyBytes must be greater than zero.");
             }
 
-            if (listener.RequestTimeoutSeconds <= 0)
+            if (listener.RequestTimeoutSeconds is <= 0 or > LakonaHttpListenerOptions.MaxRequestTimeoutSeconds)
             {
                 throw new InvalidOperationException(
-                    $"{path}:RequestTimeoutSeconds must be greater than zero.");
+                    $"{path}:RequestTimeoutSeconds must be between 1 and {LakonaHttpListenerOptions.MaxRequestTimeoutSeconds}.");
             }
 
             if (listener.Services.Count == 0
@@ -76,6 +76,8 @@ public sealed class LakonaHttpListenerOptions
 {
     public const int DefaultMaximumBodyBytes = 1024 * 1024;
     public const int DefaultRequestTimeoutSeconds = 30;
+    // CancelAfter reserves uint.MaxValue for infinite delay. Settings use whole seconds.
+    internal const int MaxRequestTimeoutSeconds = (int)((uint.MaxValue - 1) / 1000);
 
     public string Id { get; init; } = "";
 

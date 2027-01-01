@@ -261,7 +261,15 @@ RPC, lifecycle, timer, and Actor calls drain.
 HTTP request deadlines are mandatory and cooperative. At the deadline the
 stable host cancels `LakonaHttpCall.CancellationToken`; framework operations and
 Hotfix handlers must observe that token and unwind so the host can return
-`504 Gateway Timeout` and release the generation lease. A handler that ignores
+`504 Gateway Timeout` and release the generation lease. The listener accepts
+`RequestTimeoutSeconds` from 1 through 4,294,967, the largest whole-second
+delay the cancellation timer supports. When the deadline expires, an unsent
+business response is discarded, including its headers and body length. If
+transmission already started, the host aborts the incomplete response. A client
+disconnect does not produce a 504. Timing out does not roll back work that
+the handler already committed.
+
+A handler that ignores
 cancellation is invalid application behavior: .NET cannot safely abort it or
 unload its generation while its code is still executing. Nested framework
 dispatch uses the active execution scope and must not reacquire an unrelated
