@@ -1,11 +1,20 @@
-internal sealed class ConsoleCliTerminal : ICliTerminal
+internal sealed class ConsoleCliTerminal(CancellationToken cancellationToken = default) : ICliTerminal
 {
+    private volatile bool reading;
+    public bool IsReading => reading;
+
     public bool IsInputRedirected => Console.IsInputRedirected;
     public bool IsOutputRedirected => Console.IsOutputRedirected;
 
     public string? ReadLine()
     {
-        return Console.ReadLine();
+        reading = true;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Console.ReadLine();
+        }
+        finally { reading = false; }
     }
 
     public void Write(string value)

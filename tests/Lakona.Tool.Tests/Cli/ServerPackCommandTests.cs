@@ -93,7 +93,7 @@ public sealed class ServerPackCommandTests
         var terminal = new FakeTerminal();
         var application = new CliApplication(terminal: terminal);
 
-        var exitCode = await application.RunAsync(["server"]);
+        var exitCode = await application.RunAsync(["server"], TestContext.Current.CancellationToken);
 
         Assert.Equal(1, exitCode);
         Assert.Contains(

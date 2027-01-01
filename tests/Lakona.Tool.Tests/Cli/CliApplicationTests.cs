@@ -5,12 +5,26 @@ namespace Lakona.Tool.Tests.Cli;
 
 public sealed class CliApplicationTests
 {
+    [Theory]
+    [InlineData("new")]
+    [InlineData("init")]
+    [InlineData("client", "add")]
+    [InlineData("client", "generate")]
+    [InlineData("server", "pack")]
+    [InlineData("hotfix", "pack")]
+    public async Task InterruptedCommandsReturn130WithoutStartingWork(params string[] arguments)
+    {
+        var terminal = new FakeTerminal();
+        var app = new CliApplication(ToolText.ForCulture(CultureInfo.InvariantCulture), terminal);
+        Assert.Equal(130, await app.RunAsync(arguments, new CancellationToken(true)));
+    }
+
     [Fact]
     public async Task Run_RejectsExtraArgumentsAndMissingServerBeforeInvokingTheSdk()
     {
         var text = ToolText.ForCulture(CultureInfo.InvariantCulture);
         var terminal = new FakeTerminal();
-        Assert.Equal(1, await new CliApplication(text, terminal).RunAsync(["run", "--unused"]));
+        Assert.Equal(1, await new CliApplication(text, terminal).RunAsync(["run", "--unused"], TestContext.Current.CancellationToken));
         Assert.Contains(terminal.Errors, line => line.Contains("--unused", StringComparison.Ordinal));
         var run = new Lakona.Tool.Cli.Commands.RunProjectCommand(text);
         var missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
@@ -24,14 +38,14 @@ public sealed class CliApplicationTests
         var terminal = new FakeTerminal();
         var text = ToolText.ForCulture(CultureInfo.InvariantCulture);
         var app = new CliApplication(text, terminal);
-        Assert.Equal(1, await app.RunAsync(["client", "add", "--client-engine", "unity"]));
-        Assert.Equal(1, await app.RunAsync(["client", "add", "--name", "Player"]));
-        Assert.Equal(1, await app.RunAsync(["client", "add", "--name", "Player", "--client-engine", "unity", "--output", "."]));
+        Assert.Equal(1, await app.RunAsync(["client", "add", "--client-engine", "unity"], TestContext.Current.CancellationToken));
+        Assert.Equal(1, await app.RunAsync(["client", "add", "--name", "Player"], TestContext.Current.CancellationToken));
+        Assert.Equal(1, await app.RunAsync(["client", "add", "--name", "Player", "--client-engine", "unity", "--output", "."], TestContext.Current.CancellationToken));
         Assert.Contains("lakona-tool client list", text.HelpText("test"));
         Assert.Contains("lakona-tool client generate", text.HelpText("test"));
-        Assert.Equal(1, await app.RunAsync(["client", "generate", "--name"]));
-        Assert.Equal(1, await app.RunAsync(["client", "generate", "--overwrite"]));
-        Assert.Equal(1, await app.RunAsync(["client", "generate", "--output", "Client"]));
+        Assert.Equal(1, await app.RunAsync(["client", "generate", "--name"], TestContext.Current.CancellationToken));
+        Assert.Equal(1, await app.RunAsync(["client", "generate", "--overwrite"], TestContext.Current.CancellationToken));
+        Assert.Equal(1, await app.RunAsync(["client", "generate", "--output", "Client"], TestContext.Current.CancellationToken));
         var root = Directory.CreateTempSubdirectory();
         try
         {
@@ -69,7 +83,7 @@ public sealed class CliApplicationTests
         var terminal = new FakeTerminal();
         var app = new CliApplication(ToolText.ForCulture(CultureInfo.InvariantCulture), terminal);
 
-        var exitCode = await app.RunAsync(["version"]);
+        var exitCode = await app.RunAsync(["version"], TestContext.Current.CancellationToken);
 
         Assert.Equal(0, exitCode);
         Assert.Equal([ToolVersion.Current], terminal.Output);
@@ -82,7 +96,7 @@ public sealed class CliApplicationTests
         var terminal = new FakeTerminal();
         var app = new CliApplication(ToolText.ForCulture(CultureInfo.InvariantCulture), terminal);
 
-        var exitCode = await app.RunAsync(["help"]);
+        var exitCode = await app.RunAsync(["help"], TestContext.Current.CancellationToken);
 
         Assert.Equal(0, exitCode);
         var output = string.Join('\n', terminal.Output);
@@ -160,7 +174,7 @@ public sealed class CliApplicationTests
             var terminal = new FakeTerminal();
             var app = new CliApplication(ToolText.ForCulture(CultureInfo.InvariantCulture), terminal);
 
-            var exitCode = await app.RunAsync(request);
+            var exitCode = await app.RunAsync(request, TestContext.Current.CancellationToken);
 
             Assert.Equal(0, exitCode);
             Assert.Contains(

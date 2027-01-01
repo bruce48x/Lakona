@@ -2,11 +2,30 @@ if (CliProgramBrandPolicy.ShouldPrintBanner(args))
     LakonaBrand.Print();
 
 var text = ToolText.Current;
-var exitCode = await new CliApplication(text)
-    .RunAsync(args)
-    .ConfigureAwait(false);
+using var stop = new CancellationTokenSource();
+var cooperative = args is ["new" or "init", ..] or ["client", "add" or "generate", ..]
+    or ["server" or "hotfix", "pack", ..];
+var terminal = new ConsoleCliTerminal(stop.Token);
+var interrupted = 0;
+void Interrupt(object? sender, ConsoleCancelEventArgs signal)
+{
+    // No work has started at a prompt. Allow the terminal to interrupt a blocking read.
+    if (terminal.IsReading) return;
+    // A second signal keeps the terminal's normal forced termination behavior.
+    if (Interlocked.Exchange(ref interrupted, 1) != 0) return;
+    signal.Cancel = true;
+    stop.Cancel();
+}
 
-Environment.ExitCode = exitCode;
+if (cooperative) Console.CancelKeyPress += Interrupt;
+try
+{
+    Environment.ExitCode = await new CliApplication(text, terminal).RunAsync(args, stop.Token).ConfigureAwait(false);
+}
+finally
+{
+    if (cooperative) Console.CancelKeyPress -= Interrupt;
+}
 
 internal static class CliProgramBrandPolicy
 {

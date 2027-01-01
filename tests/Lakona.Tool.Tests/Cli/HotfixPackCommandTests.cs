@@ -66,7 +66,7 @@ public sealed class HotfixPackCommandTests
     [Fact]
     public async Task MissingArchiveIsACommandFailure() =>
         Assert.Equal(1, await new CliApplication(terminal: new FakeTerminal()).RunAsync(
-            ["hotfix", "install", Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.zip")]));
+            ["hotfix", "install", Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.zip")], TestContext.Current.CancellationToken));
 
     private sealed class FakeProjectPackager : ILakonaProjectPackager
     {

@@ -16,7 +16,7 @@ internal sealed class CliApplication
         this.terminal = terminal ?? new ConsoleCliTerminal();
     }
 
-    public async Task<int> RunAsync(string[] args)
+    public async Task<int> RunAsync(string[] args, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -32,17 +32,23 @@ internal sealed class CliApplication
                 return 0;
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             return args[0] switch
             {
                 "help" or "--help" or "-h" => HelpResult(),
                 "version" or "--version" => VersionResult(),
-                "new" or "init" => await NewAsync(args.Skip(1).ToArray()).ConfigureAwait(false),
-                "client" => await new ClientCommand(text, terminal).RunAsync(args[1..], Environment.CurrentDirectory).ConfigureAwait(false),
+                "new" or "init" => await CreateNewProjectCommand().RunAsync(args.Skip(1).ToArray(), cancellationToken).ConfigureAwait(false),
+                "client" => await new ClientCommand(text, terminal).RunAsync(args[1..], Environment.CurrentDirectory, cancellationToken).ConfigureAwait(false),
                 "run" => await new RunProjectCommand(text).RunAsync(args[1..], Environment.CurrentDirectory).ConfigureAwait(false),
-                "hotfix" => await new HotfixCommand(terminal).RunAsync(args.Skip(1).ToArray(), CancellationToken.None).ConfigureAwait(false),
-                "server" => await new ServerCommand(terminal).RunAsync(args.Skip(1).ToArray(), CancellationToken.None).ConfigureAwait(false),
+                "hotfix" => await new HotfixCommand(terminal).RunAsync(args.Skip(1).ToArray(), cancellationToken).ConfigureAwait(false),
+                "server" => await new ServerCommand(terminal).RunAsync(args.Skip(1).ToArray(), cancellationToken).ConfigureAwait(false),
                 _ => UnknownCommand(args[0])
             };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            terminal.WriteErrorLine("Canceled.");
+            return 130;
         }
         catch (Exception ex) when (ex is LakonaProjectCreationException or IOException or UnauthorizedAccessException
             or InvalidDataException or System.Xml.XmlException or System.Text.Json.JsonException
@@ -84,11 +90,6 @@ internal sealed class CliApplication
         terminal.WriteErrorLine("");
         PrintHelp();
         return 1;
-    }
-
-    private async Task<int> NewAsync(string[] args)
-    {
-        return await CreateNewProjectCommand().RunAsync(args, CancellationToken.None).ConfigureAwait(false);
     }
 
     private NewProjectCommand CreateNewProjectCommand()

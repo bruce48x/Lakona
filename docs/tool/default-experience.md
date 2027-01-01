@@ -365,6 +365,20 @@ Start interactive creation with the following command.
 lakona-tool new --name MyGame
 ```
 
+### Interrupting a command
+
+While `new`, `init`, `client add`, `client generate`, `server pack` or
+`hotfix pack` is doing work, press Ctrl+C once and wait for cleanup.
+Cancellation observed before publication exits with code 130. The tool stops
+its active build or Git command and waits for the command and its redirected
+output. Publishing a completed project or archive commits the result. For
+example, interrupting Git initialization after project creation leaves the
+project in place and reports the Git interruption with a successful exit.
+
+A second interrupt allows forced termination and may leave staging files.
+The terminal retains its normal interrupt behavior at an interactive prompt
+and for `run`.
+
 ## Documentation Direction
 
 Generated projects include a root `README.md` as the single authority and short

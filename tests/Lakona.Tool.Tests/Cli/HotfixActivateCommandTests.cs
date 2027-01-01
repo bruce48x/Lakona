@@ -34,7 +34,7 @@ public sealed class HotfixActivateCommandTests
         // Keep a valid capture endpoint first, so the old parser also remains local
         // to this test when it ignores malformed or duplicate options.
         var exitCode = await new CliApplication(terminal: terminal).RunAsync(
-            ["hotfix", "activate", arguments[0], "--server", server.Url, .. arguments.Skip(1)])
+            ["hotfix", "activate", arguments[0], "--server", server.Url, .. arguments.Skip(1)], TestContext.Current.CancellationToken)
             .WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
 
         Assert.Empty(server.Requests);
@@ -48,7 +48,7 @@ public sealed class HotfixActivateCommandTests
     {
         var terminal = new RecordingTerminal();
 
-        var exitCode = await new CliApplication(terminal: terminal).RunAsync(["hotfix", "activate"]);
+        var exitCode = await new CliApplication(terminal: terminal).RunAsync(["hotfix", "activate"], TestContext.Current.CancellationToken);
 
         Assert.Equal(1, exitCode);
         Assert.Contains(terminal.Errors, error => error.Contains("Missing hotfix version", StringComparison.Ordinal));
@@ -84,7 +84,7 @@ public sealed class HotfixActivateCommandTests
             ? [.. precondition, "--server", server.Url]
             : ["--server", server.Url, .. precondition];
 
-        var exitCode = await new CliApplication(terminal: terminal).RunAsync(["hotfix", "activate", "v2", .. options])
+        var exitCode = await new CliApplication(terminal: terminal).RunAsync(["hotfix", "activate", "v2", .. options], TestContext.Current.CancellationToken)
             .WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
 
         Assert.Equal(0, exitCode);

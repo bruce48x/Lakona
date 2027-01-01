@@ -76,7 +76,7 @@ public sealed class HotfixAdminClientTests
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
             var terminal = new RecordingTerminal();
             var exitCode = await new CliApplication(terminal: terminal).RunAsync(
-                ["hotfix", "rollback", "--server", $"http://127.0.0.1:{port}"]).WaitAsync(deadline.Token);
+                ["hotfix", "rollback", "--server", $"http://127.0.0.1:{port}"], deadline.Token).WaitAsync(deadline.Token);
             Assert.Equal(1, exitCode);
             var error = Assert.Single(terminal.Errors);
             Assert.Contains("HTTP 400", error);
