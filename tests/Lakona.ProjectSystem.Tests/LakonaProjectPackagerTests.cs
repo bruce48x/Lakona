@@ -1,3 +1,4 @@
+using System.Globalization;
 using Lakona.ProjectSystem;
 using Xunit;
 
@@ -5,6 +6,40 @@ namespace Lakona.ProjectSystem.Tests;
 
 public sealed class LakonaProjectPackagerTests
 {
+    [Theory]
+    [InlineData("th-TH")]
+    [InlineData("ar-SA")]
+    [InlineData("fa-IR")]
+    [InlineData("en-US")]
+    public async Task Archive_versions_always_use_the_UTC_Gregorian_calendar(string cultureName)
+    {
+        var root = CreateProjectRoot();
+        var originalCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(cultureName);
+            var backend = new RecordingPackageBackend();
+            var packager = new LakonaProjectPackager(backend,
+                new FixedTimeProvider(new DateTimeOffset(2026, 12, 31, 1, 2, 3, TimeSpan.Zero)));
+            var token = TestContext.Current.CancellationToken;
+            var server = await packager.PackAsync(
+                new LakonaPackageRequest(root, LakonaPackageKind.Server, "linux-x64"), cancellationToken: token);
+            var hotfix = await packager.PackAsync(
+                new LakonaPackageRequest(root, LakonaPackageKind.Hotfix), cancellationToken: token);
+
+            const string expected = "20261231-010203Z";
+            Assert.Equal(expected, server.Version);
+            Assert.Equal(expected, hotfix.Version);
+            Assert.Equal(expected, backend.ServerRequest?.Version);
+            Assert.Equal(expected, backend.HotfixRequest?.Version);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Completion_observer_cannot_turn_a_delivered_package_into_a_failure()
     {

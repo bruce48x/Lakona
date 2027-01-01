@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using Lakona.ProjectSystem.Packaging;
 using Lakona.ProjectSystem.Packaging.Hotfix;
@@ -118,7 +119,7 @@ public sealed class LakonaProjectPackager : ILakonaProjectPackager
         var buildTag = BuildTagReader.Read(hotfixProject, request.ExpectedBuildTag);
         BuildTagReader.Read(appProject, buildTag);
 
-        var version = timeProvider.GetUtcNow().ToString("yyyyMMdd-HHmmss'Z'");
+        var version = timeProvider.GetUtcNow().ToString("yyyyMMdd-HHmmss'Z'", CultureInfo.InvariantCulture);
 
         progress?.Report(new LakonaPackageProgress(
             LakonaPackageStage.Building,
