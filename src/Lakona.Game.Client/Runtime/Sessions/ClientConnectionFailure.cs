@@ -21,6 +21,7 @@ namespace Lakona.Game.Client.Sessions
         HandshakeFailed,
         HeartbeatFailed,
         Disconnected,
-        ReliablePushCursorSaveFailed
+        ReliablePushCursorSaveFailed,
+        ReliablePushCursorLoadFailed
     }
 }

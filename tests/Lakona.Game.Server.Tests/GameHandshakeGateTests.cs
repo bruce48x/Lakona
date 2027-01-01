@@ -1,6 +1,7 @@
 using Lakona.Game.Abstractions;
 using Lakona.Game.Abstractions.Sessions;
 using Lakona.Game.Client;
+using Lakona.Game.Client.ReliablePush;
 using Lakona.Game.Client.Sessions;
 using Lakona.Game.Server.Configuration;
 using Lakona.Game.Server.Hosting;
@@ -82,7 +83,61 @@ public sealed class GameHandshakeGateTests
             Assert.Equal(notify ? 1 : 2, observer.Starts);
         });
 
-    private static async Task WithBoundSessionAsync(bool reliablePush,
+    [Fact]
+    public Task Tcp_failed_cursor_load_reports_the_original_error_and_rolls_back_the_binding()
+    {
+        var store = new FailingCursorStore();
+        return WithUnboundSessionAsync(true, store, async (provider, client, observer, session, firstId, ct) =>
+        {
+            var server = provider.GetRequiredService<ILakonaGameServer>();
+            var sessions = provider.GetRequiredService<IGameSessionRegistry>();
+            var terminal = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.Disconnected += error => terminal.TrySetResult(error);
+            var binding = server.BindSessionAsync(session, firstId, ct).AsTask();
+            Assert.Same(store.Failure, await terminal.Task.WaitAsync(ct));
+            Assert.Equal(ClientConnectionFailureKind.ReliablePushCursorLoadFailed, client.Snapshot.Failure!.Kind);
+            Assert.Equal(store.Failure.Message, client.Snapshot.Failure.Message);
+            Assert.Equal(LakonaGameConnectionState.Disconnected, client.ConnectionState);
+            await observer.FirstDisconnected.Task.WaitAsync(ct);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => binding.WaitAsync(ct));
+            ct.ThrowIfCancellationRequested();
+            Assert.Null(await sessions.GetCurrentSessionAsync(firstId, ct));
+            Assert.Null(await sessions.GetConnectionIdAsync(session, ct));
+            Assert.Equal(1, observer.Starts);
+            Assert.Equal(1, store.Loads);
+        });
+    }
+
+    private sealed class FailingCursorStore : IReliablePushCursorStore
+    {
+        public int Loads;
+        public IOException Failure { get; } = new IOException("cursor unavailable");
+        public ValueTask<long> LoadAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref Loads);
+            throw Failure;
+        }
+        public ValueTask SaveAsync(string sessionId, long sequence, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException();
+        public ValueTask ClearAsync(string sessionId, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException();
+    }
+
+    private static Task WithBoundSessionAsync(bool reliablePush,
+        Func<IServiceProvider, LakonaGameClientLifecycle, RecordingRpcSessionLifecycleObserver,
+            GameSessionKey, string, CancellationToken, Task> verify) =>
+        WithUnboundSessionAsync(reliablePush, null, async (provider, client, observer, session, firstId, ct) =>
+        {
+            var server = provider.GetRequiredService<ILakonaGameServer>();
+            var sessions = provider.GetRequiredService<IGameSessionRegistry>();
+            await server.BindSessionAsync(session, firstId, ct);
+            Assert.Equal(ClientSessionPhase.Active, client.Snapshot.Phase);
+            Assert.Equal(session.SessionId, client.Snapshot.SessionId);
+            Assert.Equal(reliablePush, await sessions.GetReliablePushPolicyAsync(session, ct));
+            await verify(provider, client, observer, session, firstId, ct);
+        });
+
+    private static async Task WithUnboundSessionAsync(bool reliablePush, IReliablePushCursorStore? store,
         Func<IServiceProvider, LakonaGameClientLifecycle, RecordingRpcSessionLifecycleObserver,
             GameSessionKey, string, CancellationToken, Task> verify)
     {
@@ -114,17 +169,11 @@ public sealed class GameHandshakeGateTests
         try
         {
             await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(
-                () => new TcpTransport(address.Host, address.Port), new JsonRpcSerializer()));
+                () => new TcpTransport(address.Host, address.Port), new JsonRpcSerializer()) { ReliablePushCursorStore = store });
             var server = provider.GetRequiredService<ILakonaGameServer>();
-            var sessions = provider.GetRequiredService<IGameSessionRegistry>();
             var session = await server.StartSessionAsync("player-a", ct);
             await client.ConnectAsync(ct);
             var firstId = await observer.FirstStarted.Task.WaitAsync(ct);
-            await server.BindSessionAsync(session, firstId, ct);
-            Assert.Equal(ClientSessionPhase.Active, client.Snapshot.Phase);
-            Assert.Equal(session.SessionId, client.Snapshot.SessionId);
-            Assert.Equal(reliablePush, await sessions.GetReliablePushPolicyAsync(session, ct));
-
             await verify(provider, client, observer, session, firstId, ct);
         }
         finally

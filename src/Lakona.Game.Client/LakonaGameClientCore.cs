@@ -19,6 +19,7 @@ namespace Lakona.Game.Client
         private readonly ReliablePushInbox _reliablePush;
         private readonly object _heartbeatLock = new object();
         private readonly object _receiptLock = new object();
+        private TaskCompletionSource<bool>? _disposal;
         private RpcClientRuntime? _receiptRuntime;
         private LakonaGameHeartbeatLoop? _heartbeat;
         private TimeSpan _heartbeatInterval = TimeSpan.FromSeconds(15);
@@ -242,6 +243,7 @@ namespace Lakona.Game.Client
             if (rpcClient == null) throw new ArgumentNullException(nameof(rpcClient));
             lock (_receiptLock)
             {
+                if (_disposal is not null) throw new ObjectDisposedException(nameof(LakonaGameClientCore));
                 if (!ReferenceEquals(_receiptRuntime, rpcClient))
                 {
                     _reliablePush.BindConnection();
@@ -430,15 +432,30 @@ namespace Lakona.Game.Client
             return result;
         }
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync()
         {
-            _sessions.Close();
+            TaskCompletionSource<bool> completion;
             lock (_receiptLock)
             {
+                if (_disposal is not null) return new ValueTask(_disposal.Task);
+                _disposal = completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _sessions.Close();
                 _receiptRuntime = null;
-                _reliablePush.BindConnection();
             }
-            await StopHeartbeatAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
+            _ = FinishDisposalAsync(completion);
+            return new ValueTask(completion.Task);
+        }
+
+        private async Task FinishDisposalAsync(TaskCompletionSource<bool> completion)
+        {
+            var storage = _reliablePush.StopStorageAsync();
+            Exception? failure = null;
+            try { await StopHeartbeatAsync().ConfigureAwait(_scheduler.IsSingleThreaded); }
+            catch (Exception error) { failure = error; }
+            try { await storage.ConfigureAwait(_scheduler.IsSingleThreaded); }
+            catch (Exception error) { failure = failure is null ? error : new AggregateException(failure, error); }
+            if (failure is null) completion.TrySetResult(true);
+            else completion.TrySetException(failure);
         }
     }
 }

@@ -39,6 +39,9 @@ internal sealed class GameSessionEstablishedNotifier(
         var acknowledgement = acknowledgements.WaitAsync(connectionId, timeout.Token);
         try
         {
+            // Disconnect can remove the channel just before the waiter is registered.
+            if (!ReferenceEquals(connections.Get(connectionId), connection))
+                throw new OperationCanceledException("Game connection closed before session establishment.");
             await connection.SendRawAsync(
                 GameSessionNotificationRpcIds.ServiceId,
                 GameSessionNotificationRpcIds.EstablishedNotificationId,
@@ -48,7 +51,9 @@ internal sealed class GameSessionEstablishedNotifier(
         }
         finally
         {
-            acknowledgements.Cancel(connectionId);
+            // The token registration removes exactly this waiter. A subsequent
+            // binding can already own the same connection after an early ACK.
+            timeout.Cancel();
         }
     }
 }

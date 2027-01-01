@@ -323,7 +323,14 @@ namespace Lakona.Game.Client
                     if (load is null) return;
                     using (load)
                     {
-                        var sequence = await load.LoadAsync(token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                        long sequence;
+                        try { sequence = await load.LoadAsync(token).ConfigureAwait(_scheduler.IsSingleThreaded); }
+                        catch (Exception error)
+                        {
+                            if (!token.IsCancellationRequested) HandleReceiptFailure(client, isCandidate, error, load);
+                            // Keep the RPC notification diagnostic, including for a retired candidate.
+                            throw;
+                        }
                         lock (_stateGate)
                         {
                             if (!CanApplyFrameworkNotification(client, isCandidate) || !load.TryCommit(sequence)) return;
@@ -369,13 +376,18 @@ namespace Lakona.Game.Client
             HandleConnectionFailure(source, ex, stopConnection: false);
         }
 
-        private void HandleReceiptFailure(RpcClientRuntime source, Func<bool> isCandidate, Exception error)
+        private void HandleReceiptFailure(RpcClientRuntime source, Func<bool> isCandidate, Exception error,
+            ClientSessionController.SessionLoad? failedLoad = null)
         {
             lock (_stateGate)
             {
                 if (!CanApplyFrameworkNotification(source, isCandidate)) return;
-                if (error is ReliablePushCursorSaveException saveError && !_core.TryMarkCursorSaveFailed(saveError)) return;
-                if (error is GameSessionRecoveryRejectedException rejection)
+                if (failedLoad is not null)
+                {
+                    if (!failedLoad.TryFail(error)) return;
+                }
+                else if (error is ReliablePushCursorSaveException saveError && !_core.TryMarkCursorSaveFailed(saveError)) return;
+                else if (error is GameSessionRecoveryRejectedException rejection)
                     _core.ApplyRejection(rejection);
                 _receiptFailure = error;
                 _apiReady = false;
@@ -392,7 +404,7 @@ namespace Lakona.Game.Client
                 });
                 _recoveryTask = _recoveryTask is null ? cleanup : Task.WhenAll(_recoveryTask, cleanup);
             }
-            Disconnected?.Invoke(error.InnerException ?? error);
+            Disconnected?.Invoke(failedLoad is null ? error.InnerException ?? error : error);
         }
 
         // Called under _stateGate; only the current, admitted generation may initiate recovery.

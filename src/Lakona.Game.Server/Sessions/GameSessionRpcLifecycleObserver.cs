@@ -10,6 +10,7 @@ internal sealed class GameSessionRpcLifecycleObserver : IRpcSessionLifecycleObse
     private readonly ILogger<GameSessionRpcLifecycleObserver> _logger;
     private readonly GameConnectionDeliveryPolicyRegistry _deliveryPolicies;
     private readonly GameFrameworkConnectionRegistry? _frameworkConnections;
+    private readonly GameSessionEstablishedAcknowledgements? _acknowledgements;
 
     public GameSessionRpcLifecycleObserver(
         IGameSessionRegistry directory,
@@ -37,10 +38,12 @@ internal sealed class GameSessionRpcLifecycleObserver : IRpcSessionLifecycleObse
         IEnumerable<IGameSessionLifecycleHandler> handlers,
         ILogger<GameSessionRpcLifecycleObserver> logger,
         GameConnectionDeliveryPolicyRegistry deliveryPolicies,
-        GameFrameworkConnectionRegistry frameworkConnections)
+        GameFrameworkConnectionRegistry frameworkConnections,
+        GameSessionEstablishedAcknowledgements? acknowledgements = null)
         : this(directory, handlers, logger, deliveryPolicies)
     {
         _frameworkConnections = frameworkConnections ?? throw new ArgumentNullException(nameof(frameworkConnections));
+        _acknowledgements = acknowledgements;
     }
 
     public async ValueTask OnSessionStartedAsync(
@@ -72,6 +75,7 @@ internal sealed class GameSessionRpcLifecycleObserver : IRpcSessionLifecycleObse
     {
         _deliveryPolicies.Remove(context.ConnectionId);
         _frameworkConnections?.Remove(context.ConnectionId);
+        _acknowledgements?.Cancel(context.ConnectionId);
         var snapshot = await _directory
             .MarkConnectionDisconnectedAsync(context.ConnectionId, cancellationToken)
             .ConfigureAwait(false);

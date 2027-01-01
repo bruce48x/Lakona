@@ -1139,6 +1139,20 @@ the session to `ConnectionFailed` and reports the storage error through
 `Disconnected`. Generation checks fence late completions from retired
 connections. No push acknowledgement RPC is sent.
 
+The C# runtime uses one automatic writer per receipt generation. While
+storage is busy, contiguous admissions advance its target without adding
+an asynchronous waiter per receipt. Manual calls still await their own
+storage result. A failed initial store read ends the binding without an
+establishment acknowledgement. The client reports `ReliablePushCursorLoadFailed`
+and the original exception through `Disconnected`. The server cancels the
+pending acknowledgement on disconnect and rolls back its provisional binding.
+
+The application owns the injected store. C# client and Core disposal cancel
+storage work and join outstanding reads and writes before returning. A store
+must cooperate with cancellation and must not await disposal of its owning
+client from a store callback. Application notification handlers are independent
+of this join and may still dispose the client.
+
 
 The built-in registry and replay history are process-local. Seamless built-in session
 recovery therefore requires gateway affinity. Owner restart or reconnecting to

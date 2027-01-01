@@ -18,6 +18,9 @@ namespace Lakona.Game.Client.ReliablePush
         private readonly object _gate = new object();
         private readonly RpcClientScheduler _scheduler;
         private readonly ClientAsyncGate _commitGate;
+        private readonly CancellationTokenSource _storageLifetime = new CancellationTokenSource();
+        private bool _closed;
+        private int? _automaticWriter;
         private TaskCompletionSource<bool> _ready = NewReady();
         private int _generation;
         private long _savedSequence;
@@ -66,11 +69,39 @@ namespace Lakona.Game.Client.ReliablePush
             await _commitGate.WaitAsync(cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
             try
             {
-                var sequence = await _cursorStore.LoadAsync(sessionId, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
+                // Close already invalidated the session reservation. A direct
+                // Core load keeps its existing superseded-result semantics.
+                lock (_gate) if (_closed) return 0;
+                using var operation = CancellationTokenSource.CreateLinkedTokenSource(
+                    _storageLifetime.Token, cancellationToken);
+                var sequence = await _cursorStore.LoadAsync(sessionId, operation.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
                 cancellationToken.ThrowIfCancellationRequested();
                 return sequence;
             }
+            catch (OperationCanceledException) when (_storageLifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                return 0;
+            }
             finally { _commitGate.Release(); }
+        }
+
+        // The store is borrowed. Joining its single serialization gate covers
+        // admitted reads and writes, independently of application callbacks.
+        internal async ValueTask StopStorageAsync()
+        {
+            lock (_gate)
+            {
+                _closed = true;
+                _generation++;
+                _ready.TrySetCanceled();
+            }
+            try { _storageLifetime.Cancel(); }
+            finally
+            {
+                await _commitGate.WaitAsync().ConfigureAwait(_scheduler.IsSingleThreaded);
+                _storageLifetime.Dispose();
+                _commitGate.Release();
+            }
         }
 
         internal void BindConnection()
@@ -126,6 +157,7 @@ namespace Lakona.Game.Client.ReliablePush
             {
                 if (expectedGeneration.HasValue && expectedGeneration.Value != _generation)
                     return default;
+                if (_closed) throw new ObjectDisposedException(nameof(LakonaGameClientCore));
                 var session = EnsureStarted();
                 if (!StringComparer.Ordinal.Equals(session, metadata.SessionId))
                     throw new InvalidOperationException("Reliable push metadata belongs to a different session.");
@@ -138,22 +170,59 @@ namespace Lakona.Game.Client.ReliablePush
                 enqueue();
                 _tracker.MarkReceived(metadata.Sequence.Value);
                 generation = _generation;
+                if (expectedGeneration.HasValue)
+                {
+                    // Automatic admission is complete. One writer follows the
+                    // contiguous high-water mark for this connection generation.
+                    if (_automaticWriter == generation)
+                        return new ValueTask<ReliablePushProcessResult>(new ReliablePushProcessResult(decision));
+                    _automaticWriter = generation;
+                }
                 turn = _commitGate.WaitAsync(cancellationToken);
             }
-            return CommitAsync(turn, generation, metadata.SessionId, decision, cancellationToken);
+            return CommitAsync(turn, generation, metadata.SessionId, decision, cancellationToken, expectedGeneration.HasValue);
         }
 
         private async ValueTask<ReliablePushProcessResult> CommitAsync(Task turn, int generation, string session,
             ReliablePushApplyDecision decision,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, bool automatic)
         {
-            await turn.ConfigureAwait(_scheduler.IsSingleThreaded);
-            try
+            while (true)
             {
-                await SaveReceivedSequenceAsync(generation, session, cancellationToken).ConfigureAwait(_scheduler.IsSingleThreaded);
-                return new ReliablePushProcessResult(decision);
+                bool entered = false;
+                try
+                {
+                    await turn.ConfigureAwait(_scheduler.IsSingleThreaded);
+                    entered = true;
+                    lock (_gate) if (_closed || generation != _generation) return new ReliablePushProcessResult(decision);
+                    using var operation = CancellationTokenSource.CreateLinkedTokenSource(
+                        _storageLifetime.Token, cancellationToken);
+                    await SaveReceivedSequenceAsync(generation, session, operation.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                }
+                catch
+                {
+                    if (automatic)
+                    {
+                        lock (_gate)
+                            if (_automaticWriter == generation) _automaticWriter = null;
+                    }
+                    throw;
+                }
+                finally { if (entered) _commitGate.Release(); }
+                if (!automatic) return new ReliablePushProcessResult(decision);
+                lock (_gate)
+                {
+                    if (generation != _generation) return new ReliablePushProcessResult(decision);
+                    // Admission and departure use the same lock. A new receipt
+                    // either extends our work or claims the next writer.
+                    if (_savedSequence >= _tracker.LastReceivedSequence)
+                    {
+                        _automaticWriter = null;
+                        return new ReliablePushProcessResult(decision);
+                    }
+                    turn = _commitGate.WaitAsync(cancellationToken);
+                }
             }
-            finally { _commitGate.Release(); }
         }
 
         // Only the holder of _commitGate writes. A retry can cover all contiguous admissions

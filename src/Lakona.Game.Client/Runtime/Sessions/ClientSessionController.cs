@@ -126,6 +126,17 @@ namespace Lakona.Game.Client.Sessions
             internal ValueTask<long> LoadAsync(CancellationToken token) =>
                 _owner._reliablePushInbox.LoadSessionSequenceAsync(_id, token);
 
+            internal bool TryFail(Exception error)
+            {
+                lock (_owner._gate)
+                {
+                    if (!ReferenceEquals(_owner._pending, this)) return false;
+                    _owner.Reset(ClientSessionPhase.ConnectionFailed, failure: new ClientConnectionFailure(
+                        ClientConnectionFailureKind.ReliablePushCursorLoadFailed, error.Message));
+                    return true;
+                }
+            }
+
             internal bool TryCommit(long sequence)
             {
                 lock (_owner._gate)

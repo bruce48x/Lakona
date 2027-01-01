@@ -5,6 +5,32 @@ namespace Lakona.Game.Server.Tests;
 
 public sealed class GameSessionEstablishedAcknowledgementsTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disconnect_and_acknowledgement_have_one_winner_and_do_not_revoke_the_next_wait(bool ackFirst)
+    {
+        var acknowledgements = new GameSessionEstablishedAcknowledgements();
+        using var lifetime = new CancellationTokenSource();
+        var wait = acknowledgements.WaitAsync("connection", lifetime.Token).AsTask();
+        if (ackFirst)
+        {
+            Assert.True(acknowledgements.Acknowledge("connection"));
+            acknowledgements.Cancel("connection");
+            await wait;
+        }
+        else
+        {
+            acknowledgements.Cancel("connection");
+            Assert.False(acknowledgements.Acknowledge("connection"));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+        }
+        var next = acknowledgements.WaitAsync("connection", TestContext.Current.CancellationToken).AsTask();
+        lifetime.Cancel();
+        Assert.True(acknowledgements.Acknowledge("connection"));
+        await next;
+    }
+
     [Fact]
     public async Task Wait_does_not_complete_until_the_connection_acknowledges()
     {
