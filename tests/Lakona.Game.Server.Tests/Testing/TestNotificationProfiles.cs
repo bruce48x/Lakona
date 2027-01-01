@@ -12,7 +12,7 @@ internal sealed class TestNotificationProfiles : IGameSessionNotificationProfile
         // This helper's JSON serializer has no disposable resources.
         using var owner = new LakonaEndpointSerializerOwner();
         return new(new TestNotificationProfiles(),
-            new LakonaEndpointRuntimeRegistry([], [new("json", static () => new JsonRpcSerializer())], owner));
+            new LakonaEndpointRuntimeRegistry(new LakonaEndpointRegistrations([], [new("json", static () => new JsonRpcSerializer())]), owner));
     }
 
     public ValueTask<string?> GetLocalAsync(GameSessionKey session, CancellationToken cancellationToken = default)

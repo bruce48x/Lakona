@@ -11,7 +11,7 @@ public static class LakonaGameGuardrailServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.TryAddSingleton(provider => new LakonaGameRuntimeValidator(
-            provider.GetService<LakonaEndpointRuntimeRegistry>()));
+            provider.GetService<LakonaEndpointRegistrations>()));
 
         return services;
     }

@@ -43,7 +43,7 @@ public sealed partial class ReliablePushRecoveryOrderingTests
         using var owner = new LakonaEndpointSerializerOwner();
         var runtime = new ReliablePushRuntime(history, new LocalClientNotificationCommandDispatcher(connection.Resolver, sessions),
             sessions, new ClientNotificationCommandFactory(profiles,
-                new LakonaEndpointRuntimeRegistry([], [new("json", static () => new JsonRpcSerializer())], owner)));
+                new LakonaEndpointRuntimeRegistry(new LakonaEndpointRegistrations([], [new("json", static () => new JsonRpcSerializer())]), owner)));
         if (previousRecord)
             Assert.Equal(ClientNotificationStatus.Accepted, await runtime.PublishAsync(a, Command(a), Token));
 

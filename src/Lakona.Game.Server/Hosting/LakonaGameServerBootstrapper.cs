@@ -40,6 +40,7 @@ internal static class LakonaGameServerBootstrapper
         serverBuilder.ApplyConfigurationToHostBuilder();
 
         var runtimeOptions = CreateRuntimeOptions(builder.Configuration);
+        ThrowIfInvalid(LakonaGameRuntimeValidator.ValidateConfiguration(runtimeOptions));
         builder.Services.AddSingleton(new NodeRoleCatalog(
             runtimeOptions.Node.Roles,
             DiscoverActorTypes(applicationAssembly)));
@@ -90,8 +91,9 @@ internal static class LakonaGameServerBootstrapper
             var app = builder.Build();
             try
             {
+                ValidateStartupRuntime(app.Services, runtimeOptions, hotfixAssemblyPath);
+                app.Services.GetRequiredService<LakonaEndpointRuntimeRegistry>();
                 app.Services.GetRequiredService<HotfixComponentRegistration>().Initialize(app.Services);
-                ValidateStartupRuntime(app.Services, runtimeOptions, clusterOptions, hotfixAssemblyPath);
                 LakonaHttpHosting.Map(app);
                 return app;
             }
@@ -144,12 +146,11 @@ internal static class LakonaGameServerBootstrapper
     private static void ValidateStartupRuntime(
         IServiceProvider provider,
         LakonaGameRuntimeOptions runtimeOptions,
-        ClusterOptions? clusterOptions,
         string hotfixAssemblyPath)
     {
         var result = provider
             .GetRequiredService<LakonaGameRuntimeValidator>()
-            .Validate(runtimeOptions, clusterOptions, hotfixAssemblyPath);
+            .ValidateComposition(runtimeOptions, provider.GetRequiredService<LakonaRpcServiceCatalog>(), hotfixAssemblyPath);
 
         if (result.Succeeded)
         {
@@ -179,6 +180,12 @@ internal static class LakonaGameServerBootstrapper
             }
         }
 
+        ThrowIfInvalid(result);
+    }
+
+    private static void ThrowIfInvalid(LakonaGameValidationResult result)
+    {
+        if (result.Succeeded) return;
         var errors = result.Diagnostics
             .Where(static diagnostic => diagnostic.Severity == LakonaGameDiagnosticSeverity.Error)
             .ToArray();

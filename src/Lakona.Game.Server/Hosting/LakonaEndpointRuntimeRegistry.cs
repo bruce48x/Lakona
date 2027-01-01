@@ -11,21 +11,44 @@ internal sealed record LakonaEndpointSerializerRegistration(
     string Name,
     Func<IRpcSerializer> Factory);
 
+// Registration metadata is safe to inspect before creating serializers or opening listeners.
+internal sealed class LakonaEndpointRegistrations(
+    IEnumerable<LakonaEndpointTransportRegistration> transports,
+    IEnumerable<LakonaEndpointSerializerRegistration> serializers)
+{
+    public IReadOnlyDictionary<string, LakonaEndpointTransportRegistration> Transports { get; } =
+        BuildRegistry(transports, static item => item.Name, "endpoint transport");
+    public IReadOnlyDictionary<string, LakonaEndpointSerializerRegistration> Serializers { get; } =
+        BuildRegistry(serializers, static item => item.Name, "endpoint serializer");
+
+    private static IReadOnlyDictionary<string, TRegistration> BuildRegistry<TRegistration>(
+        IEnumerable<TRegistration> registrations,
+        Func<TRegistration, string> getName,
+        string kind)
+    {
+        var result = new Dictionary<string, TRegistration>(StringComparer.OrdinalIgnoreCase);
+        foreach (var registration in registrations)
+        {
+            var name = getName(registration).Trim().ToLowerInvariant();
+            if (!result.TryAdd(name, registration))
+            {
+                throw new InvalidOperationException($"The {kind} '{name}' is registered more than once.");
+            }
+        }
+
+        return result;
+    }
+}
+
 internal sealed class LakonaEndpointRuntimeRegistry
 {
     private readonly IReadOnlyDictionary<string, LakonaEndpointTransportRegistration> _transports;
     private readonly IReadOnlyDictionary<string, IRpcSerializer> _endpointSerializers;
 
-    public LakonaEndpointRuntimeRegistry(
-        IEnumerable<LakonaEndpointTransportRegistration> transports,
-        IEnumerable<LakonaEndpointSerializerRegistration> endpointSerializers,
-        LakonaEndpointSerializerOwner serializerOwner)
+    public LakonaEndpointRuntimeRegistry(LakonaEndpointRegistrations registrations, LakonaEndpointSerializerOwner serializerOwner)
     {
-        _transports = BuildRegistry(transports, static registration => registration.Name, "endpoint transport");
-        _endpointSerializers = BuildRegistry(
-            endpointSerializers,
-            static registration => registration.Name,
-            "endpoint serializer").ToDictionary(
+        _transports = registrations.Transports;
+        _endpointSerializers = registrations.Serializers.ToDictionary(
                 static pair => pair.Key,
                 pair => serializerOwner.Create(pair.Key, pair.Value.Factory),
                 StringComparer.OrdinalIgnoreCase);
@@ -35,8 +58,6 @@ internal sealed class LakonaEndpointRuntimeRegistry
         !string.IsNullOrWhiteSpace(profileId) && _endpointSerializers.TryGetValue(profileId.Trim(), out var serializer)
             ? serializer
             : throw MissingRegistration("endpoint serializer", profileId);
-
-    public bool HasEndpointSerializer(string profileId) => _endpointSerializers.ContainsKey(profileId.Trim());
 
     public static string NormalizeSerializerProfile(string name) => Normalize(name);
 
@@ -53,24 +74,6 @@ internal sealed class LakonaEndpointRuntimeRegistry
 
         return await registration.Factory(endpoint, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Endpoint transport factory '{name}' returned null.");
-    }
-
-    private static IReadOnlyDictionary<string, TRegistration> BuildRegistry<TRegistration>(
-        IEnumerable<TRegistration> registrations,
-        Func<TRegistration, string> getName,
-        string kind)
-    {
-        var result = new Dictionary<string, TRegistration>(StringComparer.OrdinalIgnoreCase);
-        foreach (var registration in registrations)
-        {
-            var name = Normalize(getName(registration));
-            if (!result.TryAdd(name, registration))
-            {
-                throw new InvalidOperationException($"The {kind} '{name}' is registered more than once.");
-            }
-        }
-
-        return result;
     }
 
     private static InvalidOperationException MissingRegistration(string kind, string name)

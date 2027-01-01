@@ -22,7 +22,7 @@ internal static class ClusterEndpointRule
             yield return new LakonaGameDiagnostic(
                 "LAKONA10043",
                 LakonaGameDiagnosticSeverity.Error,
-                "Lakona:Cluster:Endpoint must be an absolute URI with a scheme, host, and explicit port.",
+                "Lakona:Cluster:Endpoint must be a TCP URI with a host, explicit port and no path, credentials, query or fragment.",
                 "Use a value such as tcp://127.0.0.1:21001.");
             yield break;
         }
@@ -42,7 +42,9 @@ internal static class ClusterEndpointRule
 
     private static bool IsSupportedClusterUri(Uri uri)
     {
-        return !string.IsNullOrWhiteSpace(uri.Scheme)
+        return uri.Scheme.Equals("tcp", StringComparison.OrdinalIgnoreCase)
+            && uri.AbsolutePath is "" or "/"
+            && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
             && !string.IsNullOrWhiteSpace(uri.Host)
             && !uri.IsDefaultPort
             && uri.Port is >= 1 and <= 65535;

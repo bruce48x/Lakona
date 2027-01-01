@@ -79,6 +79,57 @@ public sealed partial class BootstrapperLifecycleTests
         Assert.Contains("[HotfixConfigureServices]", error.Message);
     }
 
+    [Theory]
+    [InlineData("heartbeat", "LAKONA10092", true)]
+    [InlineData("cluster", "LAKONA10043", true)]
+    [InlineData("path", "LAKONA10025", true)]
+    [InlineData("duplicate", "LAKONA10024", true)]
+    [InlineData("missing", "LAKONA10020", false)]
+    [InlineData("serializer", "LAKONA10028", false)]
+    [InlineData("service", "LAKONA10030", false)]
+    [InlineData("exclude", "LAKONA10030", false)]
+    public async Task Invalid_runtime_preempts_resource_factories(string scenario, string code, bool pure)
+    {
+        await using var fixture = new Fixture();
+        fixture.Probe.FailFactory = true;
+        var values = new Dictionary<string, string?>
+        {
+            ["Lakona:Endpoints:7:Transport"] = "tcp",
+            ["Lakona:Endpoints:7:Serializer"] = "custom",
+            ["Lakona:Endpoints:7:Host"] = "127.0.0.1",
+            ["Lakona:Endpoints:7:Port"] = "124"
+        };
+        switch (scenario)
+        {
+            case "heartbeat": values["Lakona:Heartbeat:Timeout"] = "00:00:01"; break;
+            case "cluster": values["Lakona:Cluster:Endpoint"] = "udp://127.0.0.1:21001"; break;
+            case "path": values["Lakona:Endpoints:7:Path"] = "/unexpected"; break;
+            case "duplicate": values["Lakona:Endpoints:8:Transport"] = "Tcp"; break;
+            case "service": values["Lakona:Endpoints:7:RpcServices:4"] = "unregistered"; break;
+            case "exclude": values["Lakona:Endpoints:7:ExcludeRpcServices:4"] = "unregistered"; break;
+        }
+        var factories = 0;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.BuildAsync(FreePort(), services =>
+        {
+            if (scenario != "missing")
+                services.AddLakonaEndpointTransport("tcp", _ => throw new InvalidOperationException("unexpected acceptor"));
+            if (scenario != "serializer")
+                services.AddLakonaEndpointSerializer("custom", () =>
+                {
+                    factories++;
+                    return new EndpointSerializerLifetimeTests.SyncSerializer();
+                });
+        }, values));
+        Assert.Contains(code, error.Message);
+        if (scenario == "duplicate") Assert.Contains("Lakona:Endpoints:8:Transport", error.Message);
+        if (scenario == "service") Assert.Contains("Lakona:Endpoints:7:RpcServices:4", error.Message);
+        if (scenario == "exclude") Assert.Contains("Lakona:Endpoints:7:ExcludeRpcServices:4", error.Message);
+        if (pure) Assert.Equal(0, fixture.Probe.Registrations);
+        Assert.Equal(0, factories);
+        Assert.Null(fixture.Probe.Resource);
+        Assert.Equal(0, fixture.Probe.Starts);
+    }
+
     [Fact]
     public async Task Invalid_actor_contract_fails_build_before_component_registration_or_root_factories()
     {
@@ -496,7 +547,8 @@ public sealed partial class BootstrapperLifecycleTests
                     "using StartArgs = Lakona.Game.Testing.Fixtures.App.BootstrapStartArgs;")));
         }
 
-        public Task<IHost> BuildAsync(int httpPort, Action<IServiceCollection>? configure = null) =>
+        public Task<IHost> BuildAsync(int httpPort, Action<IServiceCollection>? configure = null,
+            IReadOnlyDictionary<string, string?>? overrides = null) =>
             LakonaGameServer.BuildAsync([], builder =>
             {
                 builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -509,6 +561,8 @@ public sealed partial class BootstrapperLifecycleTests
                     ["Lakona:Management:Http:Port"] = httpPort.ToString(),
                     ["Lakona:Hotfix:DebugWatcher"] = "On"
                 }));
+                if (overrides is not null)
+                    builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(overrides));
                 builder.AddServices(services =>
                 {
                     services.AddSingleton(Probe);

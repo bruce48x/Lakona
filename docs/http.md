@@ -51,9 +51,10 @@ to return their structured 400 diagnostics.
 The bootstrap order remains:
 
 ```text
-configure the stable root graph
+validate runtime settings and configure the stable root graph
   -> run role-filtered ComponentConfigureServices before root Build
-  -> build the root provider and initialize stable resource factories
+  -> build the root provider and validate endpoint registrations
+  -> initialize serializers and stable resource factories
   -> load and validate the initial Hotfix generation, then start components
   -> start RPC listeners, join Membership, recover Directory and start Startup Actors
   -> complete HTTP listener startup

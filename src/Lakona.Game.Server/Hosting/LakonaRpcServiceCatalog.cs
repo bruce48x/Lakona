@@ -56,23 +56,28 @@ public sealed class LakonaRpcServiceCatalog
         return new LakonaRpcServiceCatalog(byName);
     }
 
-    internal IReadOnlyList<(string Name, Type BinderType)> ResolveServices(LakonaGameEndpointOptions endpoint)
+    internal IReadOnlyList<(string Name, Type BinderType)> ResolveServices(LakonaGameEndpointOptions endpoint, string? path = null)
     {
-        IEnumerable<string> names = endpoint.RpcServices;
+        string Field(IReadOnlyList<string> values, string name, int index) =>
+            path is null ? name : values.PathAt(index, $"{path}:{name}");
+
+        IReadOnlyList<string> names = endpoint.RpcServices;
         if (endpoint.RpcServices is ["*"])
-            names = _byName.Keys.Order(StringComparer.Ordinal);
+            names = _byName.Keys.Order(StringComparer.Ordinal).ToArray();
         else if (endpoint.RpcServices.Contains("*"))
-            throw new InvalidOperationException($"RpcServices on endpoint '{endpoint.Transport}' must use '*' alone or list explicit service names.");
+            throw new InvalidOperationException($"{(path is null ? "" : path + ":")}RpcServices on endpoint '{endpoint.Transport}' must use '*' alone or list explicit service names.");
 
         var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var name in endpoint.ExcludeRpcServices)
-            ResolveBinder(name, excluded, nameof(endpoint.ExcludeRpcServices), endpoint.Transport);
+        for (var index = 0; index < endpoint.ExcludeRpcServices.Count; index++)
+            ResolveBinder(endpoint.ExcludeRpcServices[index], excluded,
+                Field(endpoint.ExcludeRpcServices, nameof(endpoint.ExcludeRpcServices), index), endpoint.Transport);
 
         var selected = new List<(string Name, Type BinderType)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var name in names)
+        for (var index = 0; index < names.Count; index++)
         {
-            var binder = ResolveBinder(name, seen, nameof(endpoint.RpcServices), endpoint.Transport);
+            var name = names[index];
+            var binder = ResolveBinder(name, seen, Field(names, nameof(endpoint.RpcServices), index), endpoint.Transport);
             if (!excluded.Contains(name))
                 selected.Add((name, binder));
         }

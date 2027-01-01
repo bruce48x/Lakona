@@ -30,6 +30,20 @@ with `LAKONA10071` until it is restored or another generation is published.
 This check alone does not fence distributed writes or verify restart and
 rollback packages. Removing an obsolete generation has no effect on readiness.
 
+Configuration checks run before component registration or resource factories.
+The cluster listener accepts a TCP URI with an explicit port and no path,
+credentials, query or fragment. Client TCP and KCP endpoints reject a nonempty
+`Path` with `LAKONA10025`. Duplicate transports report `LAKONA10024` before
+the host projects the endpoints into the cluster options.
+
+Once the root registrations are complete, startup checks endpoint bindings
+before creating serializers or initializing component resources. A missing
+transport reports `LAKONA10020`. The host resolves the same wildcard and
+exclusion rules as the RPC listener against the application binder catalog.
+Invalid selections report `LAKONA10030` with their endpoint path. This step
+constructs no binders and is not repeated on each readiness probe. A standalone
+validator without host registrations checks known names and endpoint shape.
+
 In a host, startup and readiness validate each endpoint's serializer profile
 against the application's `RegisterEndpointSerializer` registrations. An
 unregistered profile produces `LAKONA10028` at `Lakona:Endpoints:<index>:Serializer`.

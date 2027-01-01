@@ -18,8 +18,7 @@ internal static class EndpointRule
         "memorypack"
     };
 
-    internal static IEnumerable<LakonaGameDiagnostic> Validate(
-        LakonaGameRuntimeOptions runtime, LakonaEndpointRuntimeRegistry? endpointRegistry)
+    internal static IEnumerable<LakonaGameDiagnostic> Validate(LakonaGameRuntimeOptions runtime)
     {
         var transports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var bindAddresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -47,10 +46,11 @@ internal static class EndpointRule
                     yield return Error("LAKONA10023", "WebSocket endpoint requires Path.", $"{path}:Path", "Set Path to a path such as /ws.");
                 }
 
-                if (string.Equals(transport, "kcp", StringComparison.OrdinalIgnoreCase)
+                if ((string.Equals(transport, "kcp", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(transport, "tcp", StringComparison.OrdinalIgnoreCase))
                     && !string.IsNullOrWhiteSpace(endpoint.Path))
                 {
-                    yield return Error("LAKONA10025", "KCP endpoint must not set Path.", $"{path}:Path", "Remove Path from the KCP endpoint.");
+                    yield return Error("LAKONA10025", $"{transport.ToUpperInvariant()} endpoint must not set Path.", $"{path}:Path", "Remove the endpoint Path.");
                 }
 
                 if (!transports.Add(transport))
@@ -63,14 +63,6 @@ internal static class EndpointRule
             if (string.IsNullOrWhiteSpace(serializer))
             {
                 yield return Error("LAKONA10028", "Endpoint serializer is required.", $"{path}:Serializer");
-            }
-            else if (!(endpointRegistry?.HasEndpointSerializer(serializer) ?? KnownSerializers.Contains(serializer)))
-            {
-                yield return Error(
-                    "LAKONA10028",
-                    $"Endpoint serializer '{serializer}' is unknown.",
-                    $"{path}:Serializer",
-                    endpointRegistry is null ? "Use json or memorypack." : "Register this serializer profile in Server.App.");
             }
 
             if (string.IsNullOrWhiteSpace(endpoint.Host))
@@ -127,6 +119,33 @@ internal static class EndpointRule
                         endpoint.RpcServices.PathAt(serviceIndex, $"{path}:RpcServices"));
                 }
             }
+        }
+    }
+
+    internal static IEnumerable<LakonaGameDiagnostic> ValidateRegistrations(
+        LakonaGameRuntimeOptions runtime, LakonaEndpointRegistrations? registrations, LakonaRpcServiceCatalog? catalog)
+    {
+        for (var index = 0; index < runtime.Endpoints.Count; index++)
+        {
+            var endpoint = runtime.Endpoints[index];
+            var path = runtime.Endpoints.PathAt(index, "Lakona:Endpoints");
+            if (registrations is not null && KnownTransports.Contains(endpoint.Transport)
+                && !registrations.Transports.ContainsKey(endpoint.Transport))
+                yield return Error("LAKONA10020", $"Endpoint transport '{endpoint.Transport}' is not registered.",
+                    $"{path}:Transport", "Register the transport in Server.App.");
+
+            var serializer = endpoint.Serializer;
+            if (!string.IsNullOrWhiteSpace(serializer)
+                && !(registrations?.Serializers.ContainsKey(serializer.Trim()) ?? KnownSerializers.Contains(serializer)))
+                yield return Error("LAKONA10028", $"Endpoint serializer '{serializer}' is unknown.",
+                    $"{path}:Serializer", registrations is null ? "Use json or memorypack." : "Register this serializer profile in Server.App.");
+
+            // The host supplies the catalog once at startup. Readiness does not repeat service selection.
+            if (catalog is null) continue;
+            LakonaGameDiagnostic? selection = null;
+            try { catalog.ResolveServices(endpoint, path); }
+            catch (InvalidOperationException error) { selection = Error("LAKONA10030", error.Message, null); }
+            if (selection is not null) yield return selection;
         }
     }
 

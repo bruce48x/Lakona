@@ -72,6 +72,7 @@ public static class LakonaEndpointRuntimeServiceCollectionExtensions
     internal static void AddLakonaEndpointRuntimeRegistry(this IServiceCollection services)
     {
         services.TryAddSingleton(static _ => new LakonaEndpointSerializerOwner());
+        services.TryAddSingleton<LakonaEndpointRegistrations>();
         services.TryAddSingleton<LakonaEndpointRuntimeRegistry>();
     }
 }
