@@ -52,6 +52,7 @@ try {
     Invoke-WebCheck $tool @('new', '--name', 'WebCheck', '--output', $work, '--client-engine', 'web') 240
     Invoke-WebCheck $node @("$root/tests/Web/lifecycle.mjs", $client) 60
     Invoke-WebCheck $node @("$root/tests/Web/page.mjs") 30
+    Invoke-WebCheck $node @("$root/tests/Web/unity-bridge.mjs") 30
     # A separate output layout starts the generated host without the fixed-port development preview.
     Invoke-WebCheck dotnet @('build', "$project/Server/Hotfix/Server.Hotfix.csproj", '-c', 'Release',
         '--artifacts-path', "$work/out", '--nologo', '-v', 'q') 180

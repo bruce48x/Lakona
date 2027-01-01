@@ -230,6 +230,11 @@ queued and partial frame bytes are bounded by
 most 4096 complete frames. Overflow, malformed input or a rejected send
 terminates the connection. Disposal releases queued frames, detaches the
 socket and wakes pending operations without waiting for a close callback.
+When an adapter rejects or ignores close during the opening handshake,
+the bridge retries once on a late open. This cleanup acts only on the
+original socket, even if another connection has reused its managed ID.
+The adapter must support closing an open socket. Releasing a managed
+handle cannot guarantee that a broken host has freed its native resources.
 
 #### .NET sockets
 

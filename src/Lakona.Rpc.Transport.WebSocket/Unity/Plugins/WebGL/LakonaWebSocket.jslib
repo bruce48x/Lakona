@@ -71,11 +71,20 @@ var LakonaWebSocketLibrary = {
         if (!instance || !instance.ws) return;
         var ws = instance.ws;
         ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+        if (ws.readyState === 0) {
+            // Some adapters reject or ignore close while connecting. This
+            // handler owns only the original socket, never a reused managed id.
+            ws.onopen = function() {
+                ws.onopen = null;
+                try { ws.close(1000, 'bye'); } catch (error) {}
+            };
+        }
         try {
             if (ws.readyState < 2) ws.close(1000, 'bye');
         } catch (error) {
             // Some hosts reject close during the opening handshake.
         }
+        if (ws.readyState >= 2) ws.onopen = null;
     }
 };
 autoAddDeps(LakonaWebSocketLibrary, '$lakonaWebSocketManager');

@@ -354,6 +354,8 @@ To repeat just one check against an existing starter, run it directly.
   cancellation, deadlines, cursor storage, recovery and diagnostics.
 - `node tests/Web/page.mjs` exercises page transitions in the two templates
   with controlled login and input completions.
+- `node tests/Web/unity-bridge.mjs` runs the Unity WebGL bridge against
+  hosts that accept, reject or ignore close during the opening handshake.
 - `node tests/Web/arena.mjs <path-to-Client> [port]` requires the running Web starter
   and checks declarations, two real sockets, movement seen by a peer and
   recovery on a replacement connection.
