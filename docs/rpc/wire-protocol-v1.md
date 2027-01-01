@@ -37,6 +37,25 @@ versions of this document in one deployment.
 For buffer and serializer ownership during encoding and decoding, see
 [frame ownership](architecture.md#frame-ownership).
 
+## Typed payloads
+
+A typed request requires a root value. Put optional data in fields of that
+value. Existing low-level C# calls with a null argument still send no data.
+The built-in profiles return `BadRequest` for missing or null root requests
+before service activation. A nullable result or notification uses the
+serializer's own null representation, including JSON `null` or MemoryPack's
+null marker. A void notification carries no data. Raw payloads remain opaque.
+
+Earlier direct notification senders could omit a null payload. Update senders
+before relying on nullable notifications. Custom serializers must support the
+declared values. Do not interpret arbitrary empty payloads as null.
+
+The MemoryPack profile requires one fully consumed value in both read APIs.
+Remove any external padding before upgrading. Unknown fields consumed by
+the version-tolerant object format remain supported. A malformed response
+fails client decoding after execution and is not a reason to retry an operation.
+Full consumption cannot detect all type mismatches, including equal-width ones.
+
 ## Resource Limits
 
 The maximum complete decoded RPC envelope length is

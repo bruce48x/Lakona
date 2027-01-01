@@ -27,12 +27,16 @@ namespace Lakona.Rpc.Serializer.MemoryPack
 
         public T Deserialize<T>(ReadOnlySpan<byte> data)
         {
-            return MemoryPackSerializer.Deserialize<T>(data, _options)!;
+            T? value = default;
+            var consumed = MemoryPackSerializer.Deserialize(data, ref value, _options);
+            if (consumed != data.Length)
+                throw new MemoryPackSerializationException("The RPC payload contains trailing bytes after the MemoryPack value.");
+            return value!;
         }
 
         public T Deserialize<T>(ReadOnlyMemory<byte> data)
         {
-            return MemoryPackSerializer.Deserialize<T>(data.Span, _options)!;
+            return Deserialize<T>(data.Span);
         }
     }
 }

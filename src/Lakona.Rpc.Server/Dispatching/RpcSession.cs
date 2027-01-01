@@ -242,7 +242,7 @@ namespace Lakona.Rpc.Server
                 serviceId,
                 methodId,
                 metadata);
-            if (arg is not null)
+            if (typeof(TArg) != typeof(RpcVoid))
             {
                 _serializer.Serialize(writer, arg);
             }
