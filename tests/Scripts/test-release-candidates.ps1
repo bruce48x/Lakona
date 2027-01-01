@@ -45,11 +45,15 @@ try {
     $env:RestorePackagesPath = ''
     $env:RestoreAdditionalProjectSources = $null
     $empty = [Environment]::GetEnvironmentVariable('RestorePackagesPath')
-    $saved = Enter-LakonaCandidateCache (Join-Path $root 'empty')
+    $previousCache = [Environment]::GetEnvironmentVariable('NUGET_PACKAGES')
+    $candidateCache = Join-Path $root 'empty'
+    $saved = Enter-LakonaCandidateCache $candidateCache
     try {
+        if ($env:NUGET_PACKAGES -cne $candidateCache) { throw 'Candidate cache was not selected.' }
         if ((Test-Path Env:RestoreSources) -or (Test-Path Env:RestorePackagesPath)) { throw 'Inherited source override.' }
     } finally { Exit-LakonaCandidateCache $saved }
-    if ($env:RestoreSources -cne 'default' -or (Test-Path Env:RestoreAdditionalProjectSources) -or
+    if ([Environment]::GetEnvironmentVariable('NUGET_PACKAGES') -cne $previousCache -or
+        $env:RestoreSources -cne 'default' -or (Test-Path Env:RestoreAdditionalProjectSources) -or
         [Environment]::GetEnvironmentVariable('RestorePackagesPath') -cne $empty) {
         throw 'The previous restore environment was changed.'
     }

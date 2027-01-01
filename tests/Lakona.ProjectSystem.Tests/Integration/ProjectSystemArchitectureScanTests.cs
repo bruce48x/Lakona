@@ -834,6 +834,28 @@ public sealed class ProjectSystemArchitectureScanTests
     }
 
     [Fact]
+    public void GodotDailyScript_ValidatesBothRestoresWithinTheCandidateCacheScope()
+    {
+        var script = File.ReadAllText(Path.Combine(FindRepositoryRoot(),
+            "scripts", "game", "ci", "verify-lakona-tool-godot.ps1"));
+        var enter = script.IndexOf("$savedCache = Enter-LakonaCandidateCache $packageCache", StringComparison.Ordinal);
+        var install = script.IndexOf("Install-LakonaCandidateTool", StringComparison.Ordinal);
+        var server = script.IndexOf(
+            "Assert-LakonaCandidateRestore $manifest (Join-Path $projectDir 'Server') $packageCache 'Lakona.Game.Server'",
+            StringComparison.Ordinal);
+        var client = script.IndexOf(
+            "Assert-LakonaCandidateRestore $manifest $clientDir $packageCache 'Lakona.Game.Client'",
+            StringComparison.Ordinal);
+        var cleanup = script.LastIndexOf("finally {", StringComparison.Ordinal);
+        var exit = script.IndexOf("Exit-LakonaCandidateCache $savedCache", StringComparison.Ordinal);
+
+        Assert.True(enter >= 0 && enter < install, "Install the tool inside a fresh candidate cache.");
+        Assert.True(install < server && server < cleanup, "Validate the generated server against the candidate feed.");
+        Assert.True(install < client && client < cleanup, "Validate the generated client against the candidate feed.");
+        Assert.True(cleanup < exit, "Restore the inherited NuGet environment during cleanup.");
+    }
+
+    [Fact]
     public void GodotDailyScript_VerifiesAReadyThreeNodeClusterBeforeStartingClient()
     {
         var repositoryRoot = FindRepositoryRoot();
@@ -849,7 +871,6 @@ public sealed class ProjectSystemArchitectureScanTests
         Assert.Contains("Wait-ThreeNodeCluster", script, StringComparison.Ordinal);
         Assert.Contains("$_.state -eq \"active\"", script, StringComparison.Ordinal);
         Assert.Contains("$membershipViews.Count -eq 1", script, StringComparison.Ordinal);
-        Assert.Contains("$env:NUGET_PACKAGES = $packageCache", script, StringComparison.Ordinal);
         Assert.Contains(
             "Lakona.Game.Server.Hosting.MembershipTableHostedService\" = \"Debug\"",
             script,
