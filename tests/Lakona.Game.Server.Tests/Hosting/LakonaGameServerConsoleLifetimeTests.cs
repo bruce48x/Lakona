@@ -1,6 +1,3 @@
-using System.Reflection;
-using Lakona.Game.Server.Hosting;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -8,23 +5,24 @@ using Xunit;
 
 namespace Lakona.Game.Server.Tests.Hosting;
 
-public sealed class LakonaGameServerConsoleLifetimeTests
+public sealed partial class BootstrapperLifecycleTests
 {
-    [Fact]
-    public void CreateApplicationBuilder_SuppressesConsoleLifetimeStatusMessages()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Public_host_resolves_final_console_lifetime_options(bool overrideDefault)
     {
-        var createBuilder = typeof(LakonaGameServerBootstrapper).GetMethod(
-            "CreateApplicationBuilder",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.NotNull(createBuilder);
-
-        var builder = Assert.IsType<WebApplicationBuilder>(
-            createBuilder.Invoke(null, [Array.Empty<string>()]));
-        using var provider = builder.Services.BuildServiceProvider();
-        var options = provider
-            .GetRequiredService<IOptions<ConsoleLifetimeOptions>>()
-            .Value;
-
-        Assert.True(options.SuppressStatusMessages);
+        await using var fixture = new Fixture();
+        var host = await fixture.BuildAsync(FreePort(), services =>
+        {
+            if (overrideDefault)
+                services.PostConfigure<ConsoleLifetimeOptions>(options => options.SuppressStatusMessages = false);
+        });
+        try
+        {
+            var options = host.Services.GetRequiredService<IOptions<ConsoleLifetimeOptions>>().Value;
+            Assert.Equal(!overrideDefault, options.SuppressStatusMessages);
+        }
+        finally { await StopAndDisposeAsync(host); }
     }
 }
