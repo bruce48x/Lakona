@@ -198,6 +198,36 @@ public sealed class ClientNotificationDirectRoutingTests
     }
 
     [Fact]
+    public async Task Generated_payloads_borrowed_until_encoding_require_an_independent_snapshot_for_reuse()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var gateway = Gateway();
+        var session = Session(gateway, "player-1");
+        var remote = new OrderedRemoteDispatcher();
+        await using var router = Router(gateway, remote, capacityPerSession: 4, totalCapacity: 8);
+        Assert.Equal(ClientNotificationStatus.Accepted,
+            router.EnqueueGenerated<ITestCallback, string>(session, 1, 1, "Notify", "first"));
+        try
+        {
+            await remote.FirstStarted.Task.WaitAsync(token);
+            byte[] source = [1, 2, 3];
+            Assert.Equal(ClientNotificationStatus.Accepted,
+                router.EnqueueGenerated<ITestCallback, byte[]>(session, 1, 1, "Notify", source));
+            Assert.Equal(ClientNotificationStatus.Accepted,
+                router.EnqueueGenerated<ITestCallback, byte[]>(session, 1, 1, "Notify", source.ToArray()));
+            // Deliberately violate the contract for the borrowed array only.
+            source[0] = 9;
+        }
+        finally
+        {
+            remote.ReleaseFirst.TrySetResult();
+        }
+
+        await router.WaitForIdleAsync(session, token);
+        Assert.Equal(["first", Convert.ToBase64String([9, 2, 3]), Convert.ToBase64String([1, 2, 3])], remote.Delivered);
+    }
+
+    [Fact]
     public async Task Per_session_and_process_bounds_reject_without_blocking_other_sessions()
     {
         using var metrics = new MetricReasonCollector(

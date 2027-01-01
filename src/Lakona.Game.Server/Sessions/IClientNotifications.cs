@@ -43,7 +43,9 @@ public readonly struct ClientNotificationTarget<TCallback>
     /// <param name="serviceId">The stable RPC service id.</param>
     /// <param name="methodId">The stable notification method id.</param>
     /// <param name="methodName">The notification method name used by legacy local callbacks.</param>
-    /// <param name="payload">The notification DTO.</param>
+    /// <param name="payload">A notification DTO that remains read-only after acceptance,
+    /// including nested objects, collections and buffers. Supply an independent snapshot
+    /// before reusing or returning mutable storage to a pool.</param>
     /// <returns>The framework admission status. Actual delivery runs asynchronously after acceptance.</returns>
     /// <remarks>
     /// The callback contract type must match a callback bound through

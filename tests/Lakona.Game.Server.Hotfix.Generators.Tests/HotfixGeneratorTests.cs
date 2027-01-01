@@ -1846,6 +1846,7 @@ public sealed class HotfixGeneratorTests
 
         Assert.Empty(result.ErrorDiagnostics);
         Assert.Contains("public static global::Lakona.Game.Server.Sessions.ClientNotificationStatus OnMessage", result.GeneratedSource);
+        Assert.Contains("Keep the payload and nested buffers read-only after acceptance", result.GeneratedSource);
         Assert.Contains("return target.EnqueueGenerated(1, 8, \"OnMessage\", message);", result.GeneratedSource);
         Assert.DoesNotContain("OnMessage(this global::Lakona.Game.Server.Sessions.ClientNotificationTarget<global::Shared.Contracts.Chat.IChatCallback> target, global::Shared.Contracts.Chat.ChatMessage message, global::System.Threading.CancellationToken", result.GeneratedSource, StringComparison.Ordinal);
     }

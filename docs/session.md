@@ -1225,6 +1225,15 @@ backpressure, or one network round trip per notification. Synchronous here
 means only local bounded-queue admission; actual callback delivery remains
 asynchronous framework work.
 
+Keep accepted payloads read-only. Admission may retain the original object,
+including arrays, nested collections and pooled memory. The generated call
+does not promise a snapshot at admission. The encoder reads the payload later
+and replay uses the resulting bytes. There is no general signal that a caller
+can now reuse borrowed storage. For example, copy a pooled segment with
+`payload = buffer.AsSpan(0, length).ToArray()` before enqueueing it. Copy nested
+mutable data too. A single immutable snapshot can be shared across recipients.
+On rejected admission the producer retains ownership.
+
 `Accepted` therefore remains a local admission result. Delivery, owner lookup,
 replay record creation, callback availability, and transport failure may all
 occur after it returns. Request-associated delivery is checked by the response

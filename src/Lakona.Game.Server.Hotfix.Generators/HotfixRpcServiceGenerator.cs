@@ -110,6 +110,8 @@ namespace Lakona.Game.Server.Hotfix.Generators
                     var payloadName = Identifier(payload.Name);
                     var target = payload.Name == "target" ? "notificationTarget" : "target";
                     builder.AppendLine();
+                    builder.AppendLine("    /// <summary>Enqueues a notification. Acceptance precedes asynchronous encoding and delivery.</summary>");
+                    builder.AppendLine("    /// <remarks>Keep the payload and nested buffers read-only after acceptance. Copy mutable or pooled data before publishing if it will be reused.</remarks>");
                     builder.Append("    public static global::Lakona.Game.Server.Sessions.ClientNotificationStatus ")
                         .Append(Identifier(method.Name))
                         .Append("(this global::Lakona.Game.Server.Sessions.ClientNotificationTarget<")
