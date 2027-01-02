@@ -14,6 +14,112 @@ public sealed class LakonaGameClientRecoveryDeadlineTests
     private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RecoveryWindow = TimeSpan.FromSeconds(30);
 
+    [Fact]
+    public async Task Late_registration_preserves_the_last_millisecond_of_the_original_window()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var registration = GameClientTestTransport.Signal();
+        var scheduler = new ControlledRecoveryScheduler { DeadlineRegistrationRelease = registration };
+        var first = new GameClientTestTransport { ResumeWindow = RecoveryWindow };
+        var second = new GameClientTestTransport { ConnectRelease = GameClientTestTransport.Signal() };
+        var peers = new Queue<GameClientTestTransport>([first, second]);
+        await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(
+            () => peers.Dequeue(), new IntegerSerializer()) { RecoveryScheduler = scheduler });
+        var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Disconnected += reason => stopped.TrySetResult(reason);
+        await ConnectSessionAsync(client, first, ct);
+        first.Disconnect();
+        var due = await scheduler.DeadlineRequested.Task.WaitAsync(WaitLimit, ct);
+        await scheduler.Waiting.Task.WaitAsync(WaitLimit, ct);
+        scheduler.Step();
+        await second.ConnectEntered.Task.WaitAsync(WaitLimit, ct);
+
+        var last = TimeSpan.FromMilliseconds(1);
+        scheduler.Now = due - last;
+        registration.TrySetResult();
+        await WaitForDelayAsync(scheduler.DeadlineEntries, last, ct);
+        Assert.False(stopped.Task.IsCompleted);
+        scheduler.Now = due;
+        Assert.IsType<TimeoutException>(await stopped.Task.WaitAsync(WaitLimit, ct));
+        Assert.Equal(1, scheduler.DelayCount);
+        Assert.Equal(ClientSessionPhase.StateLost, client.Snapshot.Phase);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Expiry_before_the_watcher_resumes_cannot_publish_a_late_success_or_override_disposal(bool dispose)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var scheduler = new ControlledRecoveryScheduler();
+        var first = new GameClientTestTransport { ResumeWindow = RecoveryWindow };
+        var second = new GameClientTestTransport { HeartbeatRelease = GameClientTestTransport.Signal() };
+        var peers = new Queue<GameClientTestTransport>([first, second]);
+        await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(
+            () => peers.Dequeue(), new IntegerSerializer()) { RecoveryScheduler = scheduler });
+        var ended = Channel.CreateUnbounded<Exception?>();
+        client.Disconnected += reason => ended.Writer.TryWrite(reason);
+        await ConnectSessionAsync(client, first, ct);
+        first.Disconnect();
+        await WaitForDelayAsync(scheduler.DeadlineEntries, RecoveryWindow, ct);
+        await scheduler.Waiting.Task.WaitAsync(WaitLimit, ct);
+        scheduler.Step();
+        await second.HeartbeatEntered.Task.WaitAsync(WaitLimit, ct);
+        scheduler.ElapseWithoutWaking(RecoveryWindow);
+        if (dispose)
+            await client.DisposeAsync().AsTask().WaitAsync(WaitLimit, ct);
+        second.HeartbeatRelease.TrySetResult();
+        if (!dispose)
+        {
+            Assert.IsType<TimeoutException>(await ended.Reader.ReadAsync(ct).AsTask().WaitAsync(WaitLimit, ct));
+            Assert.Equal(ClientSessionPhase.StateLost, client.Snapshot.Phase);
+            Assert.Throws<InvalidOperationException>(client.EnsureApiReady);
+        }
+        await client.DisposeAsync().AsTask().WaitAsync(WaitLimit, ct);
+        Assert.False(ended.Reader.TryRead(out _));
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, second.DisposeCount);
+    }
+
+    [Fact]
+    public async Task Relative_only_scheduler_keeps_zero_retry_and_independent_deadline()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var scheduler = new RelativeScheduler();
+        var first = new GameClientTestTransport { ResumeWindow = RecoveryWindow };
+        var second = new GameClientTestTransport { ConnectRelease = GameClientTestTransport.Signal() };
+        var peers = new Queue<GameClientTestTransport>([first, second]);
+        await using var client = new LakonaGameClientLifecycle(new LakonaGameClientOptions(
+            () => peers.Dequeue(), new IntegerSerializer()) { RecoveryScheduler = scheduler });
+        var stopped = GameClientTestTransport.Signal();
+        client.Disconnected += _ => stopped.TrySetResult();
+        await ConnectSessionAsync(client, first, ct);
+        first.Disconnect();
+        var a = await scheduler.Requests.Reader.ReadAsync(ct).AsTask().WaitAsync(WaitLimit, ct);
+        var b = await scheduler.Requests.Reader.ReadAsync(ct).AsTask().WaitAsync(WaitLimit, ct);
+        Assert.Contains(TimeSpan.Zero, new[] { a, b });
+        Assert.Contains(RecoveryWindow, new[] { a, b });
+        await second.ConnectEntered.Task.WaitAsync(WaitLimit, ct);
+        scheduler.Clock.Advance(RecoveryWindow);
+        await stopped.Task.WaitAsync(WaitLimit, ct);
+        Assert.Equal(ClientSessionPhase.StateLost, client.Snapshot.Phase);
+    }
+
+    private sealed class RelativeScheduler : IGameSessionRecoveryScheduler
+    {
+        public VirtualRecoveryScheduler Clock { get; } = new();
+        public Channel<TimeSpan> Requests { get; } = Channel.CreateUnbounded<TimeSpan>();
+        public DateTimeOffset GetUtcNow() => Clock.GetUtcNow();
+        public TimeSpan GetDelay(int attempt) => TimeSpan.Zero;
+
+        public ValueTask DelayAsync(TimeSpan delay, CancellationToken cancellationToken = default)
+        {
+            var wait = Clock.DelayAsync(delay, cancellationToken);
+            Requests.Writer.TryWrite(delay);
+            return wait;
+        }
+    }
+
     [Theory]
     [InlineData("connect")]
     [InlineData("handshake")]
@@ -79,8 +185,8 @@ public sealed class LakonaGameClientRecoveryDeadlineTests
         await ConnectSessionAsync(client, first, ct);
         first.Disconnect();
         // Both the clipped backoff and deadline are due at the original window end.
-        await WaitForDelayAsync(scheduler.Delays, RecoveryWindow, ct);
-        await WaitForDelayAsync(scheduler.Delays, RecoveryWindow, ct);
+        await WaitForDelayAsync(scheduler.Deadlines, RecoveryWindow, ct);
+        await WaitForDelayAsync(scheduler.Retries, RecoveryWindow, ct);
 
         scheduler.Advance(RecoveryWindow);
 
@@ -108,7 +214,7 @@ public sealed class LakonaGameClientRecoveryDeadlineTests
         await WaitForRecoveryDelaysAsync(scheduler, ct);
         scheduler.Advance(scheduler.RetryDelay);
         await failed.Disposed.Task.WaitAsync(WaitLimit, ct);
-        await WaitForDelayAsync(scheduler.Delays, scheduler.RetryDelay, ct);
+        await WaitForDelayAsync(scheduler.Retries, scheduler.RetryDelay, ct);
         scheduler.Advance(RecoveryWindow - scheduler.RetryDelay - TimeSpan.FromSeconds(1));
         await pending.HandshakeEntered.Task.WaitAsync(WaitLimit, ct);
         Assert.False(terminal.Task.IsCompleted);
@@ -151,7 +257,7 @@ public sealed class LakonaGameClientRecoveryDeadlineTests
             await ConnectSessionAsync(client, first, ct);
             first.HeartbeatReplyStatus = (GameHeartbeatStatus)999;
             await first.Disposed.Task.WaitAsync(WaitLimit, ct);
-            await WaitForDelayAsync(scheduler.Delays, RecoveryWindow, ct);
+            await WaitForDelayAsync(scheduler.Deadlines, RecoveryWindow, ct);
 
             scheduler.Advance(RecoveryWindow);
 
@@ -262,7 +368,7 @@ public sealed class LakonaGameClientRecoveryDeadlineTests
             Assert.False(terminal.Task.IsCompleted);
 
             second.Disconnect();
-            await WaitForDelayAsync(scheduler.Delays, RecoveryWindow, ct);
+            await WaitForDelayAsync(scheduler.Deadlines, RecoveryWindow, ct);
             scheduler.Advance(RecoveryWindow);
 
             await terminal.Task.WaitAsync(WaitLimit, ct);
@@ -362,20 +468,15 @@ public sealed class LakonaGameClientRecoveryDeadlineTests
     private static async Task WaitForRecoveryDelaysAsync(
         VirtualRecoveryScheduler scheduler, CancellationToken cancellationToken)
     {
-        var first = await scheduler.Delays.Reader.ReadAsync(cancellationToken).AsTask().WaitAsync(WaitLimit, cancellationToken);
-        var second = await scheduler.Delays.Reader.ReadAsync(cancellationToken).AsTask().WaitAsync(WaitLimit, cancellationToken);
-        Assert.Contains(RecoveryWindow, new[] { first, second });
-        Assert.Contains(scheduler.RetryDelay, new[] { first, second });
+        await WaitForDelayAsync(scheduler.Deadlines, RecoveryWindow, cancellationToken);
+        await WaitForDelayAsync(scheduler.Retries, scheduler.RetryDelay, cancellationToken);
     }
 
     private static async Task WaitForDelayAsync(
         Channel<TimeSpan> delays, TimeSpan expected, CancellationToken cancellationToken)
     {
-        TimeSpan actual;
-        do
-        {
-            actual = await delays.Reader.ReadAsync(cancellationToken).AsTask().WaitAsync(WaitLimit, cancellationToken);
-        } while (actual != expected);
+        var actual = await delays.Reader.ReadAsync(cancellationToken).AsTask().WaitAsync(WaitLimit, cancellationToken);
+        Assert.Equal(expected, actual);
     }
 
     private sealed class DelayedRecoveryCursorStore : IReliablePushCursorStore

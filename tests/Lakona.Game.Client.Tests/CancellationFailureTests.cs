@@ -9,11 +9,12 @@ public sealed class CancellationFailureTests
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(5);
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
     public async Task Disposal_joins_a_cancelled_attempt_before_reporting_callback_errors(
-        bool recovering, bool expire)
+        bool recovering, bool expire, bool registerAfterExpiry)
     {
         var ct = TestContext.Current.CancellationToken;
         var source = new GameClientTestTransport();
@@ -22,7 +23,8 @@ public sealed class CancellationFailureTests
             ConnectRelease = GameClientTestTransport.Signal(),
             IgnoreConnectCancellation = true, ConnectCancellationError = new IOException("callback")
         };
-        var scheduler = new ControlledRecoveryScheduler();
+        var registration = registerAfterExpiry ? GameClientTestTransport.Signal() : null;
+        var scheduler = new ControlledRecoveryScheduler { DeadlineRegistrationRelease = registration };
         var peers = new Queue<GameClientTestTransport>();
         if (recovering) peers.Enqueue(source);
         peers.Enqueue(candidate);
@@ -46,12 +48,18 @@ public sealed class CancellationFailureTests
                 await source.EstablishedAcknowledged.Task.WaitAsync(Guard, ct);
                 source.Disconnect();
                 await scheduler.Waiting.Task.WaitAsync(Guard, ct);
+                if (expire && !registerAfterExpiry)
+                    Assert.Equal(source.ResumeWindow, await scheduler.DeadlineEntries.Reader.ReadAsync(ct).AsTask().WaitAsync(Guard, ct));
                 scheduler.Step();
             }
             await candidate.ConnectEntered.Task.WaitAsync(Guard, ct);
             if (expire)
             {
-                scheduler.Now += source.ResumeWindow;
+                // Suspend between requesting the deadline and arming the clock.
+                var due = await scheduler.DeadlineRequested.Task.WaitAsync(Guard, ct);
+                Assert.Equal(scheduler.Now + source.ResumeWindow, due);
+                scheduler.Now = due;
+                registration?.TrySetResult();
                 Assert.IsType<TimeoutException>(await stopped.Task.WaitAsync(Guard, ct));
                 Assert.Equal(ClientSessionPhase.StateLost, client.Snapshot.Phase);
             }
@@ -61,7 +69,11 @@ public sealed class CancellationFailureTests
             Assert.False(first.IsCompleted);
             Assert.Equal(0, candidate.DisposeCount);
         }
-        finally { candidate.ConnectRelease.TrySetResult(); }
+        finally
+        {
+            registration?.TrySetResult();
+            candidate.ConnectRelease.TrySetResult();
+        }
         var failure = await Assert.ThrowsAsync<AggregateException>(() => first.WaitAsync(Guard, ct));
         Assert.Contains(candidate.ConnectCancellationError, failure.Flatten().InnerExceptions);
         Assert.Same(first, client.DisposeAsync().AsTask());

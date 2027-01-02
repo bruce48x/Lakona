@@ -756,7 +756,22 @@ selects the new window for the next disconnect.
 An injectable scheduler controls deadline waits and bounded exponential
 backoff with jitter. The default scheduler uses UTC on ordinary transports
 and derives time from monotonic elapsed time on a single-threaded player.
-Tests can advance the scheduler deterministically.
+The built-in scheduler implements `IGameSessionDeadlineScheduler`. Its
+`DelayUntilAsync` accepts an instant on the same timeline as `GetUtcNow()`
+and a `GameSessionRecoveryWaitKind` identifying a retry or the independent
+deadline. A retry may have exactly the same due time as the deadline.
+Scheduling either wait late must not start a fresh interval. The player
+loop uses its original clock origin and processes due work on a tick.
+The runtime rechecks eligibility before publishing a replacement even
+when a timer notification runs late.
+
+Existing `IGameSessionRecoveryScheduler` implementations continue to receive
+relative waits, including zero-duration retries. They cannot account for a
+pause before a duration is registered. Implement the optional interface for
+custom clocks that can advance concurrently. Compare the instant with the
+current time and register the wait atomically, complete already-due waits
+immediately, and honor cancellation. The clock only wakes the client.
+The client decides whether recovery, timeout or disposal won.
 
 ### Recovery Outcomes
 

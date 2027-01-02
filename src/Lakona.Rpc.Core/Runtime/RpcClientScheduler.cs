@@ -76,13 +76,47 @@ public sealed class RpcClientScheduler
             return delay > MaxSleep ? DelayLongAsync(delay, token) : Task.Delay(RoundUp(delay), token);
         if (token.IsCancellationRequested) return Task.FromCanceled(token);
         if (delay == TimeSpan.Zero) return Task.CompletedTask;
-        return DelayOnLoopAsync(delay, token);
+        return DelayOnLoopAsync(delay, token, absolute: false);
     }
 
-    private async Task DelayOnLoopAsync(TimeSpan delay, CancellationToken token)
+    /// <summary>Wait for an instant on this scheduler's UtcNow timeline.</summary>
+    public Task DelayUntilAsync(DateTimeOffset due, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return Task.FromCanceled(token);
+        if (!IsSingleThreaded) return DelayUntilUtcAsync(due, token);
+
+        // Tick and registration must use the same origin, even across a stalled frame.
+        var elapsedDue = due - _origin;
+        return elapsedDue <= _elapsed!() ? Task.CompletedTask : DelayOnLoopAsync(elapsedDue, token, absolute: true);
+    }
+
+    private static async Task DelayUntilUtcAsync(DateTimeOffset due, CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var start = DateTimeOffset.UtcNow;
+            var remaining = due - start;
+            if (remaining <= TimeSpan.Zero) return;
+            using var sleep = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var timer = Task.Delay(remaining > MaxSleep ? MaxSleep : RoundUp(remaining), sleep.Token);
+            // Discard a stale relative timer if arming it crossed the deadline
+            // or lost at least one whole timer quantum to a scheduling pause.
+            var armed = DateTimeOffset.UtcNow;
+            if (armed >= due || (armed - start).Ticks >= TimeSpan.TicksPerMillisecond)
+            {
+                sleep.Cancel();
+                continue;
+            }
+            await timer.ConfigureAwait(false);
+        }
+    }
+
+    private async Task DelayOnLoopAsync(TimeSpan time, CancellationToken token, bool absolute)
     {
         var completion = new TaskCompletionSource<bool>();
-        using var timer = Schedule(delay, () => completion.TrySetResult(true));
+        void Complete() => completion.TrySetResult(true);
+        using var timer = absolute ? ScheduleAt(time, Complete) : Schedule(time, Complete);
         using var registration = token.Register(() => completion.TrySetCanceled(token));
         await completion.Task;
     }
@@ -119,7 +153,12 @@ public sealed class RpcClientScheduler
     {
         if (delay == Timeout.InfiniteTimeSpan) return null;
         if (delay < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(delay));
-        var timer = new Deadline(_elapsed!() + delay, callback);
+        return ScheduleAt(_elapsed!() + delay, callback);
+    }
+
+    private IDisposable ScheduleAt(TimeSpan due, Action callback)
+    {
+        var timer = new Deadline(due, callback);
         var previous = _deadlines!.Last;
         while (previous != null && previous.Value.Due > timer.Due) previous = previous.Previous;
         timer.Node = previous == null ? _deadlines.AddFirst(timer) : _deadlines.AddAfter(previous, timer);

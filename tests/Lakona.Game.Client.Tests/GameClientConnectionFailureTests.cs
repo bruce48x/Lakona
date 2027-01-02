@@ -195,6 +195,7 @@ public sealed class GameClientConnectionFailureTests
         await scheduler.Waiting.Task.WaitAsync(Guard, ct);
         scheduler.Step();
         await second.HeartbeatEntered.Task.WaitAsync(Guard, ct);
+        await scheduler.DeadlineEntries.Reader.ReadAsync(ct).AsTask().WaitAsync(Guard, ct);
         scheduler.ElapseWithoutWaking(first.ResumeWindow);
         second.HeartbeatRelease.TrySetResult();
         Assert.IsType<TimeoutException>(await ended.Reader.ReadAsync(ct).AsTask().WaitAsync(Guard, ct));

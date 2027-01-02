@@ -530,11 +530,8 @@ namespace Lakona.Game.Client
             {
                 try
                 {
-                    var remaining = recovery.Deadline - scheduler.GetUtcNow();
-                    if (remaining <= TimeSpan.Zero) break;
-                    var delay = scheduler.GetDelay(attempt++);
-                    if (delay > remaining) delay = remaining;
-                    await scheduler.DelayAsync(delay, recovery.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
+                    await RecoveryWait.RetryAsync(scheduler, recovery.Deadline, attempt++, recovery.Token)
+                        .ConfigureAwait(_scheduler.IsSingleThreaded);
                     lock (_stateGate) ThrowIfRecoveryEnded(recovery, recovery.Token);
                     await ConnectGenerationAsync(recovery, recovery.Token).ConfigureAwait(_scheduler.IsSingleThreaded);
                     return;
@@ -573,11 +570,11 @@ namespace Lakona.Game.Client
         {
             try
             {
-                while (true)
+                while (!RecoveryTimeExpired(recovery))
                 {
-                    var remaining = recovery.Deadline - _options.RecoveryScheduler.GetUtcNow();
-                    if (remaining <= TimeSpan.Zero) break;
-                    await _options.RecoveryScheduler.DelayAsync(remaining, recovery.DeadlineToken).ConfigureAwait(_scheduler.IsSingleThreaded);
+                    recovery.DeadlineToken.ThrowIfCancellationRequested();
+                    await RecoveryWait.DeadlineAsync(_options.RecoveryScheduler, recovery.Deadline, recovery.DeadlineToken)
+                        .ConfigureAwait(_scheduler.IsSingleThreaded);
                 }
                 ExpireRecovery(recovery);
                 await DisposeRecoverySourceAsync(recovery.Source).ConfigureAwait(_scheduler.IsSingleThreaded);

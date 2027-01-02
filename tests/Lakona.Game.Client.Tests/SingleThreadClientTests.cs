@@ -8,6 +8,40 @@ namespace Lakona.Game.Client.Tests;
 public sealed class SingleThreadClientTests
 {
     [Fact]
+    public async Task Late_registration_uses_the_original_player_loop_instant()
+    {
+        using var loop = new PlayerLoop();
+        var options = new LakonaGameClientOptions(new GameClientTestTransport { Scheduler = loop.Scheduler }, new IntegerSerializer());
+        var scheduler = Assert.IsAssignableFrom<IGameSessionDeadlineScheduler>(options.RecoveryScheduler);
+        var ct = TestContext.Current.CancellationToken;
+        var due = scheduler.GetUtcNow() + TimeSpan.FromSeconds(5);
+        loop.Advance(4);
+        var pending = scheduler.DelayUntilAsync(due, GameSessionRecoveryWaitKind.Deadline, ct);
+        Assert.False(pending.IsCompleted);
+        loop.Advance(1);
+        Assert.True(pending.IsCompletedSuccessfully);
+        await pending;
+        var late = scheduler.DelayUntilAsync(due, GameSessionRecoveryWaitKind.Retry, ct);
+        Assert.True(late.IsCompletedSuccessfully);
+        await late;
+    }
+
+    [Fact]
+    public async Task Utc_deadlines_complete_when_past_and_cancel_even_beyond_the_native_timer_limit()
+    {
+        var scheduler = new GameSessionRecoveryScheduler();
+        var ct = TestContext.Current.CancellationToken;
+        var past = scheduler.DelayUntilAsync(DateTimeOffset.UnixEpoch, GameSessionRecoveryWaitKind.Deadline, ct);
+        Assert.True(past.IsCompletedSuccessfully);
+        await past;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var longWait = scheduler.DelayUntilAsync(DateTimeOffset.MaxValue, GameSessionRecoveryWaitKind.Deadline, stop.Token).AsTask();
+        Assert.False(longWait.IsCompleted);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => longWait.WaitAsync(TimeSpan.FromSeconds(5), ct));
+    }
+
+    [Fact]
     public async Task Faulting_deadline_still_cancels_the_second_connection_on_the_same_tick()
     {
         using var loop = new PlayerLoop();

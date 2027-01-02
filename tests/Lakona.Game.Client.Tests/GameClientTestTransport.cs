@@ -200,26 +200,36 @@ internal sealed class IntegerSerializer : IRpcSerializer
     public T Deserialize<T>(ReadOnlyMemory<byte> data) => Deserialize<T>(data.Span);
 }
 
-internal sealed class ControlledRecoveryScheduler : IGameSessionRecoveryScheduler
+internal sealed class ControlledRecoveryScheduler : IGameSessionDeadlineScheduler
 {
     private readonly SemaphoreSlim _steps = new(0);
     private readonly VirtualRecoveryScheduler _clock = new();
     private int _delayCount;
     public TaskCompletionSource Waiting { get; } = GameClientTestTransport.Signal();
     public Channel<int> DelayEntries { get; } = Channel.CreateUnbounded<int>();
-    public Channel<TimeSpan> DeadlineEntries => _clock.Delays;
+    public Channel<TimeSpan> DeadlineEntries => _clock.Deadlines;
+    public TaskCompletionSource<DateTimeOffset> DeadlineRequested { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource? DeadlineRegistrationRelease { get; init; }
     public int DelayCount => Volatile.Read(ref _delayCount);
     public DateTimeOffset Now { get => _clock.GetUtcNow(); set => _clock.AdvanceTo(value); }
     public DateTimeOffset GetUtcNow() => Now;
-    public TimeSpan GetDelay(int attempt) => TimeSpan.FromMilliseconds(1);
-    public async ValueTask DelayAsync(TimeSpan delay, CancellationToken cancellationToken = default)
+    public TimeSpan GetDelay(int attempt) => _clock.GetDelay(attempt);
+    public ValueTask DelayAsync(TimeSpan delay, CancellationToken cancellationToken = default) =>
+        _clock.DelayAsync(delay, cancellationToken);
+
+    public async ValueTask DelayUntilAsync(DateTimeOffset due, GameSessionRecoveryWaitKind kind,
+        CancellationToken cancellationToken = default)
     {
-        // Existing tests step only the 1 ms retry; deadline waits follow the virtual clock.
-        if (delay > TimeSpan.FromMilliseconds(1))
+        if (kind == GameSessionRecoveryWaitKind.Deadline)
         {
-            await _clock.DelayAsync(delay, cancellationToken);
+            DeadlineRequested.TrySetResult(due);
+            if (DeadlineRegistrationRelease is not null)
+                await DeadlineRegistrationRelease.Task.WaitAsync(cancellationToken);
+            await _clock.DelayUntilAsync(due, kind, cancellationToken);
             return;
         }
+        // The test, rather than elapsed time, authorizes each retry.
         DelayEntries.Writer.TryWrite(Interlocked.Increment(ref _delayCount));
         Waiting.TrySetResult();
         await _steps.WaitAsync(cancellationToken);
@@ -228,25 +238,36 @@ internal sealed class ControlledRecoveryScheduler : IGameSessionRecoverySchedule
     public void ElapseWithoutWaking(TimeSpan elapsed) => _clock.ElapseWithoutWaking(elapsed);
 }
 
-internal sealed class VirtualRecoveryScheduler : IGameSessionRecoveryScheduler
+internal sealed class VirtualRecoveryScheduler : IGameSessionDeadlineScheduler
 {
     private readonly object _gate = new();
     private readonly List<(DateTimeOffset Due, TaskCompletionSource Completion)> _delays = [];
     private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
-    public Channel<TimeSpan> Delays { get; } = Channel.CreateUnbounded<TimeSpan>();
+    public Channel<TimeSpan> Deadlines { get; } = Channel.CreateUnbounded<TimeSpan>();
+    public Channel<TimeSpan> Retries { get; } = Channel.CreateUnbounded<TimeSpan>();
     public Channel<TimeSpan> CanceledDelays { get; } = Channel.CreateUnbounded<TimeSpan>();
 
     public DateTimeOffset GetUtcNow() { lock (_gate) return _now; }
     public TimeSpan GetDelay(int attempt) => RetryDelay;
 
-    public async ValueTask DelayAsync(TimeSpan delay, CancellationToken cancellationToken = default)
+    public ValueTask DelayAsync(TimeSpan delay, CancellationToken cancellationToken = default) =>
+        DelayUntilAsync(GetUtcNow() + delay, GameSessionRecoveryWaitKind.Retry, cancellationToken);
+
+    public async ValueTask DelayUntilAsync(DateTimeOffset due, GameSessionRecoveryWaitKind kind,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (delay <= TimeSpan.Zero) return;
         var completion = GameClientTestTransport.Signal();
-        lock (_gate) _delays.Add((_now + delay, completion));
-        Delays.Writer.TryWrite(delay);
+        TimeSpan delay;
+        lock (_gate)
+        {
+            delay = due - _now;
+            if (delay <= TimeSpan.Zero) return;
+            _delays.Add((due, completion));
+        }
+        var entries = kind == GameSessionRecoveryWaitKind.Deadline ? Deadlines : Retries;
+        entries.Writer.TryWrite(delay);
         try
         {
             await completion.Task.WaitAsync(cancellationToken);

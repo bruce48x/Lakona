@@ -4,6 +4,12 @@ This changelog records significant product and architecture milestones. Routine
 maintenance and individual patch details are intentionally omitted, while the
 date and package versions of important releases are retained.
 
+## 2027-01-02 — Client recovery deadlines
+
+**Key releases:** `Lakona.Game.Client 0.7.19` and `Lakona.Rpc.Core 0.16.23`.
+
+- Recovery retries and expiry use fixed due times across delayed timer registration. Custom schedulers can adopt [absolute waits](docs/session.md) while existing relative schedulers remain supported.
+
 ## 2027-01-01 — Cluster ownership across restarts
 
 **Key releases** include `Lakona.Game.Server 0.59.12` and `0.60.0`, `Lakona.Game.Clustering.Postgres 0.2.0`, `Lakona.Game.Clustering.MySql 0.2.0` and `Lakona.Game.Clustering.Redis 0.2.0`.
